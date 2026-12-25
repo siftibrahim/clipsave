@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="csBg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F43F5E"/>
+      <stop offset="100%" stop-color="#BE123C"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#csBg)"/>
+  <!-- Original ClipSave emblem: bold rounded play triangle merged with a clean downward save bar -->
+  <path d="M188 136C188 122.4 202.9 114.1 214.5 121.2L364.5 213.2C375.6 220 375.6 236 364.5 242.8L214.5 334.8C202.9 341.9 188 333.6 188 320V136Z" fill="#FFFFFF"/>
+  <rect x="156" y="362" width="200" height="32" rx="16" fill="#FFFFFF" fill-opacity="0.96"/>
+  <path d="M256 178V270M256 270L220 236M256 270L292 236" stroke="#E11D48" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,1417 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  type User,
+} from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  increment,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+  type Timestamp,
+} from 'firebase/firestore';
+import {
+  auth,
+  BOOTSTRAPPED_ADMIN_EMAIL,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+} from '../lib/firebase';
+import { sanitizeHandle } from '../lib/format';
+import { t, type TranslationKey } from '../lib/i18n';
+import { deleteStoredFile } from '../lib/storage';
+import type {
+  AppLanguage,
+  AppTheme,
+  Channel,
+  LiveStream,
+  NotificationItem,
+  NotifyMode,
+  Playlist,
+  ReportItem,
+  SavedVideoItem,
+  SiteSettingsItem,
+  SubscriptionEntry,
+  SuperAdminSession,
+  UserProfile,
+  VideoCategory,
+  VideoRecord,
+  VideoVisibility,
+  WatchHistoryItem,
+} from '../types/media';
+
+interface ToastMsg {
+  id: number;
+  text: string;
+  tone: 'info' | 'success' | 'error';
+}
+
+interface AppContextValue {
+  lang: AppLanguage;
+  setLang: (l: AppLanguage) => void;
+  theme: AppTheme;
+  setTheme: (th: AppTheme) => void;
+  tr: (k: TranslationKey) => string;
+
+  authReady: boolean;
+  user: User | null;
+  profile: UserProfile | null;
+  myChannel: Channel | null;
+  isAdmin: boolean;
+  isFirebaseAdmin: boolean;
+  superAdminSession: SuperAdminSession | null;
+  superAdminRedirectPending: boolean;
+  consumeSuperAdminRedirect: () => void;
+  phoneVerified: boolean;
+  maskedPhone: string | null;
+  refreshPhoneStatus: () => Promise<void>;
+  sendOtp: (phone: string, purpose: 'verify' | 'super_admin_login') => Promise<{ maskedPhone: string; expiresInSec: number }>;
+  verifyOtp: (phone: string, otp: string, purpose: 'verify' | 'super_admin_login') => Promise<{ role?: string; maskedPhone: string }>;
+  signOutSuperAdmin: () => Promise<void>;
+  authModalOpen: boolean;
+  openAuthModal: () => void;
+  closeAuthModal: () => void;
+  signInGoogle: () => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<void>;
+  registerWithEmail: (name: string, email: string, password: string) => Promise<void>;
+  resetPassword: (email: string) => Promise<void>;
+  resendVerification: () => Promise<void>;
+  refreshCurrentUser: () => Promise<void>;
+  signOutUser: () => Promise<void>;
+  toggleHistoryPaused: () => Promise<void>;
+  updateMyChannel: (patch: Partial<Pick<Channel, 'name' | 'handle' | 'description' | 'avatarUrl' | 'bannerUrl'>>) => Promise<void>;
+
+  settings: SiteSettingsItem;
+  updateSettings: (patch: Partial<SiteSettingsItem>) => Promise<void>;
+
+  videos: VideoRecord[];
+  videosLoading: boolean;
+  refreshVideos: () => Promise<void>;
+  deleteVideoRecord: (video: VideoRecord) => Promise<void>;
+  updateVideoMetadata: (
+    videoId: string,
+    patch: Partial<Pick<VideoRecord, 'title' | 'description' | 'category' | 'tags' | 'visibility' | 'allowDownload' | 'isShort' | 'scheduledAt' | 'pinnedCommentId'>>
+  ) => Promise<void>;
+
+  savedVideos: SavedVideoItem[];
+  isSaved: (videoId: string) => boolean;
+  toggleSave: (video: VideoRecord) => Promise<void>;
+
+  watchHistory: WatchHistoryItem[];
+  recordWatch: (video: VideoRecord, progressSec?: number) => Promise<void>;
+  clearWatchHistory: () => Promise<void>;
+
+  subscriptions: SubscriptionEntry[];
+  isSubscribed: (channelUid: string) => boolean;
+  toggleSubscribe: (channel: { uid: string; name: string; avatarUrl?: string }) => Promise<void>;
+  updateSubscriptionNotifyMode: (channelUid: string, mode: NotifyMode) => Promise<void>;
+
+  notifications: NotificationItem[];
+  unreadNotifications: number;
+  markAllNotificationsRead: () => Promise<void>;
+  pushNotification: (
+    targetUid: string,
+    item: Omit<NotificationItem, 'notifId' | 'read' | 'createdAtMs'>
+  ) => Promise<void>;
+
+  playlists: Playlist[];
+  refreshPlaylists: () => Promise<void>;
+  createPlaylist: (title: string, description?: string, visibility?: 'public' | 'private', initialVideoId?: string) => Promise<Playlist | null>;
+  updatePlaylist: (playlistId: string, patch: Partial<Pick<Playlist, 'title' | 'description' | 'visibility' | 'videoIds' | 'thumbnailUrl'>>) => Promise<void>;
+  deletePlaylist: (playlistId: string) => Promise<void>;
+  addVideoToPlaylist: (playlistId: string, video: VideoRecord) => Promise<void>;
+  removeVideoFromPlaylist: (playlistId: string, videoId: string) => Promise<void>;
+
+  liveStreams: LiveStream[];
+  refreshLiveStreams: () => Promise<void>;
+
+  submitReport: (
+    targetType: ReportItem['targetType'],
+    targetId: string,
+    targetTitle: string,
+    reason: string,
+    details: string
+  ) => Promise<void>;
+
+  notify: (text: string, tone?: 'info' | 'success' | 'error') => void;
+}
+
+const DEFAULT_SETTINGS: SiteSettingsItem = {
+  siteName: 'ClipSave',
+  seoTitle: 'ClipSave – Video Upload & Streaming Platform',
+  seoDescription: 'Upload, stream, subscribe, comment, and share videos with built-in storage.',
+  maintenanceMode: false,
+  platformCommissionPct: 15,
+};
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+export function tsToMs(val: unknown): number {
+  if (!val) return Date.now();
+  if (typeof (val as Timestamp).toMillis === 'function') {
+    return (val as Timestamp).toMillis();
+  }
+  if (typeof val === 'number') return val;
+  return Date.now();
+}
+
+function makeId(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function mapVideoDoc(id: string, data: Record<string, unknown>): VideoRecord {
+  const vis: VideoVisibility =
+    data.visibility === 'private' ? 'private' : data.visibility === 'unlisted' ? 'unlisted' : 'public';
+  return {
+    videoId: String(data.videoId || id),
+    ownerUid: String(data.ownerUid || ''),
+    channelName: String(data.channelName || 'Creator'),
+    channelHandle: data.channelHandle ? String(data.channelHandle) : undefined,
+    channelAvatar: data.channelAvatar ? String(data.channelAvatar) : undefined,
+    title: String(data.title || 'Untitled'),
+    description: String(data.description || ''),
+    category: (String(data.category || 'entertainment') as VideoCategory),
+    tags: Array.isArray(data.tags) ? data.tags.map(String) : [],
+    videoFileId: String(data.videoFileId || ''),
+    videoUrl: String(data.videoUrl || ''),
+    thumbnailFileId: data.thumbnailFileId ? String(data.thumbnailFileId) : undefined,
+    thumbnailUrl: String(data.thumbnailUrl || ''),
+    subtitleFileId: data.subtitleFileId ? String(data.subtitleFileId) : undefined,
+    subtitleUrl: data.subtitleUrl ? String(data.subtitleUrl) : undefined,
+    isShort: Boolean(data.isShort),
+    scheduledAt: data.scheduledAt ? String(data.scheduledAt) : undefined,
+    durationSec: Number(data.durationSec || 0),
+    fileSizeBytes: Number(data.fileSizeBytes || 0),
+    mimeType: (String(data.mimeType || 'video/mp4') as VideoRecord['mimeType']),
+    visibility: vis,
+    allowDownload: Boolean(data.allowDownload),
+    views: Number(data.views || 0),
+    likesCount: Number(data.likesCount || 0),
+    dislikesCount: Number(data.dislikesCount || 0),
+    commentsCount: Number(data.commentsCount || 0),
+    pinnedCommentId: data.pinnedCommentId ? String(data.pinnedCommentId) : undefined,
+    createdAtMs: tsToMs(data.createdAt),
+    updatedAtMs: tsToMs(data.updatedAt),
+  };
+}
+
+export function mapChannelDoc(id: string, data: Record<string, unknown>): Channel {
+  return {
+    uid: String(data.uid || id),
+    name: String(data.name || 'Creator'),
+    handle: String(data.handle || 'creator'),
+    description: String(data.description || ''),
+    avatarUrl: data.avatarUrl ? String(data.avatarUrl) : undefined,
+    bannerUrl: data.bannerUrl ? String(data.bannerUrl) : undefined,
+    subscribersCount: Number(data.subscribersCount || 0),
+    videosCount: Number(data.videosCount || 0),
+    verified: Boolean(data.verified),
+    suspended: Boolean(data.suspended),
+    createdAt: tsToMs(data.createdAt),
+    updatedAt: tsToMs(data.updatedAt),
+  };
+}
+
+export function mapPlaylistDoc(id: string, data: Record<string, unknown>): Playlist {
+  return {
+    playlistId: String(data.playlistId || id),
+    ownerUid: String(data.ownerUid || ''),
+    title: String(data.title || 'Untitled playlist'),
+    description: String(data.description || ''),
+    visibility: data.visibility === 'private' ? 'private' : 'public',
+    videoIds: Array.isArray(data.videoIds) ? data.videoIds.map(String) : [],
+    thumbnailUrl: data.thumbnailUrl ? String(data.thumbnailUrl) : undefined,
+    createdAtMs: tsToMs(data.createdAt),
+    updatedAtMs: tsToMs(data.updatedAt),
+  };
+}
+
+export function mapLiveStreamDoc(id: string, data: Record<string, unknown>): LiveStream {
+  return {
+    streamId: String(data.streamId || id),
+    ownerUid: String(data.ownerUid || ''),
+    channelName: String(data.channelName || 'Creator'),
+    channelAvatar: data.channelAvatar ? String(data.channelAvatar) : undefined,
+    title: String(data.title || 'Live stream'),
+    description: String(data.description || ''),
+    thumbnailUrl: data.thumbnailUrl ? String(data.thumbnailUrl) : undefined,
+    status: data.status === 'scheduled' ? 'scheduled' : data.status === 'ended' ? 'ended' : 'live',
+    scheduledFor: data.scheduledFor ? String(data.scheduledFor) : undefined,
+    viewersCount: Number(data.viewersCount || 0),
+    likesCount: Number(data.likesCount || 0),
+    createdAtMs: tsToMs(data.createdAt),
+    updatedAtMs: tsToMs(data.updatedAt),
+  };
+}
+
+export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [lang, setLangState] = useState<AppLanguage>(() => {
+    const saved = localStorage.getItem('cs_lang');
+    return saved === 'en' ? 'en' : 'bn';
+  });
+  const [theme, setThemeState] = useState<AppTheme>(() => {
+    const saved = localStorage.getItem('cs_theme');
+    return saved === 'dark' ? 'dark' : 'light';
+  });
+
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [myChannel, setMyChannel] = useState<Channel | null>(null);
+  const [isFirebaseAdmin, setIsFirebaseAdmin] = useState(false);
+  const [superAdminSession, setSuperAdminSession] = useState<SuperAdminSession | null>(null);
+  const [superAdminRedirectPending, setSuperAdminRedirectPending] = useState(false);
+  const [phoneVerified, setPhoneVerified] = useState(false);
+  const [maskedPhone, setMaskedPhone] = useState<string | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+
+  const isAdmin = useMemo(
+    () => isFirebaseAdmin || Boolean(superAdminSession && superAdminSession.expiresAt > Date.now()),
+    [isFirebaseAdmin, superAdminSession]
+  );
+
+  const consumeSuperAdminRedirect = useCallback(() => {
+    setSuperAdminRedirectPending(false);
+  }, []);
+
+  const [settings, setSettings] = useState<SiteSettingsItem>(DEFAULT_SETTINGS);
+  const [videos, setVideos] = useState<VideoRecord[]>([]);
+  const [videosLoading, setVideosLoading] = useState(true);
+
+  const [savedVideos, setSavedVideos] = useState<SavedVideoItem[]>([]);
+  const [watchHistory, setWatchHistory] = useState<WatchHistoryItem[]>([]);
+  const [subscriptions, setSubscriptions] = useState<SubscriptionEntry[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [liveStreams, setLiveStreams] = useState<LiveStream[]>([]);
+  const [toasts, setToasts] = useState<ToastMsg[]>([]);
+
+  const notify = useCallback((text: string, tone: 'info' | 'success' | 'error' = 'info') => {
+    const id = Date.now() + Math.floor(Math.random() * 1000);
+    setToasts((prev) => [...prev.slice(-2), { id, text, tone }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 3400);
+  }, []);
+
+  const tr = useCallback((k: TranslationKey) => t(lang, k), [lang]);
+  const openAuthModal = useCallback(() => setAuthModalOpen(true), []);
+  const closeAuthModal = useCallback(() => setAuthModalOpen(false), []);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'dark') root.classList.add('dark');
+    else root.classList.remove('dark');
+    localStorage.setItem('cs_theme', theme);
+  }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    localStorage.setItem('cs_lang', lang);
+  }, [lang]);
+
+  const setLang = useCallback(
+    (next: AppLanguage) => {
+      setLangState(next);
+      if (user) {
+        updateDoc(doc(db, 'users', user.uid), {
+          language: next,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+    },
+    [user]
+  );
+
+  const setTheme = useCallback(
+    (next: AppTheme) => {
+      setThemeState(next);
+      if (user) {
+        updateDoc(doc(db, 'users', user.uid), {
+          theme: next,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+    },
+    [user]
+  );
+
+  // Load site settings once
+  useEffect(() => {
+    getDoc(doc(db, 'settings', 'site'))
+      .then((snap) => {
+        if (snap.exists()) {
+          const d = snap.data() as Record<string, unknown>;
+          setSettings({
+            siteName: String(d.siteName || 'ClipSave'),
+            seoTitle: String(d.seoTitle || DEFAULT_SETTINGS.seoTitle),
+            seoDescription: String(d.seoDescription || DEFAULT_SETTINGS.seoDescription),
+            maintenanceMode: Boolean(d.maintenanceMode),
+            platformCommissionPct: Number(d.platformCommissionPct ?? 15),
+          });
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const refreshVideos = useCallback(async () => {
+    setVideosLoading(true);
+    try {
+      const q = query(
+        collection(db, 'videos'),
+        where('visibility', '==', 'public'),
+        orderBy('createdAt', 'desc'),
+        limit(80)
+      );
+      const snap = await getDocs(q);
+      setVideos(snap.docs.map((d) => mapVideoDoc(d.id, d.data() as Record<string, unknown>)));
+    } catch {
+      try {
+        const q2 = query(collection(db, 'videos'), where('visibility', '==', 'public'), limit(80));
+        const snap2 = await getDocs(q2);
+        const list = snap2.docs
+          .map((d) => mapVideoDoc(d.id, d.data() as Record<string, unknown>))
+          .sort((a, b) => b.createdAtMs - a.createdAtMs);
+        setVideos(list);
+      } catch (err) {
+        console.error('Could not load videos:', err);
+        setVideos([]);
+      }
+    } finally {
+      setVideosLoading(false);
+    }
+  }, []);
+
+  const refreshLiveStreams = useCallback(async () => {
+    try {
+      const snap = await getDocs(query(collection(db, 'liveStreams'), where('status', 'in', ['live', 'scheduled', 'ended']), limit(40)));
+      setLiveStreams(
+        snap.docs
+          .map((d) => mapLiveStreamDoc(d.id, d.data() as Record<string, unknown>))
+          .sort((a, b) => {
+            const rank = (s: LiveStream['status']) => (s === 'live' ? 0 : s === 'scheduled' ? 1 : 2);
+            return rank(a.status) - rank(b.status) || b.createdAtMs - a.createdAtMs;
+          })
+      );
+    } catch {
+      setLiveStreams([]);
+    }
+  }, []);
+
+  const refreshPlaylists = useCallback(async () => {
+    try {
+      const publicSnap = await getDocs(query(collection(db, 'playlists'), where('visibility', '==', 'public'), limit(60)));
+      const map = new Map<string, Playlist>();
+      publicSnap.docs.forEach((d) => {
+        const p = mapPlaylistDoc(d.id, d.data() as Record<string, unknown>);
+        map.set(p.playlistId, p);
+      });
+      if (auth.currentUser) {
+        const ownSnap = await getDocs(query(collection(db, 'playlists'), where('ownerUid', '==', auth.currentUser.uid), limit(60))).catch(() => null);
+        ownSnap?.docs.forEach((d) => {
+          const p = mapPlaylistDoc(d.id, d.data() as Record<string, unknown>);
+          map.set(p.playlistId, p);
+        });
+      }
+      setPlaylists(Array.from(map.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs));
+    } catch {
+      setPlaylists([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshVideos();
+    void refreshLiveStreams();
+    void refreshPlaylists();
+  }, [refreshVideos, refreshLiveStreams, refreshPlaylists]);
+
+  const pushNotification = useCallback(
+    async (targetUid: string, item: Omit<NotificationItem, 'notifId' | 'read' | 'createdAtMs'>) => {
+      if (!user || !user.emailVerified || !targetUid || targetUid === user.uid) return;
+      const notifId = makeId('ntf');
+      try {
+        await setDoc(doc(db, 'users', targetUid, 'notifications', notifId), {
+          notifId,
+          type: item.type,
+          title: item.title.slice(0, 140),
+          link: item.link.startsWith('/') ? item.link.slice(0, 300) : '/',
+          read: false,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // non-blocking
+      }
+    },
+    [user]
+  );
+
+  // Real-time notifications listener
+  useEffect(() => {
+    if (!user) {
+      setNotifications([]);
+      return;
+    }
+    const q = query(collection(db, 'users', user.uid, 'notifications'), orderBy('createdAt', 'desc'), limit(40));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setNotifications(
+          snap.docs.map((d) => {
+            const x = d.data() as Record<string, unknown>;
+            return {
+              notifId: String(x.notifId || d.id),
+              type: (String(x.type || 'system') as NotificationItem['type']),
+              title: String(x.title || ''),
+              link: String(x.link || '/'),
+              read: Boolean(x.read),
+              createdAtMs: tsToMs(x.createdAt),
+            };
+          })
+        );
+      },
+      () => {
+        // ignore if index missing
+      }
+    );
+    return unsub;
+  }, [user]);
+
+  const unreadNotifications = useMemo(
+    () => notifications.filter((n) => !n.read).length,
+    [notifications]
+  );
+
+  const markAllNotificationsRead = useCallback(async () => {
+    if (!user || unreadNotifications === 0) return;
+    const unread = notifications.filter((n) => !n.read).slice(0, 30);
+    const batch = writeBatch(db);
+    unread.forEach((n) => {
+      batch.update(doc(db, 'users', user.uid, 'notifications', n.notifId), { read: true });
+    });
+    await batch.commit().catch(() => {});
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+  }, [notifications, unreadNotifications, user]);
+
+  // Auth listener + profile/channel hydration
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      setUser(fbUser);
+      if (!fbUser) {
+        setProfile(null);
+        setMyChannel(null);
+        setIsFirebaseAdmin(false);
+        setPhoneVerified(false);
+        setMaskedPhone(null);
+        setSavedVideos([]);
+        setWatchHistory([]);
+        setSubscriptions([]);
+        setAuthReady(true);
+        void refreshPlaylists();
+        return;
+      }
+
+      const emailAdmin =
+        fbUser.emailVerified && (fbUser.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+      let allowAdmin = emailAdmin;
+      if (!allowAdmin && fbUser.emailVerified) {
+        try {
+          const adminSnap = await getDoc(doc(db, 'admins', fbUser.uid));
+          if (adminSnap.exists()) allowAdmin = true;
+        } catch {
+          // ignore
+        }
+      }
+      setIsFirebaseAdmin(allowAdmin);
+
+      // Fetch server-verified mobile number status
+      fbUser
+        .getIdToken()
+        .then((tok) =>
+          fetch('/api/auth/phone-status', { headers: { Authorization: `Bearer ${tok}` } })
+        )
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { phoneVerified?: boolean; maskedPhone?: string | null } | null) => {
+          setPhoneVerified(Boolean(d?.phoneVerified));
+          setMaskedPhone(d?.maskedPhone || null);
+        })
+        .catch(() => {
+          setPhoneVerified(false);
+          setMaskedPhone(null);
+        });
+
+      try {
+        const userRef = doc(db, 'users', fbUser.uid);
+        const userSnap = await getDoc(userRef);
+        const displayName = (fbUser.displayName || fbUser.email?.split('@')[0] || 'Creator').slice(0, 80);
+        const photoURL = (fbUser.photoURL || '').slice(0, 500);
+
+        if (!userSnap.exists()) {
+          await setDoc(userRef, {
+            uid: fbUser.uid,
+            displayName,
+            photoURL,
+            role: 'user',
+            language: lang,
+            theme,
+            historyPaused: false,
+            suspended: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+          setProfile({
+            uid: fbUser.uid,
+            displayName,
+            photoURL,
+            role: allowAdmin ? 'admin' : 'user',
+            language: lang,
+            theme,
+            historyPaused: false,
+            suspended: false,
+          });
+        } else {
+          const d = userSnap.data() as Record<string, unknown>;
+          setProfile({
+            uid: fbUser.uid,
+            displayName: String(d.displayName || displayName),
+            photoURL: d.photoURL ? String(d.photoURL) : photoURL,
+            role: allowAdmin || d.role === 'admin' ? 'admin' : 'user',
+            language: d.language === 'en' ? 'en' : 'bn',
+            theme: d.theme === 'dark' ? 'dark' : 'light',
+            historyPaused: Boolean(d.historyPaused),
+            suspended: Boolean(d.suspended),
+          });
+        }
+
+        const chRef = doc(db, 'channels', fbUser.uid);
+        const chSnap = await getDoc(chRef);
+        if (!chSnap.exists()) {
+          const handle = sanitizeHandle(`${displayName}-${fbUser.uid.slice(0, 4)}`);
+          await setDoc(chRef, {
+            uid: fbUser.uid,
+            name: displayName,
+            handle,
+            description: '',
+            avatarUrl: photoURL,
+            bannerUrl: '',
+            subscribersCount: 0,
+            videosCount: 0,
+            verified: false,
+            suspended: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+          setMyChannel({
+            uid: fbUser.uid,
+            name: displayName,
+            handle,
+            description: '',
+            avatarUrl: photoURL,
+            bannerUrl: '',
+            subscribersCount: 0,
+            videosCount: 0,
+            verified: false,
+            suspended: false,
+          });
+        } else {
+          setMyChannel(mapChannelDoc(chSnap.id, chSnap.data() as Record<string, unknown>));
+        }
+
+        const [savedSnap, histSnap, subSnap] = await Promise.all([
+          getDocs(query(collection(db, 'users', fbUser.uid, 'savedVideos'), limit(100))),
+          getDocs(query(collection(db, 'users', fbUser.uid, 'watchHistory'), limit(60))),
+          getDocs(query(collection(db, 'users', fbUser.uid, 'subscriptions'), limit(100))),
+        ]);
+
+        setSavedVideos(
+          savedSnap.docs
+            .map((d) => {
+              const x = d.data() as Record<string, unknown>;
+              return {
+                videoId: String(x.videoId || d.id),
+                ownerUid: String(x.ownerUid || ''),
+                title: String(x.title || ''),
+                thumbnailUrl: String(x.thumbnailUrl || ''),
+                channelName: String(x.channelName || ''),
+                durationSec: Number(x.durationSec || 0),
+                allowDownload: Boolean(x.allowDownload),
+                videoUrl: String(x.videoUrl || ''),
+                savedAtMs: tsToMs(x.savedAt),
+              };
+            })
+            .sort((a, b) => b.savedAtMs - a.savedAtMs)
+        );
+
+        setWatchHistory(
+          histSnap.docs
+            .map((d) => {
+              const x = d.data() as Record<string, unknown>;
+              return {
+                videoId: String(x.videoId || d.id),
+                ownerUid: String(x.ownerUid || ''),
+                title: String(x.title || ''),
+                thumbnailUrl: String(x.thumbnailUrl || ''),
+                channelName: String(x.channelName || ''),
+                durationSec: Number(x.durationSec || 0),
+                progressSec: Number(x.progressSec || 0),
+                watchedAtMs: tsToMs(x.watchedAt),
+              };
+            })
+            .sort((a, b) => b.watchedAtMs - a.watchedAtMs)
+        );
+
+        setSubscriptions(
+          subSnap.docs
+            .map((d) => {
+              const x = d.data() as Record<string, unknown>;
+              const nm: NotifyMode =
+                x.notifyMode === 'none' ? 'none' : x.notifyMode === 'personalized' ? 'personalized' : 'all';
+              return {
+                channelUid: String(x.channelUid || d.id),
+                channelName: String(x.channelName || ''),
+                channelAvatar: x.channelAvatar ? String(x.channelAvatar) : undefined,
+                notifyMode: nm,
+                subscribedAtMs: tsToMs(x.subscribedAt),
+              };
+            })
+            .sort((a, b) => b.subscribedAtMs - a.subscribedAtMs)
+        );
+
+        void refreshPlaylists();
+      } catch (err) {
+        console.error('Auth hydration error:', err);
+      } finally {
+        setAuthReady(true);
+      }
+    });
+    return unsub;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const signInGoogle = useCallback(async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+      setAuthModalOpen(false);
+      notify(lang === 'bn' ? 'সফলভাবে সাইন ইন হয়েছে' : 'Signed in successfully', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Sign-in cancelled.', 'error');
+    }
+  }, [lang, notify]);
+
+  const signInWithEmail = useCallback(
+    async (email: string, password: string) => {
+      await signInWithEmailAndPassword(auth, email.trim(), password);
+      setAuthModalOpen(false);
+      notify(lang === 'bn' ? 'সফলভাবে সাইন ইন হয়েছে' : 'Signed in successfully', 'success');
+    },
+    [lang, notify]
+  );
+
+  const registerWithEmail = useCallback(
+    async (name: string, email: string, password: string) => {
+      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      if (name.trim()) {
+        await updateProfile(cred.user, { displayName: name.trim().slice(0, 80) }).catch(() => {});
+      }
+      await sendEmailVerification(cred.user).catch(() => {});
+      setAuthModalOpen(false);
+      notify(
+        lang === 'bn'
+          ? 'অ্যাকাউন্ট তৈরি হয়েছে! ইমেইল ভেরিফিকেশন লিংক পাঠানো হয়েছে।'
+          : 'Account created! Please verify your email address.',
+        'success'
+      );
+    },
+    [lang, notify]
+  );
+
+  const resetPassword = useCallback(
+    async (email: string) => {
+      await sendPasswordResetEmail(auth, email.trim());
+      notify(
+        lang === 'bn' ? 'পাসওয়ার্ড রিসেট লিংক ইমেইলে পাঠানো হয়েছে।' : 'Password reset email sent.',
+        'success'
+      );
+    },
+    [lang, notify]
+  );
+
+  const resendVerification = useCallback(async () => {
+    if (!auth.currentUser) return;
+    await sendEmailVerification(auth.currentUser);
+    notify(
+      lang === 'bn' ? 'ভেরিফিকেশন ইমেইল পাঠানো হয়েছে।' : 'Verification email sent!',
+      'success'
+    );
+  }, [lang, notify]);
+
+  const refreshCurrentUser = useCallback(async () => {
+    if (!auth.currentUser) return;
+    await auth.currentUser.reload();
+    setUser(auth.currentUser);
+    if (auth.currentUser.emailVerified) {
+      notify(lang === 'bn' ? 'ইমেইল ভেরিফায়েড!' : 'Email verified!', 'success');
+    } else {
+      notify(lang === 'bn' ? 'এখনো ভেরিফাই হয়নি।' : 'Email is not verified yet.', 'info');
+    }
+  }, [lang, notify]);
+
+  const refreshPhoneStatus = useCallback(async () => {
+    if (!auth.currentUser) {
+      setPhoneVerified(false);
+      setMaskedPhone(null);
+      return;
+    }
+    const tok = await auth.currentUser.getIdToken();
+    const r = await fetch('/api/auth/phone-status', { headers: { Authorization: `Bearer ${tok}` } });
+    if (r.ok) {
+      const d = (await r.json()) as { phoneVerified?: boolean; maskedPhone?: string | null };
+      setPhoneVerified(Boolean(d.phoneVerified));
+      setMaskedPhone(d.maskedPhone || null);
+    }
+  }, []);
+
+  const sendOtp = useCallback(
+    async (phone: string, purpose: 'verify' | 'super_admin_login') => {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (purpose === 'verify') {
+        if (!auth.currentUser) throw new Error(tr('signInRequired'));
+        headers.Authorization = `Bearer ${await auth.currentUser.getIdToken()}`;
+      }
+      const resp = await fetch('/api/auth/otp/send', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ phone, purpose }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        maskedPhone?: string;
+        expiresInSec?: number;
+        error?: string;
+      };
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || 'Failed to send OTP.');
+      }
+      return {
+        maskedPhone: data.maskedPhone || phone,
+        expiresInSec: data.expiresInSec || 300,
+      };
+    },
+    [tr]
+  );
+
+  const verifyOtp = useCallback(
+    async (phone: string, otp: string, purpose: 'verify' | 'super_admin_login') => {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (purpose === 'verify') {
+        if (!auth.currentUser) throw new Error(tr('signInRequired'));
+        headers.Authorization = `Bearer ${await auth.currentUser.getIdToken()}`;
+      }
+      const resp = await fetch('/api/auth/otp/verify', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ phone, otp, purpose }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        role?: string;
+        token?: string;
+        maskedPhone?: string;
+        expiresAt?: number;
+        phoneVerified?: boolean;
+        error?: string;
+      };
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || 'Invalid OTP code.');
+      }
+
+      if (purpose === 'super_admin_login' && data.token && data.expiresAt) {
+        setSuperAdminSession({
+          token: data.token,
+          maskedPhone: data.maskedPhone || phone,
+          expiresAt: data.expiresAt,
+        });
+        setSuperAdminRedirectPending(true);
+        setAuthModalOpen(false);
+        notify(
+          lang === 'bn' ? 'সুপার অ্যাডমিন হিসেবে প্রবেশ সম্পন্ন!' : 'Signed in as Super Admin!',
+          'success'
+        );
+        return { role: 'super_admin', maskedPhone: data.maskedPhone || phone };
+      }
+
+      setPhoneVerified(true);
+      setMaskedPhone(data.maskedPhone || null);
+      notify(
+        lang === 'bn' ? 'মোবাইল নাম্বার ভেরিফাই সম্পন্ন!' : 'Mobile number verified!',
+        'success'
+      );
+      return { maskedPhone: data.maskedPhone || phone };
+    },
+    [lang, notify, tr]
+  );
+
+  const signOutSuperAdmin = useCallback(async () => {
+    const token = superAdminSession?.token;
+    setSuperAdminSession(null);
+    if (token) {
+      await fetch('/api/admin/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    }
+    notify(lang === 'bn' ? 'অ্যাডমিন সেশন শেষ হয়েছে' : 'Admin session ended', 'info');
+  }, [lang, notify, superAdminSession?.token]);
+
+  const signOutUser = useCallback(async () => {
+    await signOut(auth);
+    if (superAdminSession) {
+      const token = superAdminSession.token;
+      setSuperAdminSession(null);
+      await fetch('/api/admin/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    }
+    notify(lang === 'bn' ? 'সাইন আউট সম্পন্ন' : 'Signed out', 'info');
+  }, [lang, notify, superAdminSession]);
+
+  const toggleHistoryPaused = useCallback(async () => {
+    if (!user || !profile) return;
+    const next = !profile.historyPaused;
+    await updateDoc(doc(db, 'users', user.uid), {
+      historyPaused: next,
+      updatedAt: serverTimestamp(),
+    });
+    setProfile((prev) => (prev ? { ...prev, historyPaused: next } : null));
+    notify(
+      next
+        ? lang === 'bn' ? 'ওয়াচ হিস্ট্রি পজ করা হয়েছে' : 'Watch history paused'
+        : lang === 'bn' ? 'ওয়াচ হিস্ট্রি চালু করা হয়েছে' : 'Watch history resumed',
+      'info'
+    );
+  }, [lang, notify, profile, user]);
+
+  const updateMyChannel = useCallback(
+    async (patch: Partial<Pick<Channel, 'name' | 'handle' | 'description' | 'avatarUrl' | 'bannerUrl'>>) => {
+      if (!user || !myChannel) return;
+      const next = {
+        name: (patch.name ?? myChannel.name).trim().slice(0, 80) || 'Creator',
+        handle: sanitizeHandle(patch.handle ?? myChannel.handle),
+        description: (patch.description ?? myChannel.description).trim().slice(0, 500),
+        avatarUrl: (patch.avatarUrl ?? myChannel.avatarUrl ?? '').slice(0, 500),
+        bannerUrl: (patch.bannerUrl ?? myChannel.bannerUrl ?? '').slice(0, 500),
+      };
+      try {
+        await updateDoc(doc(db, 'channels', user.uid), {
+          ...next,
+          updatedAt: serverTimestamp(),
+        });
+        setMyChannel((prev) => (prev ? { ...prev, ...next } : null));
+        notify(tr('savedSuccess'), 'success');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `channels/${user.uid}`);
+      }
+    },
+    [myChannel, notify, tr, user]
+  );
+
+  const updateSettings = useCallback(
+    async (patch: Partial<SiteSettingsItem>) => {
+      if (!isAdmin) return;
+      const next: SiteSettingsItem = { ...settings, ...patch };
+      await setDoc(doc(db, 'settings', 'site'), {
+        siteName: next.siteName.slice(0, 80),
+        seoTitle: next.seoTitle.slice(0, 120),
+        seoDescription: next.seoDescription.slice(0, 240),
+        maintenanceMode: Boolean(next.maintenanceMode),
+        platformCommissionPct: Math.min(90, Math.max(0, Number(next.platformCommissionPct ?? 15))),
+        updatedAt: serverTimestamp(),
+      });
+      setSettings(next);
+      notify(tr('savedSuccess'), 'success');
+    },
+    [isAdmin, notify, settings, tr]
+  );
+
+  const updateVideoMetadata = useCallback(
+    async (
+      videoId: string,
+      patch: Partial<Pick<VideoRecord, 'title' | 'description' | 'category' | 'tags' | 'visibility' | 'allowDownload' | 'isShort' | 'scheduledAt' | 'pinnedCommentId'>>
+    ) => {
+      if (!user) return;
+      await updateDoc(doc(db, 'videos', videoId), {
+        ...patch,
+        updatedAt: serverTimestamp(),
+      });
+      setVideos((prev) =>
+        prev.map((v) => (v.videoId === videoId ? { ...v, ...patch, updatedAtMs: Date.now() } : v))
+      );
+      notify(tr('savedSuccess'), 'success');
+    },
+    [notify, tr, user]
+  );
+
+  const deleteVideoRecord = useCallback(
+    async (video: VideoRecord) => {
+      if (!user) return;
+      try {
+        await deleteDoc(doc(db, 'videos', video.videoId));
+        if (video.videoFileId) await deleteStoredFile('video', video.videoFileId).catch(() => {});
+        if (video.thumbnailFileId) await deleteStoredFile('thumbnail', video.thumbnailFileId).catch(() => {});
+        if (video.subtitleFileId) await deleteStoredFile('subtitle', video.subtitleFileId).catch(() => {});
+        if (video.ownerUid === user.uid && myChannel) {
+          await updateDoc(doc(db, 'channels', user.uid), {
+            videosCount: Math.max(0, (myChannel.videosCount || 1) - 1),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+          setMyChannel((prev) =>
+            prev ? { ...prev, videosCount: Math.max(0, prev.videosCount - 1) } : null
+          );
+        }
+        setVideos((prev) => prev.filter((v) => v.videoId !== video.videoId));
+        setSavedVideos((prev) => prev.filter((s) => s.videoId !== video.videoId));
+        notify(tr('videoDeleted'), 'success');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Failed to delete video.', 'error');
+      }
+    },
+    [myChannel, notify, tr, user]
+  );
+
+  const isSaved = useCallback(
+    (videoId: string) => savedVideos.some((s) => s.videoId === videoId),
+    [savedVideos]
+  );
+
+  const toggleSave = useCallback(
+    async (video: VideoRecord) => {
+      if (!user) {
+        setAuthModalOpen(true);
+        return;
+      }
+      const ref = doc(db, 'users', user.uid, 'savedVideos', video.videoId);
+      const already = savedVideos.some((s) => s.videoId === video.videoId);
+      try {
+        if (already) {
+          await deleteDoc(ref);
+          setSavedVideos((prev) => prev.filter((s) => s.videoId !== video.videoId));
+          notify(lang === 'bn' ? 'সেভ তালিকা থেকে সরানো হয়েছে' : 'Removed from Saved', 'info');
+        } else {
+          const payload: SavedVideoItem = {
+            videoId: video.videoId,
+            ownerUid: video.ownerUid,
+            title: video.title.slice(0, 140),
+            thumbnailUrl: video.thumbnailUrl.slice(0, 500),
+            channelName: video.channelName.slice(0, 80),
+            durationSec: Math.max(0, Math.round(video.durationSec || 0)),
+            allowDownload: Boolean(video.allowDownload),
+            videoUrl: video.videoUrl.slice(0, 500),
+            savedAtMs: Date.now(),
+          };
+          await setDoc(ref, {
+            videoId: payload.videoId,
+            ownerUid: payload.ownerUid,
+            title: payload.title,
+            thumbnailUrl: payload.thumbnailUrl,
+            channelName: payload.channelName,
+            durationSec: payload.durationSec,
+            allowDownload: payload.allowDownload,
+            videoUrl: payload.videoUrl,
+            savedAt: serverTimestamp(),
+          });
+          setSavedVideos((prev) => [payload, ...prev.filter((s) => s.videoId !== video.videoId)]);
+          notify(lang === 'bn' ? 'ভিডিও সেভ হয়েছে' : 'Saved to Library', 'success');
+        }
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Unable to update saved list.', 'error');
+      }
+    },
+    [lang, notify, savedVideos, user]
+  );
+
+  const recordWatch = useCallback(
+    async (video: VideoRecord, progressSec = 0) => {
+      if (!user || !user.emailVerified || profile?.historyPaused) return;
+      const entry: WatchHistoryItem = {
+        videoId: video.videoId,
+        ownerUid: video.ownerUid,
+        title: video.title.slice(0, 140),
+        thumbnailUrl: video.thumbnailUrl.slice(0, 500),
+        channelName: video.channelName.slice(0, 80),
+        durationSec: Math.max(0, Math.round(video.durationSec || 0)),
+        progressSec: Math.max(0, Math.round(progressSec)),
+        watchedAtMs: Date.now(),
+      };
+      try {
+        await setDoc(doc(db, 'users', user.uid, 'watchHistory', video.videoId), {
+          videoId: entry.videoId,
+          ownerUid: entry.ownerUid,
+          title: entry.title,
+          thumbnailUrl: entry.thumbnailUrl,
+          channelName: entry.channelName,
+          durationSec: entry.durationSec,
+          progressSec: entry.progressSec,
+          watchedAt: serverTimestamp(),
+        });
+        setWatchHistory((prev) => [entry, ...prev.filter((h) => h.videoId !== video.videoId)].slice(0, 60));
+      } catch {
+        // non-blocking
+      }
+    },
+    [profile?.historyPaused, user]
+  );
+
+  const clearWatchHistory = useCallback(async () => {
+    if (!user) return;
+    try {
+      const batch = writeBatch(db);
+      for (const h of watchHistory.slice(0, 50)) {
+        batch.delete(doc(db, 'users', user.uid, 'watchHistory', h.videoId));
+      }
+      await batch.commit();
+      setWatchHistory([]);
+      notify(lang === 'bn' ? 'ইতিহাস মুছে ফেলা হয়েছে' : 'Watch history cleared', 'success');
+    } catch {
+      notify('Unable to clear history.', 'error');
+    }
+  }, [lang, notify, user, watchHistory]);
+
+  const isSubscribed = useCallback(
+    (channelUid: string) => subscriptions.some((s) => s.channelUid === channelUid),
+    [subscriptions]
+  );
+
+  const toggleSubscribe = useCallback(
+    async (channel: { uid: string; name: string; avatarUrl?: string }) => {
+      if (!user) {
+        setAuthModalOpen(true);
+        return;
+      }
+      if (!user.emailVerified) {
+        notify(tr('verifyEmailBanner'), 'info');
+        return;
+      }
+      if (channel.uid === user.uid) {
+        notify(lang === 'bn' ? 'নিজের চ্যানেল সাবস্ক্রাইব করা যাবে না' : 'You cannot subscribe to your own channel', 'info');
+        return;
+      }
+
+      const already = subscriptions.some((s) => s.channelUid === channel.uid);
+      const batch = writeBatch(db);
+      const subDocRef = doc(db, 'channels', channel.uid, 'subscribers', user.uid);
+      const userSubRef = doc(db, 'users', user.uid, 'subscriptions', channel.uid);
+      const chRef = doc(db, 'channels', channel.uid);
+
+      try {
+        if (already) {
+          batch.delete(subDocRef);
+          batch.delete(userSubRef);
+          batch.update(chRef, {
+            subscribersCount: increment(-1),
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
+          setSubscriptions((prev) => prev.filter((s) => s.channelUid !== channel.uid));
+          notify(lang === 'bn' ? 'আনসাবস্ক্রাইব করা হয়েছে' : 'Unsubscribed', 'info');
+        } else {
+          batch.set(subDocRef, { subUid: user.uid, subscribedAt: serverTimestamp() });
+          batch.set(userSubRef, {
+            channelUid: channel.uid,
+            channelName: channel.name.slice(0, 80),
+            channelAvatar: (channel.avatarUrl || '').slice(0, 500),
+            notifyMode: 'all',
+            subscribedAt: serverTimestamp(),
+          });
+          batch.update(chRef, {
+            subscribersCount: increment(1),
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
+          setSubscriptions((prev) => [
+            {
+              channelUid: channel.uid,
+              channelName: channel.name,
+              channelAvatar: channel.avatarUrl,
+              notifyMode: 'all',
+              subscribedAtMs: Date.now(),
+            },
+            ...prev,
+          ]);
+          void pushNotification(channel.uid, {
+            type: 'subscribe',
+            title: `${myChannel?.name || user.displayName || 'Someone'} subscribed to your channel`,
+            link: `/channel/${user.uid}`,
+          });
+          notify(lang === 'bn' ? 'সাবস্ক্রাইব সম্পন্ন!' : 'Subscribed!', 'success');
+        }
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Subscription failed.', 'error');
+      }
+    },
+    [lang, myChannel?.name, notify, pushNotification, subscriptions, tr, user]
+  );
+
+  const updateSubscriptionNotifyMode = useCallback(
+    async (channelUid: string, mode: NotifyMode) => {
+      if (!user) return;
+      await updateDoc(doc(db, 'users', user.uid, 'subscriptions', channelUid), {
+        notifyMode: mode,
+      });
+      setSubscriptions((prev) =>
+        prev.map((s) => (s.channelUid === channelUid ? { ...s, notifyMode: mode } : s))
+      );
+      notify(tr('savedSuccess'), 'info');
+    },
+    [notify, tr, user]
+  );
+
+  const createPlaylist = useCallback(
+    async (
+      title: string,
+      description = '',
+      visibility: 'public' | 'private' = 'public',
+      initialVideoId?: string
+    ): Promise<Playlist | null> => {
+      if (!user) {
+        setAuthModalOpen(true);
+        return null;
+      }
+      if (!user.emailVerified) {
+        notify(tr('verifyEmailBanner'), 'info');
+        return null;
+      }
+      const cleanTitle = title.trim().slice(0, 100);
+      if (!cleanTitle) return null;
+      const playlistId = makeId('pl');
+      const videoIds = initialVideoId ? [initialVideoId] : [];
+      const firstThumb = initialVideoId ? videos.find((v) => v.videoId === initialVideoId)?.thumbnailUrl || '' : '';
+      await setDoc(doc(db, 'playlists', playlistId), {
+        playlistId,
+        ownerUid: user.uid,
+        title: cleanTitle,
+        description: description.trim().slice(0, 500),
+        visibility,
+        videoIds,
+        thumbnailUrl: firstThumb,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      const created: Playlist = {
+        playlistId,
+        ownerUid: user.uid,
+        title: cleanTitle,
+        description: description.trim().slice(0, 500),
+        visibility,
+        videoIds,
+        thumbnailUrl: firstThumb,
+        createdAtMs: Date.now(),
+        updatedAtMs: Date.now(),
+      };
+      setPlaylists((prev) => [created, ...prev]);
+      notify(lang === 'bn' ? 'প্লেলিস্ট তৈরি হয়েছে' : 'Playlist created', 'success');
+      return created;
+    },
+    [lang, notify, tr, user, videos]
+  );
+
+  const updatePlaylist = useCallback(
+    async (
+      playlistId: string,
+      patch: Partial<Pick<Playlist, 'title' | 'description' | 'visibility' | 'videoIds' | 'thumbnailUrl'>>
+    ) => {
+      if (!user) return;
+      await updateDoc(doc(db, 'playlists', playlistId), {
+        ...patch,
+        updatedAt: serverTimestamp(),
+      });
+      setPlaylists((prev) =>
+        prev.map((p) => (p.playlistId === playlistId ? { ...p, ...patch, updatedAtMs: Date.now() } : p))
+      );
+    },
+    [user]
+  );
+
+  const deletePlaylist = useCallback(
+    async (playlistId: string) => {
+      if (!user) return;
+      await deleteDoc(doc(db, 'playlists', playlistId));
+      setPlaylists((prev) => prev.filter((p) => p.playlistId !== playlistId));
+      notify(lang === 'bn' ? 'প্লেলিস্ট মুছে ফেলা হয়েছে' : 'Playlist deleted', 'info');
+    },
+    [lang, notify, user]
+  );
+
+  const addVideoToPlaylist = useCallback(
+    async (playlistId: string, video: VideoRecord) => {
+      const target = playlists.find((p) => p.playlistId === playlistId);
+      if (!target || target.videoIds.includes(video.videoId)) return;
+      const nextIds = [...target.videoIds, video.videoId].slice(0, 100);
+      await updatePlaylist(playlistId, {
+        videoIds: nextIds,
+        thumbnailUrl: target.thumbnailUrl || video.thumbnailUrl,
+      });
+      notify(lang === 'bn' ? 'প্লেলিস্টে যোগ হয়েছে' : 'Added to playlist', 'success');
+    },
+    [lang, notify, playlists, updatePlaylist]
+  );
+
+  const removeVideoFromPlaylist = useCallback(
+    async (playlistId: string, videoId: string) => {
+      const target = playlists.find((p) => p.playlistId === playlistId);
+      if (!target) return;
+      const nextIds = target.videoIds.filter((id) => id !== videoId);
+      await updatePlaylist(playlistId, { videoIds: nextIds });
+      notify(lang === 'bn' ? 'প্লেলিস্ট থেকে সরানো হয়েছে' : 'Removed from playlist', 'info');
+    },
+    [lang, notify, playlists, updatePlaylist]
+  );
+
+  const submitReport = useCallback(
+    async (
+      targetType: ReportItem['targetType'],
+      targetId: string,
+      targetTitle: string,
+      reason: string,
+      details: string
+    ) => {
+      if (!user) {
+        setAuthModalOpen(true);
+        return;
+      }
+      if (!user.emailVerified) {
+        notify(tr('verifyEmailBanner'), 'info');
+        return;
+      }
+      const reportId = makeId('rpt');
+      await setDoc(doc(db, 'reports', reportId), {
+        reportId,
+        reporterUid: user.uid,
+        targetType,
+        targetId: targetId.slice(0, 128),
+        targetTitle: targetTitle.slice(0, 200),
+        reason: reason.slice(0, 100),
+        details: details.slice(0, 500),
+        status: 'open',
+        createdAt: serverTimestamp(),
+      });
+      notify(lang === 'bn' ? 'রিপোর্ট জমা হয়েছে। ধন্যবাদ!' : 'Report submitted for review.', 'success');
+    },
+    [lang, notify, tr, user]
+  );
+
+  return (
+    <AppContext.Provider
+      value={{
+        lang,
+        setLang,
+        theme,
+        setTheme,
+        tr,
+        authReady,
+        user,
+        profile,
+        myChannel,
+        isAdmin,
+        isFirebaseAdmin,
+        superAdminSession,
+        superAdminRedirectPending,
+        consumeSuperAdminRedirect,
+        phoneVerified,
+        maskedPhone,
+        refreshPhoneStatus,
+        sendOtp,
+        verifyOtp,
+        signOutSuperAdmin,
+        authModalOpen,
+        openAuthModal,
+        closeAuthModal,
+        signInGoogle,
+        signInWithEmail,
+        registerWithEmail,
+        resetPassword,
+        resendVerification,
+        refreshCurrentUser,
+        signOutUser,
+        toggleHistoryPaused,
+        updateMyChannel,
+        settings,
+        updateSettings,
+        videos,
+        videosLoading,
+        refreshVideos,
+        deleteVideoRecord,
+        updateVideoMetadata,
+        savedVideos,
+        isSaved,
+        toggleSave,
+        watchHistory,
+        recordWatch,
+        clearWatchHistory,
+        subscriptions,
+        isSubscribed,
+        toggleSubscribe,
+        updateSubscriptionNotifyMode,
+        notifications,
+        unreadNotifications,
+        markAllNotificationsRead,
+        pushNotification,
+        playlists,
+        refreshPlaylists,
+        createPlaylist,
+        updatePlaylist,
+        deletePlaylist,
+        addVideoToPlaylist,
+        removeVideoFromPlaylist,
+        liveStreams,
+        refreshLiveStreams,
+        submitReport,
+        notify,
+      }}
+    >
+      {children}
+      {toasts.length > 0 && (
+        <div className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-[60] flex flex-col items-center gap-2 pointer-events-none px-4">
+          {toasts.map((toast) => (
+            <div
+              key={toast.id}
+              className={`rounded-xl px-4 py-2.5 text-sm font-medium shadow-lg animate-cs-fade ${
+                toast.tone === 'error'
+                  ? 'bg-rose-600 text-white'
+                  : toast.tone === 'success'
+                    ? 'bg-neutral-900 dark:bg-white text-white dark:text-neutral-900'
+                    : 'bg-neutral-800 text-white'
+              }`}
+            >
+              {toast.text}
+            </div>
+          ))}
+        </div>
+      )}
+    </AppContext.Provider>
+  );
+};
+
+export function useApp(): AppContextValue {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('useApp must be used inside AppProvider');
+  return ctx;
+}

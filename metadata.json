@@ -1,0 +1,6 @@
+{
+  "name": "ClipSave",
+  "description": "ClipSave — Discover, stream, detect links, and download authorized videos and music in one fast, mobile-first bilingual web app.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

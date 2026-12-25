@@ -1,0 +1,171 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Wrench } from 'lucide-react';
+import { AppShell } from './components/AppShell';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { AppProvider, useApp } from './context/AppContext';
+import { AdminPage } from './pages/AdminPage';
+import { ChannelPage } from './pages/ChannelPage';
+import { HomePage } from './pages/HomePage';
+import { LibraryPage } from './pages/LibraryPage';
+import { LivePage } from './pages/LivePage';
+import { PlaylistsPage } from './pages/PlaylistsPage';
+import { SearchPage } from './pages/SearchPage';
+import { ShortsPage } from './pages/ShortsPage';
+import { StudioPage } from './pages/StudioPage';
+import { SubscriptionsPage } from './pages/SubscriptionsPage';
+import { UploadPage } from './pages/UploadPage';
+import { WatchPage } from './pages/WatchPage';
+import type { VideoRecord } from './types/media';
+
+function parseLocation() {
+  return {
+    pathname: window.location.pathname || '/',
+    search: window.location.search || '',
+  };
+}
+
+function ClipSaveRouter() {
+  const { settings, isAdmin, superAdminRedirectPending, consumeSuperAdminRedirect, tr } = useApp();
+  const [loc, setLoc] = useState(parseLocation);
+
+  useEffect(() => {
+    const onPop = () => setLoc(parseLocation());
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  const navigate = useCallback((to: string) => {
+    const url = new URL(to, window.location.origin);
+    if (url.pathname + url.search !== window.location.pathname + window.location.search) {
+      window.history.pushState({}, '', url.pathname + url.search);
+    }
+    setLoc({ pathname: url.pathname, search: url.search });
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  useEffect(() => {
+    if (superAdminRedirectPending) {
+      consumeSuperAdminRedirect();
+      navigate('/admin');
+    }
+  }, [superAdminRedirectPending, consumeSuperAdminRedirect, navigate]);
+
+  const handleOpenVideo = useCallback(
+    (video: VideoRecord) => {
+      navigate(video.isShort ? `/shorts?id=${encodeURIComponent(video.videoId)}` : `/watch/${encodeURIComponent(video.videoId)}`);
+    },
+    [navigate]
+  );
+
+  const handleOpenVideoId = useCallback(
+    (videoId: string) => {
+      navigate(`/watch/${encodeURIComponent(videoId)}`);
+    },
+    [navigate]
+  );
+
+  const handleUploaded = useCallback(
+    (videoId: string, isShort?: boolean) => {
+      navigate(isShort ? `/shorts?id=${encodeURIComponent(videoId)}` : `/watch/${encodeURIComponent(videoId)}`);
+    },
+    [navigate]
+  );
+
+  const handleSearchSubmit = useCallback(
+    (q: string) => {
+      navigate(`/search?q=${encodeURIComponent(q)}`);
+    },
+    [navigate]
+  );
+
+  if (settings.maintenanceMode && !isAdmin && !loc.pathname.startsWith('/admin')) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-white dark:bg-[#0F0F0F] p-6">
+        <div className="max-w-md w-full rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#171717] p-8 text-center space-y-3">
+          <div className="w-12 h-12 rounded-2xl bg-amber-100 dark:bg-amber-950/40 text-amber-600 mx-auto flex items-center justify-center">
+            <Wrench className="w-6 h-6" />
+          </div>
+          <h1 className="text-xl font-bold">{tr('maintenanceScreenTitle')}</h1>
+          <p className="text-sm text-neutral-600 dark:text-neutral-400">
+            {tr('maintenanceScreenDesc')}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const params = new URLSearchParams(loc.search);
+  const watchMatch = /^\/watch\/([^/]+)/.exec(loc.pathname);
+  const channelMatch = /^\/channel\/([^/]+)/.exec(loc.pathname);
+  const liveMatch = /^\/live\/([^/]+)/.exec(loc.pathname);
+  const playlistMatch = /^\/playlist\/([^/]+)/.exec(loc.pathname);
+
+  let content: React.ReactNode;
+  if (watchMatch) {
+    content = <WatchPage videoId={decodeURIComponent(watchMatch[1])} onNavigate={navigate} />;
+  } else if (channelMatch) {
+    content = <ChannelPage channelUid={decodeURIComponent(channelMatch[1])} onNavigate={navigate} />;
+  } else if (loc.pathname.startsWith('/shorts')) {
+    content = <ShortsPage initialId={params.get('id') || undefined} onNavigate={navigate} />;
+  } else if (liveMatch) {
+    content = <LivePage streamId={decodeURIComponent(liveMatch[1])} onNavigate={navigate} />;
+  } else if (loc.pathname.startsWith('/live')) {
+    content = <LivePage onNavigate={navigate} />;
+  } else if (playlistMatch) {
+    content = <PlaylistsPage playlistId={decodeURIComponent(playlistMatch[1])} onNavigate={navigate} />;
+  } else if (loc.pathname.startsWith('/playlists')) {
+    content = <PlaylistsPage onNavigate={navigate} />;
+  } else if (loc.pathname.startsWith('/studio')) {
+    content = <StudioPage onNavigate={navigate} />;
+  } else if (loc.pathname.startsWith('/upload')) {
+    content = (
+      <UploadPage
+        defaultShort={params.get('short') === '1'}
+        onNavigate={navigate}
+        onUploaded={handleUploaded}
+      />
+    );
+  } else if (loc.pathname.startsWith('/subscriptions')) {
+    content = <SubscriptionsPage onOpenVideo={handleOpenVideo} onNavigate={navigate} />;
+  } else if (loc.pathname.startsWith('/library')) {
+    content = (
+      <LibraryPage
+        initialTab={params.get('tab') || 'saved'}
+        onOpenVideoId={handleOpenVideoId}
+        onNavigate={navigate}
+      />
+    );
+  } else if (loc.pathname.startsWith('/search')) {
+    content = (
+      <SearchPage
+        queryText={params.get('q') || ''}
+        onNavigate={navigate}
+        onSearchSubmit={handleSearchSubmit}
+      />
+    );
+  } else if (loc.pathname.startsWith('/admin')) {
+    content = <AdminPage onNavigate={navigate} />;
+  } else {
+    content = <HomePage onNavigate={navigate} />;
+  }
+
+  return (
+    <AppShell
+      currentPath={loc.pathname}
+      onNavigate={navigate}
+      onSearchSubmit={handleSearchSubmit}
+    >
+      {content}
+    </AppShell>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AppProvider>
+        <ClipSaveRouter />
+      </AppProvider>
+    </ErrorBoundary>
+  );
+}

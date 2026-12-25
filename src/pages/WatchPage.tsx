@@ -1,0 +1,754 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BadgeCheck,
+  Bell,
+  Bookmark,
+  CornerDownRight,
+  Download,
+  Flag,
+  Heart,
+  ListPlus,
+  Pin,
+  Send,
+  Share2,
+  ThumbsDown,
+  ThumbsUp,
+  Trash2,
+} from 'lucide-react';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  increment,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import { ReportModal } from '../components/ReportModal';
+import { SaveToPlaylistModal } from '../components/SaveToPlaylistModal';
+import { VideoCard } from '../components/VideoCard';
+import { VideoPlayer } from '../components/VideoPlayer';
+import { mapChannelDoc, mapVideoDoc, tsToMs, useApp } from '../context/AppContext';
+import { db } from '../lib/firebase';
+import { formatBytes, formatRelativeTime, formatViews } from '../lib/format';
+import type { Channel, NotifyMode, VideoComment, VideoRecord } from '../types/media';
+
+interface WatchPageProps {
+  videoId: string;
+  onNavigate: (to: string) => void;
+}
+
+export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => {
+  const {
+    lang,
+    tr,
+    user,
+    myChannel,
+    isAdmin,
+    videos,
+    watchHistory,
+    isSaved,
+    toggleSave,
+    recordWatch,
+    subscriptions,
+    isSubscribed,
+    toggleSubscribe,
+    updateSubscriptionNotifyMode,
+    updateVideoMetadata,
+    deleteVideoRecord,
+    pushNotification,
+    openAuthModal,
+    notify,
+  } = useApp();
+
+  const [video, setVideo] = useState<VideoRecord | null>(null);
+  const [channel, setChannel] = useState<Channel | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [descExpanded, setDescExpanded] = useState(false);
+  const [isTheater, setIsTheater] = useState(false);
+  const [autoplay, setAutoplay] = useState(true);
+  const [reaction, setReaction] = useState<'like' | 'dislike' | null>(null);
+  const [comments, setComments] = useState<VideoComment[]>([]);
+  const [commentText, setCommentText] = useState('');
+  const [replyTo, setReplyTo] = useState<VideoComment | null>(null);
+  const [playlistModalOpen, setPlaylistModalOpen] = useState(false);
+  const [reportModalOpen, setReportModalOpen] = useState(false);
+  const [bellOpen, setBellOpen] = useState(false);
+  const viewCountedRef = useRef<string>('');
+
+  const resumeSec = useMemo(() => {
+    const h = watchHistory.find((item) => item.videoId === videoId);
+    if (!h || h.durationSec <= 10 || h.progressSec >= h.durationSec * 0.95) return 0;
+    return h.progressSec;
+  }, [videoId, watchHistory]);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setDescExpanded(false);
+    setReaction(null);
+    setReplyTo(null);
+
+    getDoc(doc(db, 'videos', videoId))
+      .then(async (snap) => {
+        if (!active) return;
+        if (!snap.exists()) {
+          setVideo(null);
+          setLoading(false);
+          return;
+        }
+        const loaded = mapVideoDoc(snap.id, snap.data() as Record<string, unknown>);
+        setVideo(loaded);
+        setLoading(false);
+
+        const chSnap = await getDoc(doc(db, 'channels', loaded.ownerUid)).catch(() => null);
+        if (active && chSnap?.exists()) {
+          setChannel(mapChannelDoc(chSnap.id, chSnap.data() as Record<string, unknown>));
+        }
+
+        if (viewCountedRef.current !== videoId && (loaded.visibility === 'public' || loaded.visibility === 'unlisted')) {
+          viewCountedRef.current = videoId;
+          updateDoc(doc(db, 'videos', videoId), {
+            views: increment(1),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+          setVideo((prev) => (prev ? { ...prev, views: prev.views + 1 } : prev));
+        }
+
+        void recordWatch(loaded, 0);
+      })
+      .catch(() => {
+        if (active) {
+          setVideo(null);
+          setLoading(false);
+        }
+      });
+
+    getDocs(query(collection(db, 'videos', videoId, 'comments'), orderBy('createdAt', 'desc')))
+      .then((snap) => {
+        if (!active) return;
+        setComments(
+          snap.docs.map((d) => {
+            const x = d.data() as Record<string, unknown>;
+            return {
+              commentId: String(x.commentId || d.id),
+              videoId,
+              parentId: x.parentId ? String(x.parentId) : undefined,
+              authorUid: String(x.authorUid || ''),
+              authorName: String(x.authorName || 'User'),
+              authorAvatar: x.authorAvatar ? String(x.authorAvatar) : undefined,
+              text: String(x.text || ''),
+              likesCount: Number(x.likesCount || 0),
+              hearted: Boolean(x.hearted),
+              createdAtMs: tsToMs(x.createdAt),
+              updatedAtMs: tsToMs(x.updatedAt),
+            };
+          })
+        );
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [videoId]);
+
+  useEffect(() => {
+    if (!user || !videoId) return;
+    getDoc(doc(db, 'videos', videoId, 'likes', user.uid))
+      .then((snap) => {
+        if (snap.exists()) {
+          setReaction(snap.data().reaction === 'dislike' ? 'dislike' : 'like');
+        }
+      })
+      .catch(() => {});
+  }, [user, videoId]);
+
+  const upNext = useMemo(
+    () => videos.filter((v) => v.videoId !== videoId && !v.isShort).slice(0, 12),
+    [videoId, videos]
+  );
+
+  const rootComments = useMemo(() => {
+    const roots = comments.filter((c) => !c.parentId);
+    if (!video?.pinnedCommentId) return roots;
+    const pinned = roots.find((c) => c.commentId === video.pinnedCommentId);
+    if (!pinned) return roots;
+    return [pinned, ...roots.filter((c) => c.commentId !== video.pinnedCommentId)];
+  }, [comments, video?.pinnedCommentId]);
+
+  const repliesByParent = useMemo(() => {
+    const map = new Map<string, VideoComment[]>();
+    comments
+      .filter((c) => c.parentId)
+      .sort((a, b) => a.createdAtMs - b.createdAtMs)
+      .forEach((r) => {
+        const list = map.get(r.parentId!) || [];
+        list.push(r);
+        map.set(r.parentId!, list);
+      });
+    return map;
+  }, [comments]);
+
+  const isOwner = Boolean(user && video && user.uid === video.ownerUid);
+  const currentSub = subscriptions.find((s) => s.channelUid === video?.ownerUid);
+
+  const handleReact = async (kind: 'like' | 'dislike') => {
+    if (!video) return;
+    if (!user) { openAuthModal(); return; }
+    if (!user.emailVerified) { notify(tr('verifyEmailBanner'), 'info'); return; }
+    const ref = doc(db, 'videos', video.videoId, 'likes', user.uid);
+    const vRef = doc(db, 'videos', video.videoId);
+    const batch = writeBatch(db);
+    if (reaction === kind) {
+      batch.delete(ref);
+      batch.update(vRef, {
+        [kind === 'like' ? 'likesCount' : 'dislikesCount']: increment(-1),
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+      setVideo((prev) =>
+        prev
+          ? {
+              ...prev,
+              likesCount: Math.max(0, prev.likesCount - (kind === 'like' ? 1 : 0)),
+              dislikesCount: Math.max(0, prev.dislikesCount - (kind === 'dislike' ? 1 : 0)),
+            }
+          : prev
+      );
+      setReaction(null);
+    } else {
+      batch.set(ref, { uid: user.uid, reaction: kind, likedAt: serverTimestamp() });
+      const patch: Record<string, unknown> = {
+        [kind === 'like' ? 'likesCount' : 'dislikesCount']: increment(1),
+        updatedAt: serverTimestamp(),
+      };
+      if (reaction) patch[reaction === 'like' ? 'likesCount' : 'dislikesCount'] = increment(-1);
+      batch.update(vRef, patch);
+      await batch.commit();
+      setVideo((prev) => {
+        if (!prev) return prev;
+        let likes = prev.likesCount;
+        let dislikes = prev.dislikesCount;
+        if (reaction === 'like') likes = Math.max(0, likes - 1);
+        if (reaction === 'dislike') dislikes = Math.max(0, dislikes - 1);
+        if (kind === 'like') likes += 1;
+        if (kind === 'dislike') dislikes += 1;
+        return { ...prev, likesCount: likes, dislikesCount: dislikes };
+      });
+      setReaction(kind);
+      if (kind === 'like') {
+        void pushNotification(video.ownerUid, {
+          type: 'like',
+          title: `${myChannel?.name || user.displayName || 'Someone'} liked "${video.title.slice(0, 60)}"`,
+          link: `/watch/${video.videoId}`,
+        });
+      }
+    }
+  };
+
+  const handlePostComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!video) return;
+    if (!user) { openAuthModal(); return; }
+    if (!user.emailVerified) { notify(tr('verifyEmailBanner'), 'info'); return; }
+    const text = commentText.trim();
+    if (!text) return;
+    const commentId = `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const parentId = replyTo?.parentId || replyTo?.commentId || '';
+    const payload = {
+      commentId,
+      videoId: video.videoId,
+      parentId,
+      authorUid: user.uid,
+      authorName: (myChannel?.name || user.displayName || 'Creator').slice(0, 80),
+      authorAvatar: (myChannel?.avatarUrl || user.photoURL || '').slice(0, 500),
+      text: text.slice(0, 1000),
+      likesCount: 0,
+      hearted: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'videos', video.videoId, 'comments', commentId), payload);
+    batch.update(doc(db, 'videos', video.videoId), {
+      commentsCount: increment(1),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    setComments((prev) => [
+      {
+        commentId,
+        videoId: video.videoId,
+        parentId: parentId || undefined,
+        authorUid: payload.authorUid,
+        authorName: payload.authorName,
+        authorAvatar: payload.authorAvatar,
+        text: payload.text,
+        likesCount: 0,
+        hearted: false,
+        createdAtMs: Date.now(),
+        updatedAtMs: Date.now(),
+      },
+      ...prev,
+    ]);
+    setVideo((prev) => (prev ? { ...prev, commentsCount: prev.commentsCount + 1 } : prev));
+    if (replyTo) {
+      void pushNotification(replyTo.authorUid, {
+        type: 'reply',
+        title: `${payload.authorName} replied to your comment`,
+        link: `/watch/${video.videoId}`,
+      });
+    } else {
+      void pushNotification(video.ownerUid, {
+        type: 'comment',
+        title: `${payload.authorName} commented on "${video.title.slice(0, 60)}"`,
+        link: `/watch/${video.videoId}`,
+      });
+    }
+    setCommentText('');
+    setReplyTo(null);
+  };
+
+  const handleLikeComment = async (comment: VideoComment) => {
+    if (!user) { openAuthModal(); return; }
+    if (!user.emailVerified) { notify(tr('verifyEmailBanner'), 'info'); return; }
+    await updateDoc(doc(db, 'videos', videoId, 'comments', comment.commentId), {
+      likesCount: increment(1),
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+    setComments((prev) =>
+      prev.map((c) => (c.commentId === comment.commentId ? { ...c, likesCount: c.likesCount + 1 } : c))
+    );
+  };
+
+  const handleHeartComment = async (comment: VideoComment) => {
+    if (!isOwner) return;
+    const next = !comment.hearted;
+    await updateDoc(doc(db, 'videos', videoId, 'comments', comment.commentId), {
+      hearted: next,
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+    setComments((prev) =>
+      prev.map((c) => (c.commentId === comment.commentId ? { ...c, hearted: next } : c))
+    );
+  };
+
+  const handlePinComment = async (comment: VideoComment) => {
+    if (!isOwner || !video) return;
+    const nextPin = video.pinnedCommentId === comment.commentId ? '' : comment.commentId;
+    await updateVideoMetadata(video.videoId, { pinnedCommentId: nextPin });
+    setVideo((prev) => (prev ? { ...prev, pinnedCommentId: nextPin || undefined } : prev));
+  };
+
+  const handleDeleteComment = async (comment: VideoComment) => {
+    await deleteDoc(doc(db, 'videos', videoId, 'comments', comment.commentId)).catch(() => {});
+    setComments((prev) => prev.filter((c) => c.commentId !== comment.commentId && c.parentId !== comment.commentId));
+    await updateDoc(doc(db, 'videos', videoId), {
+      commentsCount: increment(-1),
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+  };
+
+  if (loading) {
+    return (
+      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 py-6 grid grid-cols-1 lg:grid-cols-3 gap-6 animate-pulse">
+        <div className="lg:col-span-2 aspect-video rounded-2xl bg-neutral-200 dark:bg-neutral-800" />
+        <div className="space-y-3">
+          {Array.from({ length: 5 }).map((_, i) => (
+            <div key={i} className="h-20 rounded-xl bg-neutral-200 dark:bg-neutral-800" />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (!video) {
+    return (
+      <div className="py-24 text-center space-y-4">
+        <p className="text-neutral-500">{tr('videoNotFound')}</p>
+        <button type="button" onClick={() => onNavigate('/')} className="h-10 px-5 rounded-full bg-rose-600 text-white text-sm font-semibold cursor-pointer">
+          {tr('navHome')}
+        </button>
+      </div>
+    );
+  }
+
+  const saved = isSaved(video.videoId);
+  const subbed = isSubscribed(video.ownerUid);
+
+  const renderComment = (c: VideoComment, isReply = false) => (
+    <div key={c.commentId} className={`flex gap-3 ${isReply ? 'ml-10 mt-2.5' : ''}`}>
+      <div className={`${isReply ? 'w-7 h-7' : 'w-9 h-9'} rounded-full overflow-hidden bg-neutral-200 dark:bg-neutral-800 shrink-0 flex items-center justify-center text-xs font-bold`}>
+        {c.authorAvatar ? <img src={c.authorAvatar} alt={c.authorName} className="w-full h-full object-cover" /> : c.authorName.charAt(0).toUpperCase()}
+      </div>
+      <div className="flex-1 min-w-0">
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="text-xs font-semibold">{c.authorName}</span>
+          <span className="text-[11px] text-neutral-500">{formatRelativeTime(c.createdAtMs, lang)}</span>
+          {video.pinnedCommentId === c.commentId && (
+            <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-rose-600">
+              <Pin className="w-3 h-3" /> {tr('pinned')}
+            </span>
+          )}
+        </div>
+        <p className="text-sm mt-0.5 whitespace-pre-wrap break-words">{c.text}</p>
+        <div className="flex items-center gap-3 mt-1.5 text-xs text-neutral-500">
+          <button type="button" onClick={() => void handleLikeComment(c)} className="inline-flex items-center gap-1 hover:text-neutral-900 dark:hover:text-white cursor-pointer">
+            <ThumbsUp className="w-3.5 h-3.5" />
+            <span>{c.likesCount > 0 ? c.likesCount : ''}</span>
+          </button>
+          {!isReply && (
+            <button type="button" onClick={() => setReplyTo(c)} className="inline-flex items-center gap-1 hover:text-neutral-900 dark:hover:text-white cursor-pointer">
+              <CornerDownRight className="w-3.5 h-3.5" />
+              {tr('reply')}
+            </button>
+          )}
+          {isOwner && (
+            <button
+              type="button"
+              onClick={() => void handleHeartComment(c)}
+              className={`inline-flex items-center gap-1 cursor-pointer ${c.hearted ? 'text-rose-600' : 'hover:text-rose-600'}`}
+              title="Creator heart"
+            >
+              <Heart className="w-3.5 h-3.5" fill={c.hearted ? 'currentColor' : 'none'} />
+            </button>
+          )}
+          {!isOwner && c.hearted && <Heart className="w-3.5 h-3.5 text-rose-600" fill="currentColor" />}
+          {isOwner && !isReply && (
+            <button type="button" onClick={() => void handlePinComment(c)} className="hover:text-neutral-900 dark:hover:text-white cursor-pointer">
+              {video.pinnedCommentId === c.commentId ? tr('unpinComment') : tr('pinComment')}
+            </button>
+          )}
+          {(user?.uid === c.authorUid || isOwner || isAdmin) && (
+            <button type="button" onClick={() => void handleDeleteComment(c)} className="hover:text-rose-600 cursor-pointer">
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+        {!isReply && (repliesByParent.get(c.commentId) || []).map((r) => renderComment(r, true))}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="w-full">
+      {playlistModalOpen && <SaveToPlaylistModal video={video} onClose={() => setPlaylistModalOpen(false)} />}
+      {reportModalOpen && (
+        <ReportModal
+          targetType="video"
+          targetId={video.videoId}
+          targetTitle={video.title}
+          onClose={() => setReportModalOpen(false)}
+        />
+      )}
+
+      {isTheater && (
+        <div className="w-full bg-black">
+          <VideoPlayer
+            src={video.videoUrl}
+            poster={video.thumbnailUrl}
+            title={video.title}
+            subtitleUrl={video.subtitleUrl}
+            startAtSec={resumeSec}
+            isTheater
+            onToggleTheater={() => setIsTheater(false)}
+            onProgress={(sec) => void recordWatch(video, sec)}
+            onEnded={() => {
+              if (autoplay && upNext.length > 0) onNavigate(`/watch/${encodeURIComponent(upNext[0].videoId)}`);
+            }}
+          />
+        </div>
+      )}
+
+      <div className="max-w-[1480px] mx-auto px-0 md:px-6 py-0 md:py-5 grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="lg:col-span-2 space-y-4">
+          {!isTheater && (
+            <VideoPlayer
+              src={video.videoUrl}
+              poster={video.thumbnailUrl}
+              title={video.title}
+              subtitleUrl={video.subtitleUrl}
+              startAtSec={resumeSec}
+              isTheater={false}
+              onToggleTheater={() => setIsTheater(true)}
+              onProgress={(sec) => void recordWatch(video, sec)}
+              onEnded={() => {
+                if (autoplay && upNext.length > 0) onNavigate(`/watch/${encodeURIComponent(upNext[0].videoId)}`);
+              }}
+            />
+          )}
+
+          <div className="px-3 md:px-0 space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <h1 className="text-lg sm:text-xl font-bold leading-snug">{video.title}</h1>
+              {video.visibility !== 'public' && (
+                <span className="shrink-0 rounded-md bg-neutral-200 dark:bg-neutral-800 px-2 py-0.5 text-[11px] font-semibold">
+                  {video.visibility === 'private' ? tr('privateBadge') : tr('unlistedBadge')}
+                </span>
+              )}
+            </div>
+
+            {/* Channel + Engagement Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => onNavigate(`/channel/${encodeURIComponent(video.ownerUid)}`)}
+                  className="w-10 h-10 rounded-full overflow-hidden bg-rose-600 text-white font-bold flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  {channel?.avatarUrl || video.channelAvatar ? (
+                    <img src={channel?.avatarUrl || video.channelAvatar} alt={video.channelName} className="w-full h-full object-cover" />
+                  ) : (
+                    video.channelName.charAt(0).toUpperCase()
+                  )}
+                </button>
+                <div className="min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(`/channel/${encodeURIComponent(video.ownerUid)}`)}
+                    className="font-semibold text-sm flex items-center gap-1 hover:underline truncate cursor-pointer"
+                  >
+                    {channel?.name || video.channelName}
+                    {channel?.verified && <BadgeCheck className="w-4 h-4 text-sky-500 shrink-0" />}
+                  </button>
+                  <p className="text-xs text-neutral-500">{channel?.subscribersCount ?? 0} {tr('subscribers')}</p>
+                </div>
+
+                {!isOwner && (
+                  <div className="flex items-center gap-1.5 relative">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void toggleSubscribe({
+                          uid: video.ownerUid,
+                          name: channel?.name || video.channelName,
+                          avatarUrl: channel?.avatarUrl || video.channelAvatar,
+                        })
+                      }
+                      className={`h-9 px-4 rounded-full text-xs sm:text-sm font-semibold cursor-pointer transition ${
+                        subbed
+                          ? 'bg-neutral-200 dark:bg-neutral-800 text-neutral-900 dark:text-white'
+                          : 'bg-neutral-950 dark:bg-white text-white dark:text-neutral-950'
+                      }`}
+                    >
+                      {subbed ? tr('subscribed') : tr('subscribe')}
+                    </button>
+                    {subbed && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setBellOpen((v) => !v)}
+                          className="w-9 h-9 rounded-full bg-neutral-100 dark:bg-neutral-800 flex items-center justify-center cursor-pointer"
+                          title={tr('notifications')}
+                        >
+                          <Bell className={`w-4 h-4 ${currentSub?.notifyMode === 'all' ? 'text-rose-600' : ''}`} />
+                        </button>
+                        {bellOpen && (
+                          <div className="absolute left-0 top-11 z-30 w-44 rounded-xl bg-white dark:bg-[#1a1a1a] border border-neutral-200 dark:border-neutral-800 shadow-xl py-1 text-xs">
+                            {(['all', 'personalized', 'none'] as NotifyMode[]).map((mode) => (
+                              <button
+                                key={mode}
+                                type="button"
+                                onClick={() => {
+                                  void updateSubscriptionNotifyMode(video.ownerUid, mode);
+                                  setBellOpen(false);
+                                }}
+                                className={`w-full text-left px-3 py-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 capitalize cursor-pointer ${
+                                  currentSub?.notifyMode === mode ? 'font-bold text-rose-600' : ''
+                                }`}
+                              >
+                                {mode}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                <div className="inline-flex items-center rounded-full bg-neutral-100 dark:bg-neutral-800 overflow-hidden shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleReact('like')}
+                    className={`inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-semibold cursor-pointer ${
+                      reaction === 'like' ? 'bg-rose-600 text-white' : 'hover:bg-neutral-200 dark:hover:bg-neutral-700'
+                    }`}
+                  >
+                    <ThumbsUp className="w-4 h-4" />
+                    {video.likesCount}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleReact('dislike')}
+                    className={`inline-flex items-center h-9 px-3 border-l border-neutral-200 dark:border-neutral-700 cursor-pointer ${
+                      reaction === 'dislike' ? 'bg-neutral-700 text-white' : 'hover:bg-neutral-200 dark:hover:bg-neutral-700'
+                    }`}
+                    aria-label={tr('dislike')}
+                  >
+                    <ThumbsDown className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void toggleSave(video)}
+                  className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-semibold shrink-0 cursor-pointer ${
+                    saved ? 'bg-rose-600 text-white' : 'bg-neutral-100 dark:bg-neutral-800'
+                  }`}
+                >
+                  <Bookmark className="w-4 h-4" fill={saved ? 'currentColor' : 'none'} />
+                  {saved ? tr('saved') : tr('save')}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setPlaylistModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-xs font-semibold shrink-0 cursor-pointer"
+                >
+                  <ListPlus className="w-4 h-4" />
+                  {tr('saveToPlaylist')}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const url = `${window.location.origin}/watch/${encodeURIComponent(video.videoId)}`;
+                    await navigator.clipboard.writeText(url).catch(() => {});
+                    notify(tr('copiedLink'), 'success');
+                  }}
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-xs font-semibold shrink-0 cursor-pointer"
+                >
+                  <Share2 className="w-4 h-4" />
+                  {tr('share')}
+                </button>
+
+                {video.allowDownload && (
+                  <a
+                    href={`${video.videoUrl}?download=1&filename=${encodeURIComponent(video.title)}`}
+                    download={`${video.title}.mp4`}
+                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-xs font-semibold shrink-0"
+                  >
+                    <Download className="w-4 h-4" />
+                    {tr('download')}
+                  </a>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setReportModalOpen(true)}
+                  className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-neutral-100 dark:bg-neutral-800 shrink-0 cursor-pointer"
+                  title={tr('report')}
+                >
+                  <Flag className="w-4 h-4" />
+                </button>
+
+                {(isOwner || isAdmin) && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await deleteVideoRecord(video);
+                      onNavigate('/');
+                    }}
+                    className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-rose-50 dark:bg-rose-950/30 text-rose-600 shrink-0 cursor-pointer"
+                    title={tr('delete')}
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Description Box */}
+            <div className="rounded-2xl bg-neutral-100 dark:bg-[#1a1a1a] p-4 space-y-2 text-sm">
+              <p className="font-semibold text-xs text-neutral-700 dark:text-neutral-300 tabular-nums">
+                {formatViews(video.views, lang)} · {formatRelativeTime(video.createdAtMs, lang)} · {formatBytes(video.fileSizeBytes)}
+              </p>
+              <p className={`whitespace-pre-wrap leading-relaxed ${descExpanded ? '' : 'line-clamp-3'}`}>
+                {video.description || tr('descPlaceholder')}
+              </p>
+              {video.tags.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {video.tags.map((tag) => (
+                    <span key={tag} className="text-xs font-medium text-rose-600 dark:text-rose-400">#{tag}</span>
+                  ))}
+                </div>
+              )}
+              {video.description.length > 140 && (
+                <button type="button" onClick={() => setDescExpanded((v) => !v)} className="text-xs font-semibold hover:underline cursor-pointer">
+                  {descExpanded ? tr('showLess') : tr('showMore')}
+                </button>
+              )}
+            </div>
+
+            {/* Comments Section */}
+            <section className="pt-2 space-y-4">
+              <h2 className="text-base font-bold">{comments.length} {tr('comments')}</h2>
+              <form onSubmit={handlePostComment} className="space-y-2">
+                {replyTo && (
+                  <div className="flex items-center justify-between text-xs bg-neutral-100 dark:bg-neutral-800 px-3 py-1.5 rounded-lg">
+                    <span>{tr('reply')} → <strong>{replyTo.authorName}</strong></span>
+                    <button type="button" onClick={() => setReplyTo(null)} className="underline cursor-pointer">{tr('cancel')}</button>
+                  </div>
+                )}
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={commentText}
+                    onChange={(e) => setCommentText(e.target.value)}
+                    placeholder={tr('addComment')}
+                    maxLength={1000}
+                    className="flex-1 h-10 px-4 rounded-full bg-neutral-100 dark:bg-[#1a1a1a] text-sm focus:outline-none focus:ring-2 focus:ring-rose-500"
+                  />
+                  <button type="submit" className="h-10 px-4 rounded-full bg-rose-600 text-white text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                    <Send className="w-4 h-4" />
+                    <span className="hidden sm:inline">{tr('postComment')}</span>
+                  </button>
+                </div>
+              </form>
+
+              <div className="space-y-4 pt-2">
+                {rootComments.length === 0 ? (
+                  <p className="text-sm text-neutral-500">{tr('noComments')}</p>
+                ) : (
+                  rootComments.map((c) => renderComment(c))
+                )}
+              </div>
+            </section>
+          </div>
+        </div>
+
+        {/* Up Next Rail */}
+        <aside className="px-3 md:px-0 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold">{tr('upNext')}</h2>
+            <label className="inline-flex items-center gap-2 text-xs text-neutral-500 cursor-pointer">
+              <span>{tr('autoPlay')}</span>
+              <input type="checkbox" checked={autoplay} onChange={(e) => setAutoplay(e.target.checked)} className="accent-rose-600" />
+            </label>
+          </div>
+          <div className="space-y-2">
+            {upNext.map((v) => (
+              <VideoCard
+                key={v.videoId}
+                video={v}
+                variant="row"
+                onOpen={(vid) => onNavigate(`/watch/${encodeURIComponent(vid.videoId)}`)}
+                onOpenChannel={(uid) => onNavigate(`/channel/${encodeURIComponent(uid)}`)}
+              />
+            ))}
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+};

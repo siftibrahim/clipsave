@@ -1,0 +1,395 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  BarChart3,
+  DollarSign,
+  Eye,
+  Film,
+  Heart,
+  LayoutDashboard,
+  MessageSquare,
+  Save,
+  Trash2,
+  Users,
+} from 'lucide-react';
+import {
+  collection,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  doc,
+  where,
+} from 'firebase/firestore';
+import { mapVideoDoc, tsToMs, useApp } from '../context/AppContext';
+import { db } from '../lib/firebase';
+import { formatBytes, formatRelativeTime } from '../lib/format';
+import type { PayoutRequest, VideoRecord, VideoVisibility } from '../types/media';
+
+interface StudioPageProps {
+  onNavigate: (to: string) => void;
+}
+
+export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
+  const { user, myChannel, settings, updateVideoMetadata, deleteVideoRecord, openAuthModal, notify, tr, lang } = useApp();
+  const [tab, setTab] = useState<'overview' | 'content' | 'monetization'>('overview');
+  const [myVideos, setMyVideos] = useState<VideoRecord[]>([]);
+  const [payouts, setPayouts] = useState<PayoutRequest[]>([]);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editVis, setEditVis] = useState<VideoVisibility>('public');
+
+  const [amountUsd, setAmountUsd] = useState('');
+  const [method, setMethod] = useState('Bank transfer');
+  const [accountNote, setAccountNote] = useState('');
+  const [submittingPayout, setSubmittingPayout] = useState(false);
+
+  useEffect(() => {
+    if (!user) return;
+    getDocs(query(collection(db, 'videos'), where('ownerUid', '==', user.uid), limit(100)))
+      .then((snap) => {
+        setMyVideos(
+          snap.docs
+            .map((d) => mapVideoDoc(d.id, d.data() as Record<string, unknown>))
+            .sort((a, b) => b.views - a.views)
+        );
+      })
+      .catch(() => {});
+
+    getDocs(query(collection(db, 'payoutRequests'), where('ownerUid', '==', user.uid), limit(40)))
+      .then((snap) => {
+        setPayouts(
+          snap.docs
+            .map((d) => {
+              const x = d.data() as Record<string, unknown>;
+              return {
+                requestId: String(x.requestId || d.id),
+                ownerUid: String(x.ownerUid || ''),
+                channelName: String(x.channelName || ''),
+                amountUsd: Number(x.amountUsd || 0),
+                method: String(x.method || ''),
+                accountNote: x.accountNote ? String(x.accountNote) : undefined,
+                status: (x.status === 'approved' ? 'approved' : x.status === 'rejected' ? 'rejected' : 'pending') as PayoutRequest['status'],
+                createdAtMs: tsToMs(x.createdAt),
+                updatedAtMs: tsToMs(x.updatedAt),
+              };
+            })
+            .sort((a, b) => b.createdAtMs - a.createdAtMs)
+        );
+      })
+      .catch(() => {});
+  }, [user]);
+
+  const stats = useMemo(() => {
+    const totalViews = myVideos.reduce((acc, v) => acc + v.views, 0);
+    const totalLikes = myVideos.reduce((acc, v) => acc + v.likesCount, 0);
+    const totalComments = myVideos.reduce((acc, v) => acc + v.commentsCount, 0);
+    const totalBytes = myVideos.reduce((acc, v) => acc + v.fileSizeBytes, 0);
+    return { totalViews, totalLikes, totalComments, totalBytes };
+  }, [myVideos]);
+
+  if (!user) {
+    return (
+      <div className="py-24 text-center space-y-4">
+        <LayoutDashboard className="w-12 h-12 text-rose-600 mx-auto" />
+        <h1 className="text-xl font-bold">{tr('studioTitle')}</h1>
+        <p className="text-sm text-neutral-500">{tr('signInRequired')}</p>
+        <button type="button" onClick={openAuthModal} className="h-10 px-6 rounded-full bg-rose-600 text-white text-sm font-semibold cursor-pointer">
+          {tr('signIn')}
+        </button>
+      </div>
+    );
+  }
+
+  const eligibleSubs = myChannel?.subscribersCount ?? 0;
+  const eligible = eligibleSubs >= 100 && stats.totalViews >= 1000;
+
+  const handleRequestPayout = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user.emailVerified) { notify(tr('verifyEmailBanner'), 'info'); return; }
+    const amount = Number(amountUsd);
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    setSubmittingPayout(true);
+    try {
+      const requestId = `pay-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      await setDoc(doc(db, 'payoutRequests', requestId), {
+        requestId,
+        ownerUid: user.uid,
+        channelName: (myChannel?.name || user.displayName || 'Creator').slice(0, 80),
+        amountUsd: amount,
+        method: method.slice(0, 60),
+        accountNote: accountNote.slice(0, 200),
+        status: 'pending',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      setPayouts((prev) => [
+        {
+          requestId,
+          ownerUid: user.uid,
+          channelName: myChannel?.name || 'Creator',
+          amountUsd: amount,
+          method,
+          accountNote,
+          status: 'pending',
+          createdAtMs: Date.now(),
+          updatedAtMs: Date.now(),
+        },
+        ...prev,
+      ]);
+      setAmountUsd('');
+      setAccountNote('');
+      notify(lang === 'bn' ? 'পেআউট অনুরোধ জমা হয়েছে' : 'Payout request submitted', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to submit request.', 'error');
+    } finally {
+      setSubmittingPayout(false);
+    }
+  };
+
+  return (
+    <div className="max-w-6xl mx-auto px-3 sm:px-6 py-6 space-y-6">
+      <div className="flex items-center justify-between flex-wrap gap-3">
+        <h1 className="text-2xl font-bold flex items-center gap-2">
+          <LayoutDashboard className="w-6 h-6 text-rose-600" />
+          {tr('studioTitle')}
+        </h1>
+        <button type="button" onClick={() => onNavigate('/upload')} className="h-10 px-5 rounded-full bg-rose-600 text-white text-sm font-semibold cursor-pointer">
+          {tr('upload')}
+        </button>
+      </div>
+
+      <div className="flex gap-2 border-b border-neutral-200 dark:border-neutral-800 pb-2 overflow-x-auto no-scrollbar">
+        {([
+          { id: 'overview', label: 'Analytics', icon: BarChart3 },
+          { id: 'content', label: 'Content', icon: Film },
+          { id: 'monetization', label: 'Monetization', icon: DollarSign },
+        ] as const).map((item) => {
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`inline-flex items-center gap-1.5 h-9 px-4 rounded-full text-sm font-semibold whitespace-nowrap cursor-pointer ${
+                tab === item.id ? 'bg-neutral-900 dark:bg-white text-white dark:text-neutral-900' : 'bg-neutral-100 dark:bg-neutral-800'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              {item.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {tab === 'overview' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            {[
+              { label: tr('totalViews'), value: stats.totalViews.toLocaleString(), icon: Eye },
+              { label: tr('subscribers'), value: (myChannel?.subscribersCount ?? 0).toLocaleString(), icon: Users },
+              { label: 'Total likes', value: stats.totalLikes.toLocaleString(), icon: Heart },
+              { label: tr('comments'), value: stats.totalComments.toLocaleString(), icon: MessageSquare },
+            ].map((card) => {
+              const Icon = card.icon;
+              return (
+                <div key={card.label} className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] p-4 space-y-2">
+                  <div className="flex items-center justify-between text-xs text-neutral-500">
+                    <span>{card.label}</span>
+                    <Icon className="w-4 h-4 text-rose-600" />
+                  </div>
+                  <p className="text-2xl font-bold font-mono tabular-nums">{card.value}</p>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] p-5 space-y-3">
+            <h2 className="font-bold text-sm">Top performing uploads</h2>
+            {myVideos.length === 0 ? (
+              <p className="text-xs text-neutral-500">{tr('noMyVideos')}</p>
+            ) : (
+              <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                {myVideos.slice(0, 8).map((v) => (
+                  <div key={v.videoId} className="py-2.5 flex items-center justify-between gap-3 text-sm">
+                    <button type="button" onClick={() => onNavigate(`/watch/${encodeURIComponent(v.videoId)}`)} className="truncate hover:text-rose-600 font-medium cursor-pointer text-left">
+                      {v.title}
+                    </button>
+                    <span className="font-mono text-xs text-neutral-500 shrink-0 tabular-nums">
+                      {v.views} views · {v.likesCount} likes
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+          <p className="text-xs text-neutral-500">
+            Storage used by your channel: <strong>{formatBytes(stats.totalBytes)}</strong>. All figures above are computed directly from live Firestore records — no estimated or simulated earnings are displayed.
+          </p>
+        </div>
+      )}
+
+      {tab === 'content' && (
+        <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 overflow-x-auto bg-white dark:bg-[#141414]">
+          <table className="w-full text-sm text-left min-w-[640px]">
+            <thead className="border-b border-neutral-200 dark:border-neutral-800 text-xs text-neutral-500 uppercase">
+              <tr>
+                <th className="p-3.5">Video</th>
+                <th className="p-3.5">Visibility</th>
+                <th className="p-3.5">Views</th>
+                <th className="p-3.5">Uploaded</th>
+                <th className="p-3.5 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+              {myVideos.map((v) => (
+                <tr key={v.videoId}>
+                  <td className="p-3.5 max-w-xs">
+                    {editingId === v.videoId ? (
+                      <input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} className="w-full h-9 px-2.5 rounded-lg bg-neutral-100 dark:bg-neutral-900 text-sm" />
+                    ) : (
+                      <p className="font-medium truncate">{v.title}</p>
+                    )}
+                  </td>
+                  <td className="p-3.5">
+                    {editingId === v.videoId ? (
+                      <select value={editVis} onChange={(e) => setEditVis(e.target.value as VideoVisibility)} className="h-9 px-2 rounded-lg bg-neutral-100 dark:bg-neutral-900 text-xs">
+                        <option value="public">Public</option>
+                        <option value="unlisted">Unlisted</option>
+                        <option value="private">Private</option>
+                      </select>
+                    ) : (
+                      <span className="capitalize text-xs font-semibold">{v.visibility}</span>
+                    )}
+                  </td>
+                  <td className="p-3.5 font-mono text-xs">{v.views}</td>
+                  <td className="p-3.5 text-xs text-neutral-500">{formatRelativeTime(v.createdAtMs, lang)}</td>
+                  <td className="p-3.5 text-right space-x-2">
+                    {editingId === v.videoId ? (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await updateVideoMetadata(v.videoId, { title: editTitle, visibility: editVis });
+                          setMyVideos((prev) => prev.map((x) => (x.videoId === v.videoId ? { ...x, title: editTitle, visibility: editVis } : x)));
+                          setEditingId(null);
+                        }}
+                        className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-rose-600 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        <Save className="w-3.5 h-3.5" /> Save
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => { setEditingId(v.videoId); setEditTitle(v.title); setEditVis(v.visibility); }}
+                        className="h-8 px-3 rounded-lg bg-neutral-100 dark:bg-neutral-800 text-xs font-semibold cursor-pointer"
+                      >
+                        {tr('edit')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await deleteVideoRecord(v);
+                        setMyVideos((prev) => prev.filter((x) => x.videoId !== v.videoId));
+                      }}
+                      className="h-8 px-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 text-rose-600 inline-flex items-center cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {tab === 'monetization' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] p-5 space-y-4">
+            <h2 className="font-bold">Partner Eligibility</h2>
+            <p className="text-xs text-neutral-500">
+              Platform commission rate: <strong>{settings.platformCommissionPct}%</strong>. Ad revenue tracking activates when an ad network (`ADSENSE_CLIENT_ID`) is configured on the server.
+            </p>
+            <div className="space-y-3 text-sm">
+              <div>
+                <div className="flex justify-between text-xs mb-1">
+                  <span>Subscribers ({eligibleSubs} / 100)</span>
+                  <span className="font-mono">{Math.min(100, eligibleSubs)}%</span>
+                </div>
+                <div className="h-2 rounded-full bg-neutral-200 dark:bg-neutral-800 overflow-hidden">
+                  <div className="h-full bg-rose-600" style={{ width: `${Math.min(100, eligibleSubs)}%` }} />
+                </div>
+              </div>
+              <div>
+                <div className="flex justify-between text-xs mb-1">
+                  <span>Total Views ({stats.totalViews} / 1,000)</span>
+                  <span className="font-mono">{Math.min(100, Math.round(stats.totalViews / 10))}%</span>
+                </div>
+                <div className="h-2 rounded-full bg-neutral-200 dark:bg-neutral-800 overflow-hidden">
+                  <div className="h-full bg-rose-600" style={{ width: `${Math.min(100, Math.round(stats.totalViews / 10))}%` }} />
+                </div>
+              </div>
+            </div>
+            <p className={`text-xs font-semibold ${eligible ? 'text-emerald-600' : 'text-neutral-500'}`}>
+              {eligible ? 'Your channel meets the baseline creator threshold.' : 'Keep uploading to reach monetization eligibility.'}
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] p-5 space-y-4">
+            <h2 className="font-bold">Withdrawal Requests</h2>
+            <form onSubmit={handleRequestPayout} className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <input
+                  type="number"
+                  min="1"
+                  step="0.01"
+                  required
+                  value={amountUsd}
+                  onChange={(e) => setAmountUsd(e.target.value)}
+                  placeholder="Amount (USD)"
+                  className="h-10 px-3 rounded-xl bg-neutral-100 dark:bg-neutral-900 text-sm"
+                />
+                <select value={method} onChange={(e) => setMethod(e.target.value)} className="h-10 px-3 rounded-xl bg-neutral-100 dark:bg-neutral-900 text-sm">
+                  <option>Bank transfer</option>
+                  <option>bKash</option>
+                  <option>Nagad</option>
+                  <option>Payoneer</option>
+                </select>
+              </div>
+              <input
+                type="text"
+                value={accountNote}
+                onChange={(e) => setAccountNote(e.target.value)}
+                placeholder="Account reference note (avoid sensitive passwords)"
+                maxLength={200}
+                className="w-full h-10 px-3 rounded-xl bg-neutral-100 dark:bg-neutral-900 text-sm"
+              />
+              <button type="submit" disabled={submittingPayout} className="h-10 px-5 rounded-xl bg-rose-600 text-white text-sm font-semibold cursor-pointer disabled:opacity-60">
+                Submit request
+              </button>
+            </form>
+
+            <div className="divide-y divide-neutral-100 dark:divide-neutral-800 pt-2">
+              {payouts.length === 0 ? (
+                <p className="text-xs text-neutral-500">No payout requests yet.</p>
+              ) : (
+                payouts.map((p) => (
+                  <div key={p.requestId} className="py-2.5 flex items-center justify-between text-xs">
+                    <div>
+                      <p className="font-semibold">${p.amountUsd.toFixed(2)} · {p.method}</p>
+                      <p className="text-neutral-500">{formatRelativeTime(p.createdAtMs, lang)}</p>
+                    </div>
+                    <span className={`uppercase font-bold ${p.status === 'approved' ? 'text-emerald-600' : p.status === 'rejected' ? 'text-rose-600' : 'text-amber-600'}`}>
+                      {p.status}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

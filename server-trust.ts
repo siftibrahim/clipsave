@@ -589,7 +589,7 @@ async function runGeminiSafetyReview(params: {
     },
   ];
 
-  const cleanFrames = params.frameDataUrls.slice(0, 3);
+  const cleanFrames = params.frameDataUrls.slice(0, 2);
   for (const dataUrl of cleanFrames) {
     const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim());
     if (!match) continue;
@@ -1218,7 +1218,7 @@ export function createTrustSubsystem(deps: TrustSubsystemDeps) {
       const filename = cleanText(body.filename || '', 160);
       const channelName = cleanText(body.channelName || user.email || 'Creator', 80);
       const frameDataUrls = Array.isArray(body.frameDataUrls)
-        ? body.frameDataUrls.filter((u): u is string => typeof u === 'string').slice(0, 3)
+        ? body.frameDataUrls.filter((u): u is string => typeof u === 'string').slice(0, 2)
         : [];
 
       const textBundle = `${title}\n${description}\n${tags.join(' ')}\n${filename}`;
@@ -1231,18 +1231,25 @@ export function createTrustSubsystem(deps: TrustSubsystemDeps) {
         method: 'rules-engine',
       };
 
-      // If rules engine didn't hard-block, run Gemini EDSA multimodal review when configured
+      // If rules engine didn't hard-block, run Gemini EDSA multimodal review with a strict 6s ceiling
       if (rulesResult.verdict !== 'block') {
         try {
-          const aiResult = await runGeminiSafetyReview({
-            title,
-            description,
-            tags,
-            filename,
-            category,
-            frameDataUrls,
-            cfg: store.safetyConfig,
-          });
+          let timeoutId: ReturnType<typeof setTimeout> | undefined;
+          const aiResult = await Promise.race<SafetyScanResult | null>([
+            runGeminiSafetyReview({
+              title,
+              description,
+              tags,
+              filename,
+              category,
+              frameDataUrls,
+              cfg: store.safetyConfig,
+            }),
+            new Promise<null>((resolve) => {
+              timeoutId = setTimeout(() => resolve(null), 6_000);
+            }),
+          ]);
+          if (timeoutId) clearTimeout(timeoutId);
           if (aiResult) {
             const rank: Record<SafetyVerdict, number> = {
               safe: 0,

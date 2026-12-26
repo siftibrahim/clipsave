@@ -1,11 +1,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
+  getRedirectResult,
   onAuthStateChanged,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
   type User,
@@ -861,13 +863,85 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, [user, profile?.displayName, profile?.photoURL, myChannel, phoneVerified, lang, theme]);
 
+  useEffect(() => {
+    void getRedirectResult(auth)
+      .then((res) => {
+        if (res?.user) {
+          setAuthModalOpen(false);
+          notify(lang === 'bn' ? 'সফলভাবে সাইন ইন হয়েছে' : 'Signed in successfully', 'success');
+        }
+      })
+      .catch((err) => {
+        const code = (err as { code?: string })?.code || '';
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        if (code === 'auth/unauthorized-domain') {
+          notify(
+            lang === 'bn'
+              ? `এই ডোমেইন (${host}) Firebase Authorized domains-এ যোগ করা নেই।`
+              : `Add "${host}" to Firebase Authorized domains to enable Google Sign-In.`,
+            'error'
+          );
+        }
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const signInGoogle = useCallback(async () => {
     try {
       await signInWithPopup(auth, googleProvider);
       setAuthModalOpen(false);
       notify(lang === 'bn' ? 'সফলভাবে সাইন ইন হয়েছে' : 'Signed in successfully', 'success');
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Sign-in cancelled.', 'error');
+      const code = (err as { code?: string })?.code || '';
+      const rawMsg = err instanceof Error ? err.message : '';
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        rawMsg.includes('popup-blocked')
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirErr) {
+          const msg =
+            redirErr instanceof Error ? redirErr.message : 'Could not start Google redirect sign-in.';
+          notify(msg, 'error');
+          throw new Error(msg);
+        }
+      }
+
+      if (code === 'auth/unauthorized-domain' || rawMsg.includes('unauthorized-domain')) {
+        const msg =
+          lang === 'bn'
+            ? `এই ডোমেইনটি (${host}) Firebase Console → Authentication → Settings → Authorized domains-এ যোগ করা নেই। যোগ করলেই Google লগইন চালু হবে।`
+            : `This domain (${host}) is not listed in Firebase Console → Authentication → Settings → Authorized domains.`;
+        notify(msg, 'error');
+        throw new Error(msg);
+      }
+
+      if (code === 'auth/operation-not-allowed' || rawMsg.includes('operation-not-allowed')) {
+        const msg =
+          lang === 'bn'
+            ? 'Firebase Console-এ Google Sign-In চালু করা হয়নি।'
+            : 'Google Sign-In is not enabled in Firebase Console.';
+        notify(msg, 'error');
+        throw new Error(msg);
+      }
+
+      if (code === 'auth/popup-closed-by-user' || rawMsg.includes('popup-closed-by-user')) {
+        const msg =
+          lang === 'bn'
+            ? 'Google লগইন উইন্ডো বন্ধ হয়ে গেছে। আবার চেষ্টা করুন।'
+            : 'Google sign-in window was closed. Please try again.';
+        notify(msg, 'info');
+        throw new Error(msg);
+      }
+
+      const msg = rawMsg || (lang === 'bn' ? 'Google লগইন সম্পন্ন হয়নি।' : 'Google sign-in failed.');
+      notify(msg, 'error');
+      throw new Error(msg);
     }
   }, [lang, notify]);
 
@@ -1871,7 +1945,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     >
       {children}
       {toasts.length > 0 && (
-        <div className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-[60] flex flex-col items-center gap-2 pointer-events-none px-4">
+        <div className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-[90] flex flex-col items-center gap-2 pointer-events-none px-4">
           {toasts.map((toast) => (
             <div
               key={toast.id}

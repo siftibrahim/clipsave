@@ -47,6 +47,14 @@ export interface VideoTrustStats {
   isShort: boolean;
   durationSec: number;
   lastUpdatedAt: string;
+  filterPreset?: string;
+  overlayText?: string;
+  location?: string;
+  madeForKids?: boolean;
+  ageRestricted?: boolean;
+  contentWarning?: string;
+  safetyVerdict?: string;
+  safetyScore?: number;
 }
 
 export interface ChannelWatchStats {
@@ -589,7 +597,7 @@ async function runGeminiSafetyReview(params: {
     },
   ];
 
-  const cleanFrames = params.frameDataUrls.slice(0, 3);
+  const cleanFrames = params.frameDataUrls.slice(0, 2);
   for (const dataUrl of cleanFrames) {
     const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim());
     if (!match) continue;
@@ -1082,6 +1090,14 @@ export function createTrustSubsystem(deps: TrustSubsystemDeps) {
         qualifiedViews: stats?.qualifiedViews || 0,
         watchHours: Number(((stats?.watchSeconds || 0) / 3600).toFixed(3)),
         minViewSeconds: store.monetizationPolicy.minViewSeconds || 30,
+        filterPreset: stats?.filterPreset || 'normal',
+        overlayText: stats?.overlayText || '',
+        location: stats?.location || '',
+        madeForKids: Boolean(stats?.madeForKids),
+        ageRestricted: Boolean(stats?.ageRestricted),
+        contentWarning: stats?.contentWarning || '',
+        safetyVerdict: stats?.safetyVerdict || 'safe',
+        safetyScore: stats?.safetyScore || 0,
       });
     });
 
@@ -1218,7 +1234,7 @@ export function createTrustSubsystem(deps: TrustSubsystemDeps) {
       const filename = cleanText(body.filename || '', 160);
       const channelName = cleanText(body.channelName || user.email || 'Creator', 80);
       const frameDataUrls = Array.isArray(body.frameDataUrls)
-        ? body.frameDataUrls.filter((u): u is string => typeof u === 'string').slice(0, 3)
+        ? body.frameDataUrls.filter((u): u is string => typeof u === 'string').slice(0, 2)
         : [];
 
       const textBundle = `${title}\n${description}\n${tags.join(' ')}\n${filename}`;
@@ -1231,18 +1247,25 @@ export function createTrustSubsystem(deps: TrustSubsystemDeps) {
         method: 'rules-engine',
       };
 
-      // If rules engine didn't hard-block, run Gemini EDSA multimodal review when configured
+      // If rules engine didn't hard-block, run Gemini EDSA multimodal review with a strict 6s ceiling
       if (rulesResult.verdict !== 'block') {
         try {
-          const aiResult = await runGeminiSafetyReview({
-            title,
-            description,
-            tags,
-            filename,
-            category,
-            frameDataUrls,
-            cfg: store.safetyConfig,
-          });
+          let timeoutId: ReturnType<typeof setTimeout> | undefined;
+          const aiResult = await Promise.race<SafetyScanResult | null>([
+            runGeminiSafetyReview({
+              title,
+              description,
+              tags,
+              filename,
+              category,
+              frameDataUrls,
+              cfg: store.safetyConfig,
+            }),
+            new Promise<null>((resolve) => {
+              timeoutId = setTimeout(() => resolve(null), 6_000);
+            }),
+          ]);
+          if (timeoutId) clearTimeout(timeoutId);
           if (aiResult) {
             const rank: Record<SafetyVerdict, number> = {
               safe: 0,
@@ -1343,6 +1366,14 @@ export function createTrustSubsystem(deps: TrustSubsystemDeps) {
         durationSec?: number;
         fileSizeBytes?: number;
         isShort?: boolean;
+        filterPreset?: string;
+        overlayText?: string;
+        location?: string;
+        madeForKids?: boolean;
+        ageRestricted?: boolean;
+        contentWarning?: string;
+        safetyVerdict?: string;
+        safetyScore?: number;
       };
 
       const videoId = cleanText(body.videoId, 128);
@@ -1390,17 +1421,24 @@ export function createTrustSubsystem(deps: TrustSubsystemDeps) {
       if (existingIdx >= 0) store.fingerprints[existingIdx] = fp;
       else store.fingerprints.unshift(fp);
 
-      if (!store.videoStats[videoId]) {
-        store.videoStats[videoId] = {
-          videoId,
-          ownerUid: user.uid,
-          qualifiedViews: 0,
-          watchSeconds: 0,
-          isShort: Boolean(body.isShort),
-          durationSec,
-          lastUpdatedAt: new Date().toISOString(),
-        };
-      }
+      const existingStats = store.videoStats[videoId];
+      store.videoStats[videoId] = {
+        videoId,
+        ownerUid: user.uid,
+        qualifiedViews: existingStats?.qualifiedViews || 0,
+        watchSeconds: existingStats?.watchSeconds || 0,
+        isShort: Boolean(body.isShort),
+        durationSec,
+        lastUpdatedAt: new Date().toISOString(),
+        filterPreset: cleanText(body.filterPreset || 'normal', 32) || 'normal',
+        overlayText: cleanText(body.overlayText || '', 100),
+        location: cleanText(body.location || '', 100),
+        madeForKids: Boolean(body.madeForKids),
+        ageRestricted: Boolean(body.ageRestricted),
+        contentWarning: cleanText(body.contentWarning || '', 200),
+        safetyVerdict: cleanText(body.safetyVerdict || 'safe', 24) || 'safe',
+        safetyScore: clampInt(body.safetyScore, 0, 0, 100),
+      };
       persistSync();
       res.json({ ok: true, fingerprintStored: true });
     });

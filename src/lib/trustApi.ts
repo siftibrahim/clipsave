@@ -229,20 +229,49 @@ export async function reportViewProgress(payload: {
   }
 }
 
+export interface VideoTrustMetaResponse {
+  qualifiedViews: number;
+  watchHours: number;
+  minViewSeconds: number;
+  filterPreset?: string;
+  overlayText?: string;
+  location?: string;
+  madeForKids?: boolean;
+  ageRestricted?: boolean;
+  contentWarning?: string;
+  safetyVerdict?: string;
+  safetyScore?: number;
+}
+
 export async function fetchVideoTrustStats(
   videoId: string
-): Promise<{ qualifiedViews: number; watchHours: number; minViewSeconds: number } | null> {
+): Promise<VideoTrustMetaResponse | null> {
   if (!videoId) return null;
   try {
     const resp = await fetch(`/api/trust/video-stats/${encodeURIComponent(videoId)}`);
     if (!resp.ok) return null;
-    return (await resp.json()) as {
-      qualifiedViews: number;
-      watchHours: number;
-      minViewSeconds: number;
-    };
+    return (await resp.json()) as VideoTrustMetaResponse;
   } catch {
     return null;
+  }
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 10_000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Request timed out. Please check your connection and try again.');
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
   }
 }
 
@@ -255,11 +284,15 @@ export async function checkUploadCopyright(payload: {
   channelName: string;
 }): Promise<{ blocked: boolean; claim?: CopyrightClaim }> {
   const headers = await getRequiredAuthHeader();
-  const resp = await fetch('/api/trust/copyright-check', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify(payload),
-  });
+  const resp = await fetchWithTimeout(
+    '/api/trust/copyright-check',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(payload),
+    },
+    10_000
+  );
   const data = (await resp.json().catch(() => ({}))) as {
     blocked?: boolean;
     claim?: CopyrightClaim;
@@ -292,11 +325,15 @@ export async function runUploadSafetyScan(payload: {
   event?: SafetyEvent;
 }> {
   const headers = await getRequiredAuthHeader();
-  const resp = await fetch('/api/trust/safety-scan', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify(payload),
-  });
+  const resp = await fetchWithTimeout(
+    '/api/trust/safety-scan',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(payload),
+    },
+    10_000
+  );
   const data = (await resp.json().catch(() => ({}))) as {
     verdict?: SafetyVerdict;
     riskScore?: number;
@@ -336,13 +373,25 @@ export async function registerVideoFingerprint(payload: {
   durationSec: number;
   fileSizeBytes: number;
   isShort: boolean;
+  filterPreset?: string;
+  overlayText?: string;
+  location?: string;
+  madeForKids?: boolean;
+  ageRestricted?: boolean;
+  contentWarning?: string;
+  safetyVerdict?: string;
+  safetyScore?: number;
 }): Promise<void> {
   const headers = await getRequiredAuthHeader();
-  const resp = await fetch('/api/trust/register-video', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify(payload),
-  });
+  const resp = await fetchWithTimeout(
+    '/api/trust/register-video',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(payload),
+    },
+    10_000
+  );
   if (!resp.ok && resp.status !== 409) {
     // Non-fatal logging
     return;

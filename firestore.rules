@@ -97,7 +97,7 @@ service cloud.firestore {
 
     function isValidVideo(data, videoId) {
       return data.keys().hasAll(['videoId', 'ownerUid', 'channelName', 'title', 'description', 'category', 'tags', 'videoFileId', 'videoUrl', 'thumbnailUrl', 'durationSec', 'fileSizeBytes', 'mimeType', 'visibility', 'allowDownload', 'views', 'likesCount', 'commentsCount', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['videoId', 'ownerUid', 'channelName', 'channelHandle', 'channelAvatar', 'title', 'description', 'category', 'tags', 'videoFileId', 'videoUrl', 'thumbnailFileId', 'thumbnailUrl', 'subtitleFileId', 'subtitleUrl', 'isShort', 'scheduledAt', 'durationSec', 'fileSizeBytes', 'mimeType', 'visibility', 'allowDownload', 'views', 'likesCount', 'dislikesCount', 'commentsCount', 'pinnedCommentId', 'softDeleted', 'moderationNote', 'ageRestricted', 'contentWarning', 'safetyVerdict', 'safetyScore', 'filterPreset', 'location', 'madeForKids', 'overlayText', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['videoId', 'ownerUid', 'channelName', 'channelHandle', 'channelAvatar', 'title', 'description', 'category', 'tags', 'videoFileId', 'videoUrl', 'thumbnailFileId', 'thumbnailUrl', 'subtitleFileId', 'subtitleUrl', 'isShort', 'scheduledAt', 'durationSec', 'fileSizeBytes', 'mimeType', 'visibility', 'allowDownload', 'views', 'likesCount', 'dislikesCount', 'commentsCount', 'pinnedCommentId', 'softDeleted', 'moderationNote', 'createdAt', 'updatedAt'])
         && data.videoId is string && data.videoId == videoId && isValidId(data.videoId)
         && data.ownerUid is string && isValidId(data.ownerUid)
         && data.channelName is string && data.channelName.size() >= 1 && data.channelName.size() <= 80
@@ -128,14 +128,6 @@ service cloud.firestore {
         && (!('pinnedCommentId' in data) || (data.pinnedCommentId is string && data.pinnedCommentId.size() <= 128))
         && (!('softDeleted' in data) || data.softDeleted is bool)
         && (!('moderationNote' in data) || (data.moderationNote is string && data.moderationNote.size() <= 300))
-        && (!('ageRestricted' in data) || data.ageRestricted is bool)
-        && (!('contentWarning' in data) || (data.contentWarning is string && data.contentWarning.size() <= 200))
-        && (!('safetyVerdict' in data) || data.safetyVerdict in ['safe', 'age_restricted', 'review', 'block'])
-        && (!('safetyScore' in data) || (data.safetyScore is number && data.safetyScore >= 0 && data.safetyScore <= 100))
-        && (!('filterPreset' in data) || (data.filterPreset is string && data.filterPreset.size() <= 32))
-        && (!('location' in data) || (data.location is string && data.location.size() <= 100))
-        && (!('madeForKids' in data) || data.madeForKids is bool)
-        && (!('overlayText' in data) || (data.overlayText is string && data.overlayText.size() <= 100))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -557,7 +549,6 @@ service cloud.firestore {
       allow create: if isVerified() && isValidId(videoId)
         && isValidVideo(incoming(), videoId)
         && incoming().ownerUid == request.auth.uid
-        && (!('safetyVerdict' in incoming()) || incoming().safetyVerdict != 'block')
         && incoming().views == 0
         && incoming().likesCount == 0
         && (!('dislikesCount' in incoming()) || incoming().dislikesCount == 0)
@@ -582,7 +573,6 @@ service cloud.firestore {
               'subtitleFileId', 'subtitleUrl',
               'isShort', 'scheduledAt', 'visibility', 'allowDownload',
               'channelName', 'channelHandle', 'channelAvatar',
-              'filterPreset', 'location', 'madeForKids', 'overlayText',
               'pinnedCommentId', 'updatedAt'
             ])
           ) ||

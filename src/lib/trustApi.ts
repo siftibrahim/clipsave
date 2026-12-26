@@ -229,28 +229,18 @@ export async function reportViewProgress(payload: {
   }
 }
 
-export interface VideoTrustMetaResponse {
-  qualifiedViews: number;
-  watchHours: number;
-  minViewSeconds: number;
-  filterPreset?: string;
-  overlayText?: string;
-  location?: string;
-  madeForKids?: boolean;
-  ageRestricted?: boolean;
-  contentWarning?: string;
-  safetyVerdict?: string;
-  safetyScore?: number;
-}
-
 export async function fetchVideoTrustStats(
   videoId: string
-): Promise<VideoTrustMetaResponse | null> {
+): Promise<{ qualifiedViews: number; watchHours: number; minViewSeconds: number } | null> {
   if (!videoId) return null;
   try {
     const resp = await fetch(`/api/trust/video-stats/${encodeURIComponent(videoId)}`);
     if (!resp.ok) return null;
-    return (await resp.json()) as VideoTrustMetaResponse;
+    return (await resp.json()) as {
+      qualifiedViews: number;
+      watchHours: number;
+      minViewSeconds: number;
+    };
   } catch {
     return null;
   }
@@ -373,14 +363,6 @@ export async function registerVideoFingerprint(payload: {
   durationSec: number;
   fileSizeBytes: number;
   isShort: boolean;
-  filterPreset?: string;
-  overlayText?: string;
-  location?: string;
-  madeForKids?: boolean;
-  ageRestricted?: boolean;
-  contentWarning?: string;
-  safetyVerdict?: string;
-  safetyScore?: number;
 }): Promise<void> {
   const headers = await getRequiredAuthHeader();
   const resp = await fetchWithTimeout(

@@ -29,6 +29,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { db } from '../lib/firebase';
 import { formatViews } from '../lib/format';
+import { fetchServerComments, postServerComment } from '../lib/socialApi';
 import type { VideoComment, VideoRecord } from '../types/media';
 
 interface ShortsPageProps {
@@ -49,10 +50,12 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
   const [activeIdx, setActiveIdx] = useState(0);
   const [muted, setMuted] = useState(false);
   const [paused, setPaused] = useState(false);
+  const [errorMap, setErrorMap] = useState<Record<string, boolean>>({});
   const [reactionMap, setReactionMap] = useState<Record<string, 'like' | 'dislike' | null>>({});
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [comments, setComments] = useState<VideoComment[]>([]);
   const [commentText, setCommentText] = useState('');
+  const [postingComment, setPostingComment] = useState(false);
   const videoRefs = useRef<(HTMLVideoElement | null)[]>([]);
 
   const current = shorts[activeIdx];
@@ -82,36 +85,45 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
 
   useEffect(() => {
     if (!commentsOpen || !current) return;
-    getDocs(query(collection(db, 'videos', current.videoId, 'comments'), orderBy('createdAt', 'desc')))
-      .then((snap) => {
-        setComments(
-          snap.docs.map((d) => {
-            const x = d.data() as Record<string, unknown>;
-            return {
-              commentId: String(x.commentId || d.id),
-              videoId: current.videoId,
-              authorUid: String(x.authorUid || ''),
-              authorName: String(x.authorName || 'User'),
-              authorAvatar: x.authorAvatar ? String(x.authorAvatar) : undefined,
-              text: String(x.text || ''),
-              likesCount: Number(x.likesCount || 0),
-              hearted: Boolean(x.hearted),
-              createdAtMs: Date.now(),
-              updatedAtMs: Date.now(),
-            };
-          })
-        );
-      })
-      .catch(() => setComments([]));
+    let active = true;
+    const vid = current.videoId;
+    Promise.all([
+      getDocs(query(collection(db, 'videos', vid, 'comments'), orderBy('createdAt', 'desc'))).catch(() => null),
+      fetchServerComments(vid),
+    ]).then(([snap, srvList]) => {
+      if (!active) return;
+      const merged = new Map<string, VideoComment>();
+      if (snap) {
+        snap.docs.forEach((d) => {
+          const x = d.data() as Record<string, unknown>;
+          const id = String(x.commentId || d.id);
+          merged.set(id, {
+            commentId: id,
+            videoId: vid,
+            authorUid: String(x.authorUid || ''),
+            authorName: String(x.authorName || 'User'),
+            authorAvatar: x.authorAvatar ? String(x.authorAvatar) : undefined,
+            text: String(x.text || ''),
+            likesCount: Number(x.likesCount || 0),
+            hearted: Boolean(x.hearted),
+            createdAtMs: typeof x.createdAt === 'object' && x.createdAt && 'toMillis' in (x.createdAt as { toMillis?: () => number })
+              ? (x.createdAt as { toMillis: () => number }).toMillis()
+              : Date.now(),
+            updatedAtMs: Date.now(),
+          });
+        });
+      }
+      srvList.forEach((c) => merged.set(c.commentId, c));
+      setComments(Array.from(merged.values()).sort((a, b) => b.createdAtMs - a.createdAtMs));
+    });
+    return () => {
+      active = false;
+    };
   }, [commentsOpen, current]);
 
   const handleReact = async (video: VideoRecord, kind: 'like' | 'dislike') => {
     if (!user) {
       openAuthModal();
-      return;
-    }
-    if (!user.emailVerified) {
-      notify(tr('verifyEmailBanner'), 'info');
       return;
     }
     const prev = reactionMap[video.videoId] || null;
@@ -141,40 +153,41 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
 
   const handlePostComment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!current) return;
+    if (!current || postingComment) return;
     if (!user) { openAuthModal(); return; }
-    if (!user.emailVerified) { notify(tr('verifyEmailBanner'), 'info'); return; }
     const text = commentText.trim();
     if (!text) return;
-    const commentId = `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    await setDoc(doc(db, 'videos', current.videoId, 'comments', commentId), {
-      commentId,
-      videoId: current.videoId,
-      authorUid: user.uid,
-      authorName: (myChannel?.name || user.displayName || 'Creator').slice(0, 80),
-      authorAvatar: (myChannel?.avatarUrl || user.photoURL || '').slice(0, 500),
-      text: text.slice(0, 1000),
-      likesCount: 0,
-      hearted: false,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    setComments((prev) => [
-      {
+    setPostingComment(true);
+    try {
+      const commentId = `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const authorName = (myChannel?.name || user.displayName || 'Creator').slice(0, 80);
+      const authorAvatar = (myChannel?.avatarUrl || user.photoURL || '').slice(0, 500);
+      const saved = await postServerComment(current.videoId, {
+        commentId,
+        authorName,
+        authorAvatar,
+        text: text.slice(0, 1000),
+      });
+      setComments((prev) => [saved, ...prev.filter((c) => c.commentId !== saved.commentId)]);
+      setCommentText('');
+      void setDoc(doc(db, 'videos', current.videoId, 'comments', commentId), {
         commentId,
         videoId: current.videoId,
         authorUid: user.uid,
-        authorName: myChannel?.name || user.displayName || 'Creator',
-        authorAvatar: myChannel?.avatarUrl || user.photoURL || '',
-        text,
+        authorName,
+        authorAvatar,
+        text: text.slice(0, 1000),
         likesCount: 0,
         hearted: false,
-        createdAtMs: Date.now(),
-        updatedAtMs: Date.now(),
-      },
-      ...prev,
-    ]);
-    setCommentText('');
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+      notify(lang === 'bn' ? 'কমেন্ট পোস্ট হয়েছে!' : 'Comment posted!', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not post comment.', 'error');
+    } finally {
+      setPostingComment(false);
+    }
   };
 
   if (shorts.length === 0) {
@@ -209,11 +222,27 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
               muted={muted}
               playsInline
               autoPlay
+              onError={() => setErrorMap((prev) => ({ ...prev, [current.videoId]: true }))}
+              onCanPlay={() => setErrorMap((prev) => ({ ...prev, [current.videoId]: false }))}
               onClick={() => setPaused((p) => !p)}
               className="w-full h-full object-cover cursor-pointer"
             />
 
-            {paused && (
+            {errorMap[current.videoId] && (
+              <div className="absolute inset-0 bg-neutral-950/90 flex flex-col items-center justify-center p-6 text-center gap-2 z-10">
+                <Clapperboard className="w-9 h-9 text-rose-500" />
+                <p className="text-sm font-semibold">
+                  {lang === 'bn' ? 'শর্ট ভিডিও ফাইলটি সার্ভারে নেই' : 'Short video file is unavailable'}
+                </p>
+                <p className="text-xs text-neutral-300 max-w-xs">
+                  {lang === 'bn'
+                    ? 'সার্ভার রিসেট হওয়ায় লোকাল ফাইলটি মুছে গেছে। অনুগ্রহ করে আবার আপলোড করুন।'
+                    : 'Please re-upload this short to restore playback.'}
+                </p>
+              </div>
+            )}
+
+            {paused && !errorMap[current.videoId] && (
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
                 <div className="w-16 h-16 rounded-full bg-black/60 flex items-center justify-center">
                   <Play className="w-8 h-8 ml-1" fill="currentColor" />
@@ -271,7 +300,9 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
                 <span className="w-11 h-11 rounded-full bg-black/55 backdrop-blur-sm flex items-center justify-center">
                   <MessageCircle className="w-5 h-5" />
                 </span>
-                <span className="text-[11px] font-semibold">{current.commentsCount}</span>
+                <span className="text-[11px] font-semibold">
+                  {commentsOpen ? Math.max(current.commentsCount, comments.length) : current.commentsCount}
+                </span>
               </button>
 
               <button
@@ -352,7 +383,7 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
                 placeholder={tr('addComment')}
                 className="flex-1 h-10 px-3 rounded-full bg-neutral-900 text-sm focus:outline-none"
               />
-              <button type="submit" className="w-10 h-10 rounded-full bg-rose-600 flex items-center justify-center">
+              <button type="submit" disabled={postingComment} className="w-10 h-10 rounded-full bg-rose-600 flex items-center justify-center disabled:opacity-60 cursor-pointer">
                 <Send className="w-4 h-4" />
               </button>
             </form>

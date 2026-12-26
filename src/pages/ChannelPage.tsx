@@ -47,6 +47,7 @@ import { mapChannelDoc, mapVideoDoc, tsToMs, useApp } from '../context/AppContex
 import { db } from '../lib/firebase';
 import { formatCompactNumber, formatRelativeTime } from '../lib/format';
 import { uploadMediaFile } from '../lib/storage';
+import { fetchServerChannelSubStats } from '../lib/socialApi';
 import type { Channel, CommunityPost, NotifyMode, VideoRecord } from '../types/media';
 
 interface ChannelPageProps {
@@ -79,6 +80,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
   } = useApp();
 
   const [channel, setChannel] = useState<Channel | null>(null);
+  const [serverSubCount, setServerSubCount] = useState(0);
   const [channelVideos, setChannelVideos] = useState<VideoRecord[]>([]);
   const [posts, setPosts] = useState<CommunityPost[]>([]);
   const [loading, setLoading] = useState(true);
@@ -199,14 +201,16 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
           setChannel(null);
         }
 
-        const [vSnap, pSnap] = await Promise.all([
+        const [vSnap, pSnap, subStats] = await Promise.all([
           getDocs(
             isOwner || isAdmin
               ? query(collection(db, 'videos'), where('ownerUid', '==', channelUid))
               : query(collection(db, 'videos'), where('ownerUid', '==', channelUid), where('visibility', '==', 'public'))
           ).catch(() => null),
           getDocs(query(collection(db, 'communityPosts'), where('ownerUid', '==', channelUid))).catch(() => null),
+          fetchServerChannelSubStats(channelUid),
         ]);
+        if (active) setServerSubCount(subStats.subscribersCount);
 
         if (!active) return;
 
@@ -567,7 +571,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
               <span className="truncate">@{channel.handle}</span>
               <span className="inline-flex items-center gap-1 tabular-nums text-neutral-600 dark:text-neutral-400">
                 <Users className="w-3.5 h-3.5" />
-                {formatCompactNumber(channel.subscribersCount)}
+                {formatCompactNumber(Math.max(channel.subscribersCount, serverSubCount))}
               </span>
               <span className="inline-flex items-center gap-1 tabular-nums text-neutral-600 dark:text-neutral-400">
                 <PlaySquare className="w-3.5 h-3.5" />
@@ -624,7 +628,11 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
             <div className="flex items-center gap-2.5">
               <button
                 type="button"
-                onClick={() => void toggleSubscribe({ uid: channel.uid, name: channel.name, avatarUrl: channel.avatarUrl })}
+                onClick={async () => {
+                  await toggleSubscribe({ uid: channel.uid, name: channel.name, avatarUrl: channel.avatarUrl });
+                  const stats = await fetchServerChannelSubStats(channel.uid);
+                  setServerSubCount(stats.subscribersCount);
+                }}
                 className={`flex-1 h-10 px-5 rounded-full text-[13.5px] font-semibold cursor-pointer transition-colors ${
                   isSubscribed(channel.uid)
                     ? 'bg-neutral-100 dark:bg-neutral-800 text-neutral-950 dark:text-white'

@@ -7,6 +7,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { createAdminSubsystem } from './server-admin.ts';
+import { createSocialSubsystem } from './server-social.ts';
+import { createR2Storage } from './server-r2.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -61,12 +63,8 @@ const SUPER_ADMIN_PHONE =
   normalizeBdPhone(String(process.env.SUPER_ADMIN_PHONE || '01306908115')) || '8801306908115';
 
 // Optional external infrastructure detection (never leaks secret keys!)
-const R2_CONFIGURED = Boolean(
-  process.env.R2_ACCOUNT_ID &&
-    process.env.R2_ACCESS_KEY_ID &&
-    process.env.R2_SECRET_ACCESS_KEY &&
-    process.env.R2_BUCKET_NAME
-);
+const r2Storage = createR2Storage();
+const R2_CONFIGURED = r2Storage.isConfigured();
 const RTMP_CONFIGURED = Boolean(process.env.RTMP_INGEST_URL);
 const ADSENSE_CONFIGURED = Boolean(process.env.ADSENSE_CLIENT_ID);
 
@@ -118,7 +116,23 @@ interface ManifestEntry {
   originalName: string;
   ownerUid: string;
   createdAt: string;
+  storage?: 'local' | 'r2';
+  objectKey?: string;
+  publicUrl?: string;
 }
+
+interface PendingR2Upload {
+  fileId: string;
+  kind: MediaKind;
+  ext: string;
+  mimeType: string;
+  sizeBytes: number;
+  originalName: string;
+  objectKey: string;
+  ownerUid: string;
+  createdAtMs: number;
+}
+const pendingR2Uploads = new Map<string, PendingR2Upload>();
 
 type ManifestMap = Record<string, ManifestEntry>;
 
@@ -648,6 +662,7 @@ async function startServer() {
       maxImageBytes: MAX_BYTES.thumbnail,
       storageMode: R2_CONFIGURED ? 'r2-configured' : 'local-disk',
       r2Configured: R2_CONFIGURED,
+      r2PublicUrlConfigured: r2Storage.hasPublicBaseUrl(),
       rtmpConfigured: RTMP_CONFIGURED,
       adsenseConfigured: ADSENSE_CONFIGURED,
       bulksmsConfigured: getBulkSmsConfig().configured,
@@ -670,6 +685,14 @@ async function startServer() {
     verifiedPhonesPath: VERIFIED_PHONES_PATH,
   });
   adminSub.registerRoutes(app);
+
+  const socialSub = createSocialSubsystem({
+    dataRoot: DATA_ROOT,
+    verifyFirebaseIdToken,
+    rateLimit,
+    getVideoOwnerUid: adminSub.getVideoOwnerUid,
+  });
+  socialSub.registerRoutes(app);
 
   app.get('/api/storage/stats', (_req, res) => {
     res.json(buildStorageStats());
@@ -1543,6 +1566,182 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Direct browser-to-R2 presigned upload initialization (authenticated)
+  app.post('/api/storage/r2/presign', rateLimit(60), async (req, res) => {
+    if (!R2_CONFIGURED) {
+      res.status(503).json({ error: 'Cloudflare R2 is not configured yet.', r2Configured: false });
+      return;
+    }
+    let user: VerifiedUser;
+    try {
+      user = await verifyFirebaseIdToken(req.headers.authorization);
+    } catch (err) {
+      res.status(401).json({ error: err instanceof Error ? err.message : 'Unauthorized' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      kind?: string;
+      filename?: string;
+      mimeType?: string;
+      sizeBytes?: number;
+    };
+    const kindParam = String(body.kind || '').trim() as MediaKind;
+    if (!VALID_KINDS.has(kindParam) || kindParam === 'subtitle') {
+      res.status(400).json({ error: 'Invalid upload kind for direct R2 upload.' });
+      return;
+    }
+
+    const liveControls = adminSub.getPlatformState().controls;
+    if (!user.isAdmin && (liveControls.emergencyLockdown || liveControls.temporaryShutdown)) {
+      res.status(503).json({ error: 'Platform uploads are temporarily locked by the administrator.' });
+      return;
+    }
+    if (kindParam === 'video' && !user.isAdmin && !liveControls.uploadEnabled) {
+      res.status(403).json({ error: 'Video uploading is currently disabled by the administrator.' });
+      return;
+    }
+    if (kindParam === 'video' && !user.isAdmin) {
+      if (!user.emailVerified) {
+        res.status(403).json({ error: 'Please verify your email address before uploading videos.' });
+        return;
+      }
+      if (!verifiedPhones[user.uid] || verifiedPhones[user.uid].verified === false) {
+        res.status(403).json({ error: 'Please verify your mobile number via SMS OTP before uploading videos.' });
+        return;
+      }
+    }
+
+    const maxSize =
+      kindParam === 'video'
+        ? Math.min(MAX_BYTES.video, adminSub.getEffectiveMaxVideoBytes())
+        : MAX_BYTES[kindParam];
+    const sizeBytes = Number(body.sizeBytes || 0);
+    if (!Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > maxSize) {
+      res.status(413).json({
+        error: `File must be between 1 byte and ${Math.round(maxSize / (1024 * 1024))} MB.`,
+      });
+      return;
+    }
+
+    const originalName = String(body.filename || `${kindParam}_upload`).slice(0, 120);
+    const resolved = r2Storage.resolveMimeAndExt(kindParam, String(body.mimeType || ''), originalName);
+    if (!resolved) {
+      res.status(415).json({
+        error:
+          kindParam === 'video'
+            ? 'Unsupported video format. Upload MP4, WebM, MOV, or OGG.'
+            : 'Unsupported image format. Upload JPG, PNG, or WebP.',
+      });
+      return;
+    }
+
+    // Prune stale pending records older than 20 minutes
+    const cutoff = Date.now() - 20 * 60_000;
+    for (const [k, v] of pendingR2Uploads.entries()) {
+      if (v.createdAtMs < cutoff) pendingR2Uploads.delete(k);
+    }
+
+    const fileId = crypto.randomUUID();
+    const objectKey = r2Storage.buildObjectKey(kindParam, fileId, resolved.ext);
+    try {
+      const uploadUrl = await r2Storage.createPresignedUploadUrl({
+        objectKey,
+        mimeType: resolved.mimeType,
+        sizeBytes,
+        expiresInSec: 900,
+      });
+      pendingR2Uploads.set(fileId, {
+        fileId,
+        kind: kindParam,
+        ext: resolved.ext,
+        mimeType: resolved.mimeType,
+        sizeBytes,
+        originalName,
+        objectKey,
+        ownerUid: user.uid,
+        createdAtMs: Date.now(),
+      });
+      res.json({
+        fileId,
+        kind: kindParam,
+        objectKey,
+        uploadUrl,
+        mimeType: resolved.mimeType,
+        ext: resolved.ext,
+        publicUrl: r2Storage.getPublicUrl(objectKey),
+      });
+    } catch {
+      res.status(502).json({ error: 'Could not initialize Cloudflare R2 upload.' });
+    }
+  });
+
+  // Finalize and verify a direct browser-to-R2 upload (authenticated, same owner)
+  app.post('/api/storage/r2/complete', rateLimit(60), async (req, res) => {
+    if (!R2_CONFIGURED) {
+      res.status(503).json({ error: 'Cloudflare R2 is not configured yet.' });
+      return;
+    }
+    let user: VerifiedUser;
+    try {
+      user = await verifyFirebaseIdToken(req.headers.authorization);
+    } catch (err) {
+      res.status(401).json({ error: err instanceof Error ? err.message : 'Unauthorized' });
+      return;
+    }
+    const fileId = String((req.body as { fileId?: string } | undefined)?.fileId || '').trim();
+    if (!isSafeFileId(fileId)) {
+      res.status(400).json({ error: 'Invalid file identifier.' });
+      return;
+    }
+    const pending = pendingR2Uploads.get(fileId);
+    if (!pending) {
+      res.status(404).json({ error: 'Upload session not found or expired.' });
+      return;
+    }
+    if (pending.ownerUid !== user.uid && !user.isAdmin) {
+      res.status(403).json({ error: 'You do not own this upload session.' });
+      return;
+    }
+    const maxSize =
+      pending.kind === 'video'
+        ? Math.min(MAX_BYTES.video, adminSub.getEffectiveMaxVideoBytes())
+        : MAX_BYTES[pending.kind];
+    const meta = await r2Storage.headObject(pending.objectKey);
+    if (!meta || meta.sizeBytes <= 0 || meta.sizeBytes > maxSize) {
+      res.status(400).json({ error: 'Uploaded file could not be verified in Cloudflare R2.' });
+      return;
+    }
+
+    const publicUrl = r2Storage.getPublicUrl(pending.objectKey) || undefined;
+    const entry: ManifestEntry = {
+      fileId: pending.fileId,
+      kind: pending.kind,
+      ext: pending.ext,
+      mimeType: pending.mimeType,
+      sizeBytes: meta.sizeBytes,
+      originalName: pending.originalName,
+      ownerUid: pending.ownerUid,
+      createdAt: new Date().toISOString(),
+      storage: 'r2',
+      objectKey: pending.objectKey,
+      publicUrl,
+    };
+    manifest[fileId] = entry;
+    saveManifestAtomic();
+    pendingR2Uploads.delete(fileId);
+
+    res.status(201).json({
+      fileId: entry.fileId,
+      kind: entry.kind,
+      url: publicUrl || `/api/media/${entry.kind}/${entry.fileId}`,
+      mimeType: entry.mimeType,
+      sizeBytes: entry.sizeBytes,
+      ext: entry.ext,
+      storage: 'r2',
+    });
+  });
+
   // Streaming binary upload endpoint (authenticated with Firebase ID Token)
   app.post('/api/storage/upload', rateLimit(60), async (req, res) => {
     let user: VerifiedUser;
@@ -1695,27 +1894,62 @@ async function startServer() {
           }
 
           const sizeBytes = fs.statSync(finalPath).size;
-          const entry: ManifestEntry = {
-            fileId,
-            kind: kindParam,
-            ext: finalDetected.ext,
-            mimeType: finalDetected.mimeType,
-            sizeBytes,
-            originalName: rawOriginalName,
-            ownerUid: user.uid,
-            createdAt: new Date().toISOString(),
-          };
-          manifest[fileId] = entry;
-          saveManifestAtomic();
+          const finishUpload = (extra: Partial<ManifestEntry>, publicUrl?: string) => {
+            const entry: ManifestEntry = {
+              fileId,
+              kind: kindParam,
+              ext: finalDetected.ext,
+              mimeType: finalDetected.mimeType,
+              sizeBytes,
+              originalName: rawOriginalName,
+              ownerUid: user.uid,
+              createdAt: new Date().toISOString(),
+              ...extra,
+            };
+            manifest[fileId] = entry;
+            saveManifestAtomic();
 
-          res.status(201).json({
-            fileId,
-            kind: kindParam,
-            url: `/api/media/${kindParam}/${fileId}`,
-            mimeType: entry.mimeType,
-            sizeBytes: entry.sizeBytes,
-            ext: entry.ext,
-          });
+            res.status(201).json({
+              fileId,
+              kind: kindParam,
+              url: publicUrl || `/api/media/${kindParam}/${fileId}`,
+              mimeType: entry.mimeType,
+              sizeBytes: entry.sizeBytes,
+              ext: entry.ext,
+              storage: entry.storage || 'local',
+            });
+          };
+
+          if (R2_CONFIGURED) {
+            const objectKey = r2Storage.buildObjectKey(kindParam, fileId, finalDetected.ext);
+            void r2Storage
+              .putObjectFromFile({
+                objectKey,
+                filePath: finalPath,
+                mimeType: finalDetected.mimeType,
+              })
+              .then(() => {
+                try {
+                  if (fs.existsSync(finalPath)) fs.unlinkSync(finalPath);
+                } catch {
+                  // ignore local cleanup error
+                }
+                const publicUrl = r2Storage.getPublicUrl(objectKey) || undefined;
+                finishUpload({ storage: 'r2', objectKey, publicUrl }, publicUrl);
+              })
+              .catch(() => {
+                try {
+                  if (fs.existsSync(finalPath)) fs.unlinkSync(finalPath);
+                } catch {
+                  // ignore
+                }
+                if (!res.headersSent) {
+                  res.status(502).json({ error: 'Could not upload file to Cloudflare R2.' });
+                }
+              });
+          } else {
+            finishUpload({ storage: 'local' });
+          }
         } catch {
           cleanupTmp();
           res.status(500).json({ error: 'Could not finalize uploaded file.' });
@@ -1740,6 +1974,34 @@ async function startServer() {
       return;
     }
 
+    const wantsDownload = req.query.download === '1';
+
+    if (entry.storage === 'r2' && entry.objectKey) {
+      if (!wantsDownload && entry.publicUrl) {
+        res.redirect(302, entry.publicUrl);
+        return;
+      }
+      if (!R2_CONFIGURED) {
+        res.status(503).json({ error: 'Cloudflare R2 is not configured.' });
+        return;
+      }
+      const requestedName = String(req.query.filename || entry.originalName || fileId);
+      const safeName = wantsDownload ? sanitizeDownloadFilename(requestedName, entry.ext) : undefined;
+      void r2Storage
+        .createPresignedReadUrl({
+          objectKey: entry.objectKey,
+          downloadFilename: safeName,
+          expiresInSec: 3600,
+        })
+        .then((signedUrl) => {
+          res.redirect(302, signedUrl);
+        })
+        .catch(() => {
+          if (!res.headersSent) res.status(502).json({ error: 'Could not stream file from Cloudflare R2.' });
+        });
+      return;
+    }
+
     const filePath = resolveConfinedPath(kind, `${entry.fileId}.${entry.ext}`);
     if (!filePath || !fs.existsSync(filePath)) {
       res.status(404).json({ error: 'Stored file missing.' });
@@ -1748,7 +2010,6 @@ async function startServer() {
 
     const stat = fs.statSync(filePath);
     const total = stat.size;
-    const wantsDownload = req.query.download === '1';
 
     res.setHeader('Content-Type', entry.mimeType);
     res.setHeader('Accept-Ranges', 'bytes');
@@ -1821,6 +2082,9 @@ async function startServer() {
 
     const filePath = resolveConfinedPath(kind, `${entry.fileId}.${entry.ext}`);
     try {
+      if (entry.storage === 'r2' && entry.objectKey && R2_CONFIGURED) {
+        await r2Storage.deleteObject(entry.objectKey).catch(() => {});
+      }
       if (filePath && fs.existsSync(filePath)) fs.unlinkSync(filePath);
       delete manifest[fileId];
       saveManifestAtomic();
@@ -1860,7 +2124,11 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`ClipSave server listening on http://localhost:${PORT} (storage: ${UPLOAD_ROOT})`);
+    console.log(
+      `ClipSave server listening on http://localhost:${PORT} (storage: ${
+        R2_CONFIGURED ? `cloudflare-r2:${r2Storage.getBucketName()}` : UPLOAD_ROOT
+      })`
+    );
   });
 }
 

@@ -45,6 +45,11 @@ import {
   syncCurrentUserToDirectory,
   syncVideoToDirectory,
 } from '../lib/adminApi';
+import {
+  fetchServerSubscriptions,
+  toggleServerSubscription,
+  updateServerSubscriptionNotifyMode,
+} from '../lib/socialApi';
 import type {
   AppLanguage,
   AppTheme,
@@ -743,65 +748,74 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           videosCount: syncedCh?.videosCount || 0,
         });
 
-        const [savedSnap, histSnap, subSnap] = await Promise.all([
-          getDocs(query(collection(db, 'users', fbUser.uid, 'savedVideos'), limit(100))),
-          getDocs(query(collection(db, 'users', fbUser.uid, 'watchHistory'), limit(60))),
-          getDocs(query(collection(db, 'users', fbUser.uid, 'subscriptions'), limit(100))),
+        const [savedSnap, histSnap, subSnap, serverSubs] = await Promise.all([
+          getDocs(query(collection(db, 'users', fbUser.uid, 'savedVideos'), limit(100))).catch(() => null),
+          getDocs(query(collection(db, 'users', fbUser.uid, 'watchHistory'), limit(60))).catch(() => null),
+          getDocs(query(collection(db, 'users', fbUser.uid, 'subscriptions'), limit(100))).catch(() => null),
+          fetchServerSubscriptions(),
         ]);
 
-        setSavedVideos(
-          savedSnap.docs
-            .map((d) => {
-              const x = d.data() as Record<string, unknown>;
-              return {
-                videoId: String(x.videoId || d.id),
-                ownerUid: String(x.ownerUid || ''),
-                title: String(x.title || ''),
-                thumbnailUrl: String(x.thumbnailUrl || ''),
-                channelName: String(x.channelName || ''),
-                durationSec: Number(x.durationSec || 0),
-                allowDownload: Boolean(x.allowDownload),
-                videoUrl: String(x.videoUrl || ''),
-                savedAtMs: tsToMs(x.savedAt),
-              };
-            })
-            .sort((a, b) => b.savedAtMs - a.savedAtMs)
-        );
+        if (savedSnap) {
+          setSavedVideos(
+            savedSnap.docs
+              .map((d) => {
+                const x = d.data() as Record<string, unknown>;
+                return {
+                  videoId: String(x.videoId || d.id),
+                  ownerUid: String(x.ownerUid || ''),
+                  title: String(x.title || ''),
+                  thumbnailUrl: String(x.thumbnailUrl || ''),
+                  channelName: String(x.channelName || ''),
+                  durationSec: Number(x.durationSec || 0),
+                  allowDownload: Boolean(x.allowDownload),
+                  videoUrl: String(x.videoUrl || ''),
+                  savedAtMs: tsToMs(x.savedAt),
+                };
+              })
+              .sort((a, b) => b.savedAtMs - a.savedAtMs)
+          );
+        }
 
-        setWatchHistory(
-          histSnap.docs
-            .map((d) => {
-              const x = d.data() as Record<string, unknown>;
-              return {
-                videoId: String(x.videoId || d.id),
-                ownerUid: String(x.ownerUid || ''),
-                title: String(x.title || ''),
-                thumbnailUrl: String(x.thumbnailUrl || ''),
-                channelName: String(x.channelName || ''),
-                durationSec: Number(x.durationSec || 0),
-                progressSec: Number(x.progressSec || 0),
-                watchedAtMs: tsToMs(x.watchedAt),
-              };
-            })
-            .sort((a, b) => b.watchedAtMs - a.watchedAtMs)
-        );
+        if (histSnap) {
+          setWatchHistory(
+            histSnap.docs
+              .map((d) => {
+                const x = d.data() as Record<string, unknown>;
+                return {
+                  videoId: String(x.videoId || d.id),
+                  ownerUid: String(x.ownerUid || ''),
+                  title: String(x.title || ''),
+                  thumbnailUrl: String(x.thumbnailUrl || ''),
+                  channelName: String(x.channelName || ''),
+                  durationSec: Number(x.durationSec || 0),
+                  progressSec: Number(x.progressSec || 0),
+                  watchedAtMs: tsToMs(x.watchedAt),
+                };
+              })
+              .sort((a, b) => b.watchedAtMs - a.watchedAtMs)
+          );
+        }
 
-        setSubscriptions(
-          subSnap.docs
-            .map((d) => {
-              const x = d.data() as Record<string, unknown>;
-              const nm: NotifyMode =
-                x.notifyMode === 'none' ? 'none' : x.notifyMode === 'personalized' ? 'personalized' : 'all';
-              return {
-                channelUid: String(x.channelUid || d.id),
-                channelName: String(x.channelName || ''),
-                channelAvatar: x.channelAvatar ? String(x.channelAvatar) : undefined,
-                notifyMode: nm,
-                subscribedAtMs: tsToMs(x.subscribedAt),
-              };
-            })
-            .sort((a, b) => b.subscribedAtMs - a.subscribedAtMs)
-        );
+        const mergedSubs = new Map<string, SubscriptionEntry>();
+        if (subSnap) {
+          subSnap.docs.forEach((d) => {
+            const x = d.data() as Record<string, unknown>;
+            const nm: NotifyMode =
+              x.notifyMode === 'none' ? 'none' : x.notifyMode === 'personalized' ? 'personalized' : 'all';
+            const channelUid = String(x.channelUid || d.id);
+            mergedSubs.set(channelUid, {
+              channelUid,
+              channelName: String(x.channelName || ''),
+              channelAvatar: x.channelAvatar ? String(x.channelAvatar) : undefined,
+              notifyMode: nm,
+              subscribedAtMs: tsToMs(x.subscribedAt),
+            });
+          });
+        }
+        serverSubs.forEach((s) => {
+          mergedSubs.set(s.channelUid, s);
+        });
+        setSubscriptions(Array.from(mergedSubs.values()).sort((a, b) => b.subscribedAtMs - a.subscribedAtMs));
 
         void refreshPlaylists();
       } catch (err) {
@@ -1557,79 +1571,81 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setAuthModalOpen(true);
         return;
       }
-      if (!user.emailVerified) {
-        notify(tr('verifyEmailBanner'), 'info');
-        return;
-      }
       if (channel.uid === user.uid) {
         notify(lang === 'bn' ? 'নিজের চ্যানেল সাবস্ক্রাইব করা যাবে না' : 'You cannot subscribe to your own channel', 'info');
         return;
       }
 
-      const already = subscriptions.some((s) => s.channelUid === channel.uid);
-      const batch = writeBatch(db);
-      const subDocRef = doc(db, 'channels', channel.uid, 'subscribers', user.uid);
-      const userSubRef = doc(db, 'users', user.uid, 'subscriptions', channel.uid);
-      const chRef = doc(db, 'channels', channel.uid);
-
       try {
-        if (already) {
-          batch.delete(subDocRef);
-          batch.delete(userSubRef);
-          batch.update(chRef, {
-            subscribersCount: increment(-1),
-            updatedAt: serverTimestamp(),
-          });
-          await batch.commit();
-          setSubscriptions((prev) => prev.filter((s) => s.channelUid !== channel.uid));
-          notify(lang === 'bn' ? 'আনসাবস্ক্রাইব করা হয়েছে' : 'Unsubscribed', 'info');
-        } else {
-          batch.set(subDocRef, { subUid: user.uid, subscribedAt: serverTimestamp() });
-          batch.set(userSubRef, {
+        // Persist reliably on the server first so legacy Firestore channel docs or timeouts never block Subscribe
+        const result = await toggleServerSubscription({
+          channelUid: channel.uid,
+          channelName: channel.name.slice(0, 80),
+          channelAvatar: (channel.avatarUrl || '').slice(0, 500),
+        });
+
+        if (result.subscribed) {
+          const entry: SubscriptionEntry = result.subscription || {
             channelUid: channel.uid,
-            channelName: channel.name.slice(0, 80),
-            channelAvatar: (channel.avatarUrl || '').slice(0, 500),
+            channelName: channel.name,
+            channelAvatar: channel.avatarUrl,
             notifyMode: 'all',
-            subscribedAt: serverTimestamp(),
-          });
-          batch.update(chRef, {
-            subscribersCount: increment(1),
-            updatedAt: serverTimestamp(),
-          });
-          await batch.commit();
-          setSubscriptions((prev) => [
-            {
-              channelUid: channel.uid,
-              channelName: channel.name,
-              channelAvatar: channel.avatarUrl,
-              notifyMode: 'all',
-              subscribedAtMs: Date.now(),
-            },
-            ...prev,
-          ]);
+            subscribedAtMs: Date.now(),
+          };
+          setSubscriptions((prev) => [entry, ...prev.filter((s) => s.channelUid !== channel.uid)]);
           void pushNotification(channel.uid, {
             type: 'subscribe',
             title: `${myChannel?.name || user.displayName || 'Someone'} subscribed to your channel`,
             link: `/channel/${user.uid}`,
           });
           notify(lang === 'bn' ? 'সাবস্ক্রাইব সম্পন্ন!' : 'Subscribed!', 'success');
+        } else {
+          setSubscriptions((prev) => prev.filter((s) => s.channelUid !== channel.uid));
+          notify(lang === 'bn' ? 'আনসাবস্ক্রাইব করা হয়েছে' : 'Unsubscribed', 'info');
+        }
+
+        // Best-effort Firestore mirror (subscriber records & channel count updated separately so schema gaps never revert)
+        const subDocRef = doc(db, 'channels', channel.uid, 'subscribers', user.uid);
+        const userSubRef = doc(db, 'users', user.uid, 'subscriptions', channel.uid);
+        const chRef = doc(db, 'channels', channel.uid);
+        if (result.subscribed) {
+          void setDoc(subDocRef, { subUid: user.uid, subscribedAt: serverTimestamp() }).catch(() => {});
+          void setDoc(userSubRef, {
+            channelUid: channel.uid,
+            channelName: channel.name.slice(0, 80),
+            channelAvatar: (channel.avatarUrl || '').slice(0, 500),
+            notifyMode: 'all',
+            subscribedAt: serverTimestamp(),
+          }).catch(() => {});
+          void updateDoc(chRef, {
+            subscribersCount: increment(1),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        } else {
+          void deleteDoc(subDocRef).catch(() => {});
+          void deleteDoc(userSubRef).catch(() => {});
+          void updateDoc(chRef, {
+            subscribersCount: increment(-1),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
         }
       } catch (err) {
         notify(err instanceof Error ? err.message : 'Subscription failed.', 'error');
       }
     },
-    [lang, myChannel?.name, notify, pushNotification, subscriptions, tr, user]
+    [lang, myChannel?.name, notify, pushNotification, user]
   );
 
   const updateSubscriptionNotifyMode = useCallback(
     async (channelUid: string, mode: NotifyMode) => {
       if (!user) return;
-      await updateDoc(doc(db, 'users', user.uid, 'subscriptions', channelUid), {
-        notifyMode: mode,
-      });
       setSubscriptions((prev) =>
         prev.map((s) => (s.channelUid === channelUid ? { ...s, notifyMode: mode } : s))
       );
+      await updateServerSubscriptionNotifyMode(channelUid, mode);
+      void updateDoc(doc(db, 'users', user.uid, 'subscriptions', channelUid), {
+        notifyMode: mode,
+      }).catch(() => {});
       notify(tr('savedSuccess'), 'info');
     },
     [notify, tr, user]

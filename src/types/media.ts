@@ -355,6 +355,7 @@ export interface StorageStats {
   maxImageBytes: number;
   storageMode?: 'r2-configured' | 'local-disk';
   r2Configured?: boolean;
+  r2PublicUrlConfigured?: boolean;
   rtmpConfigured?: boolean;
   adsenseConfigured?: boolean;
   bulksmsConfigured?: boolean;
@@ -396,4 +397,5 @@ export interface UploadResult {
   mimeType: string;
   sizeBytes: number;
   ext: string;
+  storage?: 'local' | 'r2';
 }

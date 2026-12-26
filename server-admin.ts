@@ -2619,5 +2619,6 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
       ).length,
     getBackupsCount: () => backupIndex.length,
     getEffectiveMaxVideoBytes: () => Math.max(10, Math.min(2048, platformState.storage.maxVideoMb)) * 1024 * 1024,
+    getVideoOwnerUid: (videoId: string): string | null => directory.videos[videoId]?.ownerUid || null,
   };
 }

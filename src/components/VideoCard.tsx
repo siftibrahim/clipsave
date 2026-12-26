@@ -23,11 +23,22 @@ export const VideoCard: React.FC<VideoCardProps> = ({
 }) => {
   const { lang, tr, isSaved, toggleSave, notify } = useApp();
   const [thumbErr, setThumbErr] = useState(false);
+  const [videoThumbErr, setVideoThumbErr] = useState(false);
+  const [detectedDuration, setDetectedDuration] = useState(0);
   const [avatarErr, setAvatarErr] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
 
   const saved = isSaved(video.videoId);
-  const durationText = formatDuration(video.durationSec);
+  const effectiveDuration = video.durationSec > 0 ? video.durationSec : detectedDuration;
+  const durationText = effectiveDuration > 0 ? formatDuration(effectiveDuration) : '';
+  const hasImageThumb = Boolean(video.thumbnailUrl && !thumbErr);
+  const canUseVideoFrame = Boolean(video.videoUrl && !videoThumbErr);
+  const handleMetaLoaded = (e: React.SyntheticEvent<HTMLVideoElement>) => {
+    const d = e.currentTarget.duration;
+    if (Number.isFinite(d) && d > 0) {
+      setDetectedDuration(Math.max(1, Math.round(d)));
+    }
+  };
   const viewsText = formatViews(video.views, lang);
   const relTime = formatRelativeTime(video.createdAtMs, lang);
   const initial = (video.channelName || 'C').trim().charAt(0).toUpperCase();
@@ -59,7 +70,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
     return (
       <article className="group w-40 sm:w-44 shrink-0 cursor-pointer" onClick={() => onOpen(video)}>
         <div className="relative aspect-[9/16] rounded-2xl overflow-hidden bg-neutral-200 dark:bg-neutral-800">
-          {video.thumbnailUrl && !thumbErr ? (
+          {hasImageThumb ? (
             <img
               src={video.thumbnailUrl}
               alt={video.title}
@@ -67,6 +78,16 @@ export const VideoCard: React.FC<VideoCardProps> = ({
               referrerPolicy="no-referrer"
               onError={() => setThumbErr(true)}
               className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+            />
+          ) : canUseVideoFrame ? (
+            <video
+              src={`${video.videoUrl}#t=0.5`}
+              preload="metadata"
+              muted
+              playsInline
+              onLoadedMetadata={handleMetaLoaded}
+              onError={() => setVideoThumbErr(true)}
+              className="w-full h-full object-cover pointer-events-none"
             />
           ) : (
             <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-rose-600/20 to-neutral-800 text-neutral-400">
@@ -90,7 +111,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
           onClick={() => onOpen(video)}
           className="relative w-40 aspect-video rounded-xl overflow-hidden bg-neutral-200 dark:bg-neutral-800 shrink-0 cursor-pointer"
         >
-          {video.thumbnailUrl && !thumbErr ? (
+          {hasImageThumb ? (
             <img
               src={video.thumbnailUrl}
               alt={video.title}
@@ -99,14 +120,26 @@ export const VideoCard: React.FC<VideoCardProps> = ({
               onError={() => setThumbErr(true)}
               className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-150"
             />
+          ) : canUseVideoFrame ? (
+            <video
+              src={`${video.videoUrl}#t=0.5`}
+              preload="metadata"
+              muted
+              playsInline
+              onLoadedMetadata={handleMetaLoaded}
+              onError={() => setVideoThumbErr(true)}
+              className="w-full h-full object-cover pointer-events-none"
+            />
           ) : (
             <div className="w-full h-full flex items-center justify-center bg-neutral-200 dark:bg-neutral-800 text-neutral-500">
               <Film className="w-6 h-6" />
             </div>
           )}
-          <span className="absolute bottom-1 right-1 rounded bg-black/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white tabular-nums">
-            {durationText}
-          </span>
+          {durationText && (
+            <span className="absolute bottom-1 right-1 rounded bg-black/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white tabular-nums">
+              {durationText}
+            </span>
+          )}
         </button>
 
         <div className="min-w-0 flex-1 flex flex-col justify-between py-0.5">
@@ -179,7 +212,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
         onClick={() => onOpen(video)}
         className="relative w-full aspect-video rounded-none sm:rounded-xl overflow-hidden bg-neutral-200 dark:bg-neutral-800 cursor-pointer"
       >
-        {video.thumbnailUrl && !thumbErr ? (
+        {hasImageThumb ? (
           <img
             src={video.thumbnailUrl}
             alt={video.title}
@@ -188,14 +221,26 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             onError={() => setThumbErr(true)}
             className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
           />
+        ) : canUseVideoFrame ? (
+          <video
+            src={`${video.videoUrl}#t=0.5`}
+            preload="metadata"
+            muted
+            playsInline
+            onLoadedMetadata={handleMetaLoaded}
+            onError={() => setVideoThumbErr(true)}
+            className="w-full h-full object-cover pointer-events-none"
+          />
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 bg-gradient-to-br from-neutral-200 to-neutral-300 dark:from-neutral-800 dark:to-neutral-900 text-neutral-500">
             <Film className="w-8 h-8" />
           </div>
         )}
-        <span className="absolute bottom-2 right-2 rounded-md bg-black/80 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white tabular-nums">
-          {durationText}
-        </span>
+        {durationText && (
+          <span className="absolute bottom-2 right-2 rounded-md bg-black/80 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white tabular-nums">
+            {durationText}
+          </span>
+        )}
         {progressPct > 0 && (
           <div className="absolute inset-x-0 bottom-0 h-1 bg-white/30">
             <div className="h-full bg-rose-600" style={{ width: `${Math.min(100, progressPct)}%` }} />

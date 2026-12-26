@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Captions,
   Loader2,
   Maximize2,
@@ -10,6 +11,7 @@ import {
   RectangleHorizontal,
   RotateCcw,
   RotateCw,
+  Upload,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -22,6 +24,9 @@ interface VideoPlayerProps {
   subtitleUrl?: string;
   startAtSec?: number;
   isTheater?: boolean;
+  lang?: 'bn' | 'en';
+  canReupload?: boolean;
+  onReupload?: () => void;
   onToggleTheater?: () => void;
   onEnded?: () => void;
   onProgress?: (sec: number) => void;
@@ -36,6 +41,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   subtitleUrl,
   startAtSec = 0,
   isTheater = false,
+  lang = 'bn',
+  canReupload = false,
+  onReupload,
   onToggleTheater,
   onEnded,
   onProgress,
@@ -48,6 +56,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const [playing, setPlaying] = useState(false);
   const [buffering, setBuffering] = useState(false);
+  const [mediaError, setMediaError] = useState<'missing' | 'decode' | 'network' | null>(null);
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(1);
   const [currentTime, setCurrentTime] = useState(0);
@@ -57,6 +66,44 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [showControls, setShowControls] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [captionsOn, setCaptionsOn] = useState(Boolean(subtitleUrl));
+
+  useEffect(() => {
+    setMediaError(null);
+    setPlaying(false);
+    setBuffering(false);
+    setCurrentTime(0);
+    setDuration(0);
+    setBufferedPct(0);
+  }, [src]);
+
+  const diagnoseMediaFailure = useCallback(async (videoEl: HTMLVideoElement | null) => {
+    setPlaying(false);
+    setBuffering(false);
+    if (!src) {
+      setMediaError('missing');
+      return;
+    }
+    if (src.startsWith('/api/media/')) {
+      try {
+        const res = await fetch(src, { method: 'HEAD' });
+        if (res.status === 404 || res.status === 410) {
+          setMediaError('missing');
+          return;
+        }
+      } catch {
+        setMediaError('network');
+        return;
+      }
+    }
+    const errCode = videoEl?.error?.code;
+    if (errCode === MediaError.MEDIA_ERR_NETWORK) {
+      setMediaError('network');
+    } else if (errCode === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED) {
+      setMediaError('missing');
+    } else {
+      setMediaError('decode');
+    }
+  }, [src]);
 
   const bumpControls = useCallback(() => {
     setShowControls(true);
@@ -91,11 +138,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
-    if (!v) return;
-    if (v.paused) void v.play().catch(() => {});
-    else v.pause();
+    if (!v || mediaError) return;
+    if (v.paused) {
+      void v.play().catch(() => {
+        if (v.error || v.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) {
+          void diagnoseMediaFailure(v);
+        }
+      });
+    } else {
+      v.pause();
+    }
     bumpControls();
-  }, [bumpControls]);
+  }, [bumpControls, diagnoseMediaFailure, mediaError]);
 
   const seekBy = useCallback(
     (delta: number) => {
@@ -187,12 +241,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         src={src}
         poster={poster || undefined}
         playsInline
-        crossOrigin="anonymous"
+        crossOrigin={subtitleUrl ? 'anonymous' : undefined}
         preload="metadata"
         onClick={togglePlay}
         onDoubleClick={() => void toggleFullscreen()}
         onPlay={() => {
           setPlaying(true);
+          setMediaError(null);
           bumpControls();
         }}
         onPause={() => {
@@ -200,11 +255,24 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           setShowControls(true);
         }}
         onWaiting={() => setBuffering(true)}
-        onCanPlay={() => setBuffering(false)}
+        onCanPlay={(e) => {
+          setBuffering(false);
+          setMediaError(null);
+          const d = e.currentTarget.duration;
+          if (Number.isFinite(d) && d > 0) setDuration(d);
+        }}
+        onDurationChange={(e) => {
+          const d = e.currentTarget.duration;
+          if (Number.isFinite(d) && d > 0) setDuration(d);
+        }}
+        onError={(e) => {
+          void diagnoseMediaFailure(e.currentTarget);
+        }}
         onLoadedMetadata={(e) => {
           const v = e.currentTarget;
           const dur = Number.isFinite(v.duration) ? v.duration : 0;
           setDuration(dur);
+          setMediaError(null);
           v.playbackRate = speed;
           if (startAtSec > 5 && dur > startAtSec + 5 && appliedStartRef.current !== src) {
             appliedStartRef.current = src;
@@ -238,13 +306,71 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         )}
       </video>
 
-      {buffering && (
+      {mediaError && (
+        <div className="absolute inset-0 z-20 bg-neutral-950/95 text-white flex flex-col items-center justify-center p-5 text-center gap-3">
+          <AlertCircle className="w-10 h-10 text-rose-500" />
+          <p className="text-sm sm:text-base font-semibold max-w-md leading-snug">
+            {mediaError === 'missing'
+              ? lang === 'bn'
+                ? 'ভিডিও ফাইলটি বর্তমানে সার্ভারে নেই'
+                : 'Video file is missing from the server'
+              : mediaError === 'network'
+                ? lang === 'bn'
+                  ? 'ইন্টারনেট সমস্যার কারণে ভিডিও লোড হয়নি'
+                  : 'Could not load video due to a network issue'
+                : lang === 'bn'
+                  ? 'এই ভিডিও ফরম্যাটটি ব্রাউজারে প্লে করা যায়নি'
+                  : 'This video format could not be played'}
+          </p>
+          <p className="text-xs text-neutral-300 max-w-md leading-relaxed">
+            {mediaError === 'missing'
+              ? canReupload
+                ? lang === 'bn'
+                  ? 'সার্ভার রিসেট হওয়ায় লোকাল ফাইলটি মুছে গেছে। ভিডিওটি আবার আপলোড করুন।'
+                  : 'The server restarted and cleared local temporary storage. Please re-upload this video.'
+                : lang === 'bn'
+                  ? 'ভিডিওটির মূল ফাইল এখন পাওয়া যাচ্ছে না। নির্মাতা পুনরায় আপলোড করলে প্লে হবে।'
+                  : 'The original video file is currently unavailable.'
+              : lang === 'bn'
+                ? 'আবার চেষ্টা করতে নিচের বাটনে চাপ দিন।'
+                : 'Tap retry to load the video again.'}
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            {mediaError === 'missing' && canReupload && onReupload && (
+              <button
+                type="button"
+                onClick={onReupload}
+                className="h-9 px-4 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {lang === 'bn' ? 'আবার আপলোড করুন' : 'Re-upload Video'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setMediaError(null);
+                if (videoRef.current) {
+                  videoRef.current.load();
+                  void videoRef.current.play().catch(() => {});
+                }
+              }}
+              className="h-9 px-4 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              {lang === 'bn' ? 'আবার চেষ্টা করুন' : 'Retry'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {buffering && !mediaError && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <Loader2 className="w-11 h-11 text-white animate-spin drop-shadow" />
         </div>
       )}
 
-      {!playing && !buffering && (
+      {!playing && !buffering && !mediaError && (
         <button
           type="button"
           onClick={togglePlay}

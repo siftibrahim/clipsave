@@ -26,6 +26,7 @@ import { VerificationGate } from '../components/VerificationGate';
 import { mapLiveStreamDoc, tsToMs, useApp } from '../context/AppContext';
 import { db } from '../lib/firebase';
 import { formatRelativeTime } from '../lib/format';
+import { deleteServerLiveChat, fetchServerLiveChat, postServerLiveChat } from '../lib/socialApi';
 import type { LiveChatMessage, LiveStream } from '../types/media';
 
 interface LivePageProps {
@@ -45,9 +46,19 @@ export const LivePage: React.FC<LivePageProps> = ({ streamId, onNavigate }) => {
   const [activeStream, setActiveStream] = useState<LiveStream | null>(null);
   const [chat, setChat] = useState<LiveChatMessage[]>([]);
   const [chatInput, setChatInput] = useState('');
+  const [sendingChat, setSendingChat] = useState(false);
   const [previewMode, setPreviewMode] = useState<'none' | 'camera' | 'screen'>('none');
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const fsChatRef = useRef<LiveChatMessage[]>([]);
+  const srvChatRef = useRef<LiveChatMessage[]>([]);
+
+  const mergeChat = () => {
+    const map = new Map<string, LiveChatMessage>();
+    fsChatRef.current.forEach((m) => map.set(m.msgId, m));
+    srvChatRef.current.forEach((m) => map.set(m.msgId, m));
+    setChat(Array.from(map.values()).sort((a, b) => a.createdAtMs - b.createdAtMs));
+  };
 
   const stopLocalMedia = () => {
     mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -63,33 +74,59 @@ export const LivePage: React.FC<LivePageProps> = ({ streamId, onNavigate }) => {
       setActiveStream(null);
       return;
     }
-    const unsubStream = onSnapshot(doc(db, 'liveStreams', streamId), (snap) => {
-      if (snap.exists()) {
-        setActiveStream(mapLiveStreamDoc(snap.id, snap.data() as Record<string, unknown>));
-      } else {
-        setActiveStream(null);
+    let active = true;
+    fsChatRef.current = [];
+    srvChatRef.current = [];
+    setChat([]);
+
+    const syncServerChat = () => {
+      void fetchServerLiveChat(streamId).then((msgs) => {
+        if (!active) return;
+        srvChatRef.current = msgs;
+        mergeChat();
+      });
+    };
+    syncServerChat();
+    const pollTimer = window.setInterval(syncServerChat, 4000);
+
+    const unsubStream = onSnapshot(
+      doc(db, 'liveStreams', streamId),
+      (snap) => {
+        if (snap.exists()) {
+          setActiveStream(mapLiveStreamDoc(snap.id, snap.data() as Record<string, unknown>));
+        } else {
+          setActiveStream(null);
+        }
+      },
+      () => {
+        // Ignore transient Firestore listener errors
       }
-    });
+    );
     const unsubChat = onSnapshot(
       query(collection(db, 'liveStreams', streamId, 'chat'), orderBy('createdAt', 'asc')),
       (snap) => {
-        setChat(
-          snap.docs.map((d) => {
-            const x = d.data() as Record<string, unknown>;
-            return {
-              msgId: String(x.msgId || d.id),
-              streamId,
-              authorUid: String(x.authorUid || ''),
-              authorName: String(x.authorName || 'Viewer'),
-              authorAvatar: x.authorAvatar ? String(x.authorAvatar) : undefined,
-              text: String(x.text || ''),
-              createdAtMs: tsToMs(x.createdAt),
-            };
-          })
-        );
+        if (!active) return;
+        fsChatRef.current = snap.docs.map((d) => {
+          const x = d.data() as Record<string, unknown>;
+          return {
+            msgId: String(x.msgId || d.id),
+            streamId,
+            authorUid: String(x.authorUid || ''),
+            authorName: String(x.authorName || 'Viewer'),
+            authorAvatar: x.authorAvatar ? String(x.authorAvatar) : undefined,
+            text: String(x.text || ''),
+            createdAtMs: tsToMs(x.createdAt),
+          };
+        });
+        mergeChat();
+      },
+      () => {
+        // Keep server live chat visible if Firestore listener is offline/blocked
       }
     );
     return () => {
+      active = false;
+      window.clearInterval(pollTimer);
       unsubStream();
       unsubChat();
     };
@@ -170,22 +207,38 @@ export const LivePage: React.FC<LivePageProps> = ({ streamId, onNavigate }) => {
 
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeStream) return;
+    if (!activeStream || sendingChat) return;
     if (!user) { openAuthModal(); return; }
-    if (!user.emailVerified) { notify(tr('verifyEmailBanner'), 'info'); return; }
     const text = chatInput.trim();
     if (!text) return;
-    const msgId = `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    await setDoc(doc(db, 'liveStreams', activeStream.streamId, 'chat', msgId), {
-      msgId,
-      streamId: activeStream.streamId,
-      authorUid: user.uid,
-      authorName: (myChannel?.name || user.displayName || 'Viewer').slice(0, 80),
-      authorAvatar: (myChannel?.avatarUrl || user.photoURL || '').slice(0, 500),
-      text: text.slice(0, 400),
-      createdAt: serverTimestamp(),
-    });
-    setChatInput('');
+    setSendingChat(true);
+    try {
+      const msgId = `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const authorName = (myChannel?.name || user.displayName || 'Viewer').slice(0, 80);
+      const authorAvatar = (myChannel?.avatarUrl || user.photoURL || '').slice(0, 500);
+      const saved = await postServerLiveChat(activeStream.streamId, {
+        msgId,
+        authorName,
+        authorAvatar,
+        text: text.slice(0, 400),
+      });
+      srvChatRef.current = [...srvChatRef.current.filter((m) => m.msgId !== saved.msgId), saved];
+      mergeChat();
+      setChatInput('');
+      void setDoc(doc(db, 'liveStreams', activeStream.streamId, 'chat', msgId), {
+        msgId,
+        streamId: activeStream.streamId,
+        authorUid: user.uid,
+        authorName,
+        authorAvatar,
+        text: text.slice(0, 400),
+        createdAt: serverTimestamp(),
+      }).catch(() => {});
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not send message.', 'error');
+    } finally {
+      setSendingChat(false);
+    }
   };
 
   const handleLikeStream = async () => {
@@ -320,7 +373,13 @@ export const LivePage: React.FC<LivePageProps> = ({ streamId, onNavigate }) => {
                   {(canModerate || user?.uid === m.authorUid) && (
                     <button
                       type="button"
-                      onClick={() => void deleteDoc(doc(db, 'liveStreams', activeStream.streamId, 'chat', m.msgId))}
+                      onClick={async () => {
+                        await deleteServerLiveChat(activeStream.streamId, m.msgId);
+                        srvChatRef.current = srvChatRef.current.filter((x) => x.msgId !== m.msgId);
+                        fsChatRef.current = fsChatRef.current.filter((x) => x.msgId !== m.msgId);
+                        setChat((prev) => prev.filter((x) => x.msgId !== m.msgId));
+                        void deleteDoc(doc(db, 'liveStreams', activeStream.streamId, 'chat', m.msgId)).catch(() => {});
+                      }}
                       className="opacity-0 group-hover:opacity-100 text-neutral-400 hover:text-rose-600 p-1 cursor-pointer"
                       aria-label={tr('delete')}
                     >
@@ -340,7 +399,7 @@ export const LivePage: React.FC<LivePageProps> = ({ streamId, onNavigate }) => {
               maxLength={400}
               className="flex-1 h-10 px-3 rounded-full bg-neutral-100 dark:bg-neutral-900 text-sm focus:outline-none"
             />
-            <button type="submit" className="w-10 h-10 rounded-full bg-rose-600 text-white flex items-center justify-center cursor-pointer">
+            <button type="submit" disabled={sendingChat} className="w-10 h-10 rounded-full bg-rose-600 text-white flex items-center justify-center cursor-pointer disabled:opacity-60">
               <Send className="w-4 h-4" />
             </button>
           </form>

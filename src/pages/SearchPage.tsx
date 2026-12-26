@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { BadgeCheck, Clock, Search, SlidersHorizontal, Trash2 } from 'lucide-react';
-import { collection, getDocs, limit, query } from 'firebase/firestore';
+import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 import { VideoCard } from '../components/VideoCard';
 import { mapChannelDoc, useApp } from '../context/AppContext';
 import { db } from '../lib/firebase';
@@ -33,9 +33,46 @@ export const SearchPage: React.FC<SearchPageProps> = ({ queryText, onNavigate, o
   });
 
   useEffect(() => {
-    getDocs(query(collection(db, 'channels'), limit(60)))
-      .then((snap) => setChannels(snap.docs.map((d) => mapChannelDoc(d.id, d.data() as Record<string, unknown>))))
-      .catch(() => setChannels([]));
+    let active = true;
+    const loadChannels = async () => {
+      const merged = new Map<string, Channel>();
+      const [fsRes, apiRes] = await Promise.all([
+        getDocs(query(collection(db, 'channels'), where('verified', '==', true), limit(200))).catch(() => null),
+        fetch('/api/public/channels').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      ]);
+
+      if (fsRes) {
+        fsRes.docs.forEach((d) => {
+          const ch = mapChannelDoc(d.id, d.data() as Record<string, unknown>);
+          if (ch.verified && !ch.suspended) merged.set(ch.uid, ch);
+        });
+      }
+
+      if (apiRes && Array.isArray(apiRes.channels)) {
+        apiRes.channels.forEach((raw: Record<string, unknown>) => {
+          const uid = String(raw.uid || '');
+          if (!uid || merged.has(uid)) return;
+          merged.set(uid, {
+            uid,
+            name: String(raw.name || 'Channel'),
+            handle: String(raw.handle || ''),
+            description: String(raw.description || ''),
+            avatarUrl: raw.avatarUrl ? String(raw.avatarUrl) : undefined,
+            bannerUrl: raw.bannerUrl ? String(raw.bannerUrl) : undefined,
+            subscribersCount: Number(raw.subscribersCount || 0),
+            videosCount: Number(raw.videosCount || 0),
+            verified: Boolean(raw.verified || raw.ownerVerified),
+            ownerVerified: Boolean(raw.ownerVerified || raw.verified),
+            accountType: 'channel_owner',
+            source: 'server_directory',
+          });
+        });
+      }
+
+      if (active) setChannels(Array.from(merged.values()));
+    };
+    void loadChannels();
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {
@@ -48,13 +85,25 @@ export const SearchPage: React.FC<SearchPageProps> = ({ queryText, onNavigate, o
     });
   }, [queryText]);
 
-  const q = queryText.trim().toLowerCase();
+  const q = queryText.trim().replace(/\s+/g, ' ').toLowerCase();
 
   const matchedChannels = useMemo(() => {
     if (!q || (typeFilter !== 'all' && typeFilter !== 'channels')) return [];
-    return channels.filter(
-      (c) => c.name.toLowerCase().includes(q) || c.handle.toLowerCase().includes(q)
-    );
+    const scored = channels
+      .map((c) => {
+        const name = (c.name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+        const handle = (c.handle || '').trim().toLowerCase();
+        const desc = (c.description || '').toLowerCase();
+        let score = 0;
+        if (name === q || handle === q || `@${handle}` === q) score = 100;
+        else if (name.startsWith(q) || handle.startsWith(q)) score = 70;
+        else if (name.includes(q) || handle.includes(q)) score = 40;
+        else if (desc.includes(q)) score = 15;
+        return { channel: c, score };
+      })
+      .filter((item) => item.score > 0)
+      .sort((a, b) => b.score - a.score || b.channel.subscribersCount - a.channel.subscribersCount);
+    return scored.map((item) => item.channel);
   }, [channels, q, typeFilter]);
 
   const matchedVideos = useMemo(() => {

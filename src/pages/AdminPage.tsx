@@ -1,646 +1,1100 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { collection, getDocs, limit, orderBy, query } from 'firebase/firestore';
 import {
-  BadgeCheck,
-  Ban,
-  CheckCircle,
+  Activity,
+  ArrowLeft,
+  Bell,
+  ChevronLeft,
+  ChevronRight,
+  DatabaseBackup,
   DollarSign,
+  Film,
   Flag,
   HardDrive,
+  LayoutDashboard,
+  Lock,
   LogOut,
-  MessageSquareLock,
-  Server,
+  Megaphone,
+  Menu,
+  MessageSquare,
+  Moon,
+  Radio,
+  RefreshCw,
+  ScrollText,
   Settings,
+  Shield,
   ShieldCheck,
-  Smartphone,
-  Trash2,
+  Sun,
+  Tv2,
+  UserCog,
   Users,
-  Video,
+  Wallet,
+  X,
+  Zap,
 } from 'lucide-react';
-import {
-  collection,
-  doc,
-  getDocs,
-  limit,
-  query,
-  serverTimestamp,
-  updateDoc,
-} from 'firebase/firestore';
-import { mapChannelDoc, mapVideoDoc, tsToMs, useApp } from '../context/AppContext';
 import { db } from '../lib/firebase';
-import { formatBytes, formatRelativeTime } from '../lib/format';
+import { mapChannelDoc, mapLiveStreamDoc, mapVideoDoc, tsToMs, useApp } from '../context/AppContext';
 import {
-  deleteStoredFile,
-  fetchAdminFiles,
-  fetchAdminOverview,
-  fetchStorageStats,
-  type StoredFileSummary,
-} from '../lib/storage';
+  adminApi,
+  type AdminRbacMe,
+  type ServerAuditLog,
+  type ServerDirectoryChannel,
+  type ServerDirectoryPayload,
+  type ServerDirectoryUser,
+  type ServerDirectoryVideo,
+  type ServerHealthPayload,
+  type ServerPlatformState,
+} from '../lib/adminApi';
+import { ADMIN_ROLE_LABELS, canPerform, type RbacAction, type RbacResource } from '../lib/rbac';
 import type {
+  AdPlacement,
   AdminOverviewData,
+  AnnouncementRecord,
   Channel,
+  LiveStream,
+  MonetizationApp,
   PayoutRequest,
   ReportItem,
-  StorageStats,
+  TransactionRecord,
+  UserProfile,
   VideoRecord,
 } from '../types/media';
+import { type AdminSectionKey, EmptyState } from '../components/admin/adminUi';
+import { AdminDashboardView } from '../components/admin/AdminDashboardView';
+import { AdminUsersView } from '../components/admin/AdminUsersView';
+import { AdminChannelsView } from '../components/admin/AdminChannelsView';
+import { AdminVideosView } from '../components/admin/AdminVideosView';
+import { AdminShortsView } from '../components/admin/AdminShortsView';
+import { AdminLiveView } from '../components/admin/AdminLiveView';
+import { AdminCommentsView } from '../components/admin/AdminCommentsView';
+import { AdminReportsCopyrightView } from '../components/admin/AdminReportsCopyrightView';
+import { AdminMonetizationView } from '../components/admin/AdminMonetizationView';
+import { AdminAdsView } from '../components/admin/AdminAdsView';
+import { AdminFinanceView } from '../components/admin/AdminFinanceView';
+import { AdminNotificationsView } from '../components/admin/AdminNotificationsView';
+import { AdminStaffView } from '../components/admin/AdminStaffView';
+import { AdminStorageServerView } from '../components/admin/AdminStorageServerView';
+import { AdminBackupsView } from '../components/admin/AdminBackupsView';
+import { AdminSettingsControlsView } from '../components/admin/AdminSettingsControlsView';
+import { AdminSecurityAuditView } from '../components/admin/AdminSecurityAuditView';
 
-interface AdminPageProps {
-  onNavigate: (to: string) => void;
+interface NavItem {
+  key: AdminSectionKey;
+  label: string;
+  labelBn: string;
+  icon: React.FC<{ className?: string }>;
+  resource: RbacResource;
+  group: string;
 }
 
-export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
+const NAV_ITEMS: NavItem[] = [
+  { key: 'dashboard', label: 'Dashboard', labelBn: 'ড্যাশবোর্ড', icon: LayoutDashboard, resource: 'dashboard', group: 'Overview' },
+  { key: 'users', label: 'Users', labelBn: 'ব্যবহারকারী', icon: Users, resource: 'users', group: 'Directory' },
+  { key: 'channels', label: 'Channels', labelBn: 'চ্যানেল', icon: Tv2, resource: 'channels', group: 'Directory' },
+  { key: 'videos', label: 'Videos', labelBn: 'ভিডিও', icon: Film, resource: 'videos', group: 'Content' },
+  { key: 'shorts', label: 'Shorts', labelBn: 'শর্টস', icon: Zap, resource: 'shorts', group: 'Content' },
+  { key: 'live', label: 'Live Streams', labelBn: 'লাইভ', icon: Radio, resource: 'liveStreams', group: 'Content' },
+  { key: 'comments', label: 'Comments', labelBn: 'কমেন্ট', icon: MessageSquare, resource: 'comments', group: 'Content' },
+  { key: 'reports', label: 'Reports & Copyright', labelBn: 'রিপোর্ট ও কপিরাইট', icon: Flag, resource: 'reports', group: 'Moderation' },
+  { key: 'monetization', label: 'Monetization', labelBn: 'মনিটাইজেশন', icon: DollarSign, resource: 'monetization', group: 'Revenue' },
+  { key: 'ads', label: 'Advertisements', labelBn: 'বিজ্ঞাপন', icon: Megaphone, resource: 'advertisements', group: 'Revenue' },
+  { key: 'finance', label: 'Finance & Payouts', labelBn: 'আর্থিক ও পেআউট', icon: Wallet, resource: 'payments', group: 'Revenue' },
+  { key: 'notifications', label: 'Notifications', labelBn: 'নোটিফিকেশন', icon: Bell, resource: 'settings', group: 'Operations' },
+  { key: 'staff', label: 'Admins & RBAC', labelBn: 'অ্যাডমিন ও RBAC', icon: UserCog, resource: 'settings', group: 'System' },
+  { key: 'storage', label: 'Storage & Server', labelBn: 'স্টোরেজ ও সার্ভার', icon: HardDrive, resource: 'settings', group: 'System' },
+  { key: 'backups', label: 'Backups & Restore', labelBn: 'ব্যাকআপ ও রিস্টোর', icon: DatabaseBackup, resource: 'settings', group: 'System' },
+  { key: 'settings', label: 'Settings & Controls', labelBn: 'সেটিংস ও কন্ট্রোল', icon: Settings, resource: 'settings', group: 'System' },
+  { key: 'security', label: 'Security Center', labelBn: 'সিকিউরিটি', icon: ShieldCheck, resource: 'settings', group: 'Audit' },
+  { key: 'audit', label: 'Audit Logs', labelBn: 'অডিট লগ', icon: ScrollText, resource: 'settings', group: 'Audit' },
+];
+
+export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNavigate }) => {
   const {
+    lang,
+    setLang,
+    theme,
+    setTheme,
+    authReady,
+    user,
     isAdmin,
     isFirebaseAdmin,
     superAdminSession,
     signOutSuperAdmin,
-    signInGoogle,
     openAuthModal,
+    signInGoogle,
     settings,
     updateSettings,
-    deleteVideoRecord,
     notify,
-    tr,
-    lang,
   } = useApp();
-  const [tab, setTab] = useState<'overview' | 'files' | 'videos' | 'channels' | 'reports' | 'payouts' | 'settings'>('overview');
-  const [storage, setStorage] = useState<StorageStats | null>(null);
+
+  const [section, setSection] = useState<AdminSectionKey>('dashboard');
+  const [collapsed, setCollapsed] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  const [rbac, setRbac] = useState<AdminRbacMe | null>(null);
   const [overview, setOverview] = useState<AdminOverviewData | null>(null);
-  const [storedFiles, setStoredFiles] = useState<StoredFileSummary[]>([]);
-  const [allVideos, setAllVideos] = useState<VideoRecord[]>([]);
+  const [health, setHealth] = useState<ServerHealthPayload | null>(null);
+  const [platformState, setPlatformState] = useState<ServerPlatformState | null>(null);
+  const [auditLogs, setAuditLogs] = useState<ServerAuditLog[]>([]);
+  const [maskedPhones, setMaskedPhones] = useState<Record<string, { maskedPhone: string; verified: boolean }>>({});
+
+  const [dirUsers, setDirUsers] = useState<ServerDirectoryUser[]>([]);
+  const [dirChannels, setDirChannels] = useState<ServerDirectoryChannel[]>([]);
+  const [dirVideos, setDirVideos] = useState<ServerDirectoryVideo[]>([]);
+
+  const [users, setUsers] = useState<UserProfile[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
+  const [videos, setVideos] = useState<VideoRecord[]>([]);
+  const [liveStreams, setLiveStreams] = useState<LiveStream[]>([]);
   const [reports, setReports] = useState<ReportItem[]>([]);
   const [payouts, setPayouts] = useState<PayoutRequest[]>([]);
+  const [ads, setAds] = useState<AdPlacement[]>([]);
+  const [monetizationApps, setMonetizationApps] = useState<MonetizationApp[]>([]);
+  const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
+  const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
 
-  const [siteName, setSiteName] = useState(settings.siteName);
-  const [commission, setCommission] = useState(String(settings.platformCommissionPct ?? 15));
-  const [maintenance, setMaintenance] = useState(settings.maintenanceMode);
+  const adminToken = superAdminSession?.token;
 
-  useEffect(() => {
-    setSiteName(settings.siteName);
-    setCommission(String(settings.platformCommissionPct ?? 15));
-    setMaintenance(settings.maintenanceMode);
-  }, [settings]);
-
-  useEffect(() => {
+  const loadServerData = useCallback(async () => {
     if (!isAdmin) return;
-    fetchStorageStats().then(setStorage).catch(() => {});
-    fetchAdminOverview(superAdminSession?.token)
-      .then((d) => setOverview(d as unknown as AdminOverviewData))
-      .catch(() => {});
-    fetchAdminFiles(superAdminSession?.token)
-      .then(setStoredFiles)
-      .catch(() => {});
+    try {
+      const [rbacRes, ovRes, healthRes, stateRes, auditRes, phoneRes, dirRes] = await Promise.all([
+        adminApi<AdminRbacMe>('/api/admin/rbac/me', { token: adminToken }).catch(() => null),
+        adminApi<{ ok: boolean } & AdminOverviewData>('/api/admin/overview', { token: adminToken }).catch(() => null),
+        adminApi<{ ok: boolean } & ServerHealthPayload>('/api/admin/server-health', { token: adminToken }).catch(() => null),
+        adminApi<{ ok: boolean; state: ServerPlatformState }>('/api/admin/platform-state', { token: adminToken }).catch(() => null),
+        adminApi<{ ok: boolean; logs: ServerAuditLog[] }>('/api/admin/audit-logs?limit=200', { token: adminToken }).catch(() => null),
+        adminApi<{ ok: boolean; phones: Array<{ uid: string; maskedPhone: string; verified?: boolean; phoneVerified?: boolean }> }>('/api/admin/creator-phones', { token: adminToken }).catch(() => null),
+        adminApi<ServerDirectoryPayload>('/api/admin/directory', { token: adminToken }).catch(() => null),
+      ]);
+      if (rbacRes) setRbac(rbacRes);
+      if (ovRes) setOverview(ovRes);
+      if (healthRes) setHealth(healthRes);
+      if (stateRes?.state) setPlatformState(stateRes.state);
+      if (auditRes?.logs) setAuditLogs(auditRes.logs);
+      if (phoneRes?.phones) {
+        const map: Record<string, { maskedPhone: string; verified: boolean }> = {};
+        phoneRes.phones.forEach((p) => {
+          map[p.uid] = { maskedPhone: p.maskedPhone, verified: Boolean(p.phoneVerified ?? p.verified) };
+        });
+        setMaskedPhones(map);
+      }
+      if (dirRes?.ok) {
+        setDirUsers(Array.isArray(dirRes.users) ? dirRes.users : []);
+        setDirChannels(Array.isArray(dirRes.channels) ? dirRes.channels : []);
+        setDirVideos(Array.isArray(dirRes.videos) ? dirRes.videos : []);
+      }
+    } catch {
+      // handled per request
+    }
+  }, [isAdmin, adminToken]);
 
+  const loadAuditOnly = useCallback(async () => {
+    if (!isAdmin) return;
+    const res = await adminApi<{ ok: boolean; logs: ServerAuditLog[] }>('/api/admin/audit-logs?limit=200', {
+      token: adminToken,
+    }).catch(() => null);
+    if (res?.logs) setAuditLogs(res.logs);
+  }, [isAdmin, adminToken]);
+
+  const loadFirestoreData = useCallback(async () => {
     if (!isFirebaseAdmin) return;
-    getDocs(query(collection(db, 'videos'), limit(100)))
-      .then((s) =>
-        setAllVideos(
-          s.docs
-            .map((d) => mapVideoDoc(d.id, d.data() as Record<string, unknown>))
+    try {
+      const [
+        usersSnap,
+        channelsSnap,
+        videosSnap,
+        liveSnap,
+        reportsSnap,
+        payoutsSnap,
+        adsSnap,
+        monoSnap,
+        txSnap,
+        annSnap,
+      ] = await Promise.all([
+        getDocs(query(collection(db, 'users'), limit(200))).catch(() => null),
+        getDocs(query(collection(db, 'channels'), limit(200))).catch(() => null),
+        getDocs(query(collection(db, 'videos'), orderBy('createdAt', 'desc'), limit(200))).catch(() =>
+          getDocs(query(collection(db, 'videos'), limit(200))).catch(() => null)
+        ),
+        getDocs(query(collection(db, 'liveStreams'), limit(100))).catch(() => null),
+        getDocs(query(collection(db, 'reports'), limit(200))).catch(() => null),
+        getDocs(query(collection(db, 'payoutRequests'), limit(200))).catch(() => null),
+        getDocs(query(collection(db, 'advertisements'), limit(100))).catch(() => null),
+        getDocs(query(collection(db, 'monetizationApps'), limit(100))).catch(() => null),
+        getDocs(query(collection(db, 'transactions'), orderBy('createdAt', 'desc'), limit(200))).catch(() =>
+          getDocs(query(collection(db, 'transactions'), limit(200))).catch(() => null)
+        ),
+        getDocs(query(collection(db, 'announcements'), orderBy('createdAt', 'desc'), limit(100))).catch(() =>
+          getDocs(query(collection(db, 'announcements'), limit(100))).catch(() => null)
+        ),
+      ]);
+
+      if (usersSnap) {
+        setUsers(
+          usersSnap.docs.map((d) => {
+            const x = d.data() as Record<string, unknown>;
+            return {
+              uid: String(x.uid || d.id),
+              displayName: String(x.displayName || 'User'),
+              photoURL: x.photoURL ? String(x.photoURL) : undefined,
+              role: x.role === 'admin' ? 'admin' : 'user',
+              language: x.language === 'en' ? 'en' : 'bn',
+              theme: x.theme === 'dark' ? 'dark' : 'light',
+              historyPaused: Boolean(x.historyPaused),
+              suspended: Boolean(x.suspended),
+              banned: Boolean(x.banned),
+              banReason: x.banReason ? String(x.banReason) : undefined,
+              commentsDisabled: Boolean(x.commentsDisabled),
+              shortsDisabled: Boolean(x.shortsDisabled),
+              liveDisabled: Boolean(x.liveDisabled),
+              createdAtMs: tsToMs(x.createdAt),
+              updatedAtMs: tsToMs(x.updatedAt),
+            };
+          })
+        );
+      }
+
+      if (channelsSnap) {
+        setChannels(
+          channelsSnap.docs.map((d) => {
+            const x = d.data() as Record<string, unknown>;
+            return {
+              ...mapChannelDoc(d.id, x),
+              monetized: Boolean(x.monetized),
+              monetizationStatus: x.monetizationStatus
+                ? (String(x.monetizationStatus) as Channel['monetizationStatus'])
+                : undefined,
+              shortsDisabled: Boolean(x.shortsDisabled),
+              liveDisabled: Boolean(x.liveDisabled),
+              commentsDisabled: Boolean(x.commentsDisabled),
+              restrictionsNote: x.restrictionsNote ? String(x.restrictionsNote) : undefined,
+            };
+          })
+        );
+      }
+
+      if (videosSnap) {
+        setVideos(
+          videosSnap.docs
+            .map((d) => {
+              const x = d.data() as Record<string, unknown>;
+              return {
+                ...mapVideoDoc(d.id, x),
+                softDeleted: Boolean(x.softDeleted),
+                moderationNote: x.moderationNote ? String(x.moderationNote) : undefined,
+              };
+            })
             .sort((a, b) => b.createdAtMs - a.createdAtMs)
-        )
-      )
-      .catch(() => {});
-    getDocs(query(collection(db, 'channels'), limit(100)))
-      .then((s) => setChannels(s.docs.map((d) => mapChannelDoc(d.id, d.data() as Record<string, unknown>))))
-      .catch(() => {});
-    getDocs(query(collection(db, 'reports'), limit(100)))
-      .then((s) =>
+        );
+      }
+
+      if (liveSnap) {
+        setLiveStreams(liveSnap.docs.map((d) => mapLiveStreamDoc(d.id, d.data() as Record<string, unknown>)));
+      }
+
+      if (reportsSnap) {
         setReports(
-          s.docs
+          reportsSnap.docs
             .map((d) => {
               const x = d.data() as Record<string, unknown>;
               return {
                 reportId: String(x.reportId || d.id),
                 reporterUid: String(x.reporterUid || ''),
-                targetType: String(x.targetType || 'video') as ReportItem['targetType'],
+                targetType: (String(x.targetType || 'video') as ReportItem['targetType']),
                 targetId: String(x.targetId || ''),
                 targetTitle: x.targetTitle ? String(x.targetTitle) : undefined,
                 reason: String(x.reason || ''),
                 details: x.details ? String(x.details) : undefined,
-                status: String(x.status || 'open') as ReportItem['status'],
+                status: (x.status === 'resolved' || x.status === 'dismissed' ? x.status : 'open') as ReportItem['status'],
+                category: x.category ? (String(x.category) as ReportItem['category']) : undefined,
+                resolutionNote: x.resolutionNote ? String(x.resolutionNote) : undefined,
                 createdAtMs: tsToMs(x.createdAt),
               };
             })
             .sort((a, b) => b.createdAtMs - a.createdAtMs)
-        )
-      )
-      .catch(() => {});
-    getDocs(query(collection(db, 'payoutRequests'), limit(100)))
-      .then((s) =>
+        );
+      }
+
+      if (payoutsSnap) {
         setPayouts(
-          s.docs
+          payoutsSnap.docs
             .map((d) => {
               const x = d.data() as Record<string, unknown>;
               return {
                 requestId: String(x.requestId || d.id),
                 ownerUid: String(x.ownerUid || ''),
-                channelName: String(x.channelName || ''),
+                channelName: String(x.channelName || 'Creator'),
                 amountUsd: Number(x.amountUsd || 0),
-                method: String(x.method || ''),
+                method: String(x.method || 'Bank'),
                 accountNote: x.accountNote ? String(x.accountNote) : undefined,
-                status: String(x.status || 'pending') as PayoutRequest['status'],
+                status: (x.status === 'approved' || x.status === 'rejected' ? x.status : 'pending') as PayoutRequest['status'],
                 createdAtMs: tsToMs(x.createdAt),
                 updatedAtMs: tsToMs(x.updatedAt),
               };
             })
             .sort((a, b) => b.createdAtMs - a.createdAtMs)
-        )
-      )
-      .catch(() => {});
-  }, [isAdmin, isFirebaseAdmin, superAdminSession?.token]);
+        );
+      }
 
-  if (!isAdmin) {
+      if (adsSnap) {
+        setAds(
+          adsSnap.docs.map((d) => {
+            const x = d.data() as Record<string, unknown>;
+            return {
+              adId: d.id,
+              name: String(x.name || 'Ad'),
+              format: (String(x.format || 'banner') as AdPlacement['format']),
+              network: String(x.network || 'custom'),
+              placement: String(x.placement || 'home_top'),
+              slotId: x.slotId ? String(x.slotId) : undefined,
+              targetUrl: x.targetUrl ? String(x.targetUrl) : undefined,
+              imageUrl: x.imageUrl ? String(x.imageUrl) : undefined,
+              enabled: Boolean(x.enabled),
+              frequencyMin: x.frequencyMin ? Number(x.frequencyMin) : undefined,
+              impressions: Number(x.impressions || 0),
+              clicks: Number(x.clicks || 0),
+              revenueUsd: Number(x.revenueUsd || 0),
+              createdAtMs: tsToMs(x.createdAt),
+              updatedAtMs: tsToMs(x.updatedAt),
+            };
+          })
+        );
+      }
+
+      if (monoSnap) {
+        setMonetizationApps(
+          monoSnap.docs.map((d) => {
+            const x = d.data() as Record<string, unknown>;
+            return {
+              appId: d.id,
+              ownerUid: String(x.ownerUid || ''),
+              channelName: String(x.channelName || 'Channel'),
+              subscribersCount: Number(x.subscribersCount || 0),
+              watchHours: Number(x.watchHours || 0),
+              status: (String(x.status || 'pending') as MonetizationApp['status']),
+              reviewNote: x.reviewNote ? String(x.reviewNote) : undefined,
+              createdAtMs: tsToMs(x.createdAt),
+              updatedAtMs: tsToMs(x.updatedAt),
+            };
+          })
+        );
+      }
+
+      if (txSnap) {
+        setTransactions(
+          txSnap.docs
+            .map((d) => {
+              const x = d.data() as Record<string, unknown>;
+              return {
+                txId: d.id,
+                ownerUid: x.ownerUid ? String(x.ownerUid) : undefined,
+                type: (String(x.type || 'adjustment') as TransactionRecord['type']),
+                amountUsd: Number(x.amountUsd || 0),
+                note: x.note ? String(x.note) : undefined,
+                actorUid: String(x.actorUid || ''),
+                createdAtMs: tsToMs(x.createdAt),
+              };
+            })
+            .sort((a, b) => b.createdAtMs - a.createdAtMs)
+        );
+      }
+
+      if (annSnap) {
+        setAnnouncements(
+          annSnap.docs
+            .map((d) => {
+              const x = d.data() as Record<string, unknown>;
+              return {
+                announcementId: d.id,
+                title: String(x.title || ''),
+                message: String(x.message || ''),
+                audience: (String(x.audience || 'all') as AnnouncementRecord['audience']),
+                type: (String(x.type || 'system') as AnnouncementRecord['type']),
+                scheduledFor: x.scheduledFor ? String(x.scheduledFor) : undefined,
+                sentCount: Number(x.sentCount || 0),
+                createdBy: String(x.createdBy || 'Admin'),
+                createdAtMs: tsToMs(x.createdAt),
+              };
+            })
+            .sort((a, b) => b.createdAtMs - a.createdAtMs)
+        );
+      }
+
+      // Keep server directory hydrated with real Firestore names/channels whenever Firebase Admin loads data
+      if (usersSnap || channelsSnap) {
+        void adminApi('/api/admin/directory/bulk-sync', {
+          method: 'POST',
+          token: adminToken,
+          body: {
+            users: (usersSnap?.docs || []).map((d) => ({ uid: d.id, ...(d.data() as Record<string, unknown>) })),
+            channels: (channelsSnap?.docs || []).map((d) => ({ uid: d.id, ...(d.data() as Record<string, unknown>) })),
+          },
+        }).catch(() => {});
+      }
+    } catch {
+      // handled per collection
+    }
+  }, [isFirebaseAdmin, adminToken]);
+
+  const refreshAll = useCallback(async () => {
+    setLoading(true);
+    try {
+      await Promise.all([loadServerData(), loadFirestoreData()]);
+    } finally {
+      setLoading(false);
+    }
+  }, [loadServerData, loadFirestoreData]);
+
+  const mergedUsers = useMemo<UserProfile[]>(() => {
+    const map = new Map<string, UserProfile>();
+    const fsChMap = new Map(channels.map((c) => [c.uid, c]));
+
+    users.forEach((u) => {
+      const phone = maskedPhones[u.uid];
+      const ch = fsChMap.get(u.uid);
+      const isChannelOwner = Boolean(ch?.verified || ch?.ownerVerified);
+      map.set(u.uid, {
+        ...u,
+        phoneVerified: Boolean(phone?.verified),
+        maskedPhone: phone?.maskedPhone || u.maskedPhone,
+        isChannelOwner,
+        accountType: isChannelOwner ? 'channel_owner' : 'user',
+        source: 'firestore',
+      });
+    });
+
+    dirUsers.forEach((du) => {
+      const existing = map.get(du.uid);
+      const ch = fsChMap.get(du.uid);
+      const isChannelOwner = Boolean(du.isChannelOwner || ch?.verified || existing?.adminVerified);
+      const createdMs = Date.parse(du.createdAt) || 0;
+      const updatedMs = Date.parse(du.updatedAt) || createdMs;
+
+      if (existing) {
+        map.set(du.uid, {
+          ...existing,
+          displayName: existing.displayName || du.displayName,
+          photoURL: existing.photoURL || du.photoURL,
+          emailMasked: du.emailMasked || existing.emailMasked,
+          maskedPhone: du.maskedPhone || existing.maskedPhone,
+          emailVerified: Boolean(du.emailVerified || existing.emailVerified),
+          phoneVerified: Boolean(du.phoneVerified || existing.phoneVerified),
+          adminVerified: Boolean(du.adminVerified || existing.adminVerified),
+          isChannelOwner,
+          accountType: isChannelOwner ? 'channel_owner' : 'user',
+          suspended: Boolean(existing.suspended || du.suspended),
+          banned: Boolean(existing.banned || du.banned),
+          banReason: existing.banReason || du.banReason,
+          commentsDisabled: Boolean(existing.commentsDisabled || du.commentsDisabled),
+          shortsDisabled: Boolean(existing.shortsDisabled || du.shortsDisabled),
+          liveDisabled: Boolean(existing.liveDisabled || du.liveDisabled),
+          namePendingSync: Boolean(du.namePendingSync && !existing.displayName),
+          createdAtMs: existing.createdAtMs || createdMs,
+          updatedAtMs: Math.max(existing.updatedAtMs || 0, updatedMs),
+        });
+      } else {
+        map.set(du.uid, {
+          uid: du.uid,
+          displayName: du.displayName || 'Name Pending Sync',
+          photoURL: du.photoURL,
+          role: du.role === 'admin' ? 'admin' : 'user',
+          accountType: isChannelOwner ? 'channel_owner' : 'user',
+          isChannelOwner,
+          emailVerified: Boolean(du.emailVerified),
+          phoneVerified: Boolean(du.phoneVerified),
+          adminVerified: Boolean(du.adminVerified),
+          emailMasked: du.emailMasked,
+          maskedPhone: du.maskedPhone || maskedPhones[du.uid]?.maskedPhone,
+          source: 'server_directory',
+          language: du.language === 'en' ? 'en' : 'bn',
+          theme: du.theme === 'dark' ? 'dark' : 'light',
+          suspended: Boolean(du.suspended),
+          banned: Boolean(du.banned),
+          banReason: du.banReason,
+          commentsDisabled: Boolean(du.commentsDisabled),
+          shortsDisabled: Boolean(du.shortsDisabled),
+          liveDisabled: Boolean(du.liveDisabled),
+          namePendingSync: Boolean(du.namePendingSync),
+          createdAtMs: createdMs,
+          updatedAtMs: updatedMs,
+        });
+      }
+    });
+
+    return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+  }, [users, dirUsers, channels, maskedPhones]);
+
+  const mergedChannels = useMemo<Channel[]>(() => {
+    const map = new Map<string, Channel>();
+    const userMap = new Map(mergedUsers.map((u) => [u.uid, u]));
+
+    channels.forEach((c) => {
+      const u = userMap.get(c.uid);
+      const ownerVerified = Boolean(c.verified || u?.isChannelOwner);
+      map.set(c.uid, {
+        ...c,
+        ownerVerified,
+        emailVerified: Boolean(u?.emailVerified),
+        phoneVerified: Boolean(u?.phoneVerified),
+        accountType: ownerVerified ? 'channel_owner' : 'user',
+        source: 'firestore',
+      });
+    });
+
+    dirChannels.forEach((dc) => {
+      const existing = map.get(dc.uid);
+      const u = userMap.get(dc.uid);
+      const ownerVerified = Boolean(dc.ownerVerified || dc.verified || existing?.verified || u?.isChannelOwner);
+      const createdMs = Date.parse(dc.createdAt) || 0;
+      const updatedMs = Date.parse(dc.updatedAt) || createdMs;
+
+      if (existing) {
+        map.set(dc.uid, {
+          ...existing,
+          verified: Boolean(existing.verified || dc.verified || dc.ownerVerified),
+          ownerVerified,
+          emailVerified: Boolean(dc.emailVerified || existing.emailVerified || u?.emailVerified),
+          phoneVerified: Boolean(dc.phoneVerified || existing.phoneVerified || u?.phoneVerified),
+          accountType: ownerVerified ? 'channel_owner' : 'user',
+          suspended: Boolean(existing.suspended || dc.suspended),
+          monetized: Boolean(existing.monetized || dc.monetized),
+          monetizationStatus: existing.monetizationStatus || dc.monetizationStatus,
+          shortsDisabled: Boolean(existing.shortsDisabled || dc.shortsDisabled),
+          liveDisabled: Boolean(existing.liveDisabled || dc.liveDisabled),
+          commentsDisabled: Boolean(existing.commentsDisabled || dc.commentsDisabled),
+          restrictionsNote: existing.restrictionsNote || dc.restrictionsNote,
+          namePendingSync: Boolean(dc.namePendingSync && !existing.name),
+        });
+      } else {
+        map.set(dc.uid, {
+          uid: dc.uid,
+          name: dc.name || 'Name Pending Sync',
+          handle: dc.handle || 'pending-sync',
+          description: dc.description || '',
+          avatarUrl: dc.avatarUrl,
+          bannerUrl: dc.bannerUrl,
+          subscribersCount: Number(dc.subscribersCount || 0),
+          videosCount: Number(dc.videosCount || 0),
+          verified: Boolean(dc.verified || dc.ownerVerified),
+          ownerVerified,
+          emailVerified: Boolean(dc.emailVerified || u?.emailVerified),
+          phoneVerified: Boolean(dc.phoneVerified || u?.phoneVerified),
+          accountType: ownerVerified ? 'channel_owner' : 'user',
+          source: 'server_directory',
+          suspended: Boolean(dc.suspended),
+          monetized: Boolean(dc.monetized),
+          monetizationStatus: dc.monetizationStatus,
+          shortsDisabled: Boolean(dc.shortsDisabled),
+          liveDisabled: Boolean(dc.liveDisabled),
+          commentsDisabled: Boolean(dc.commentsDisabled),
+          restrictionsNote: dc.restrictionsNote,
+          namePendingSync: Boolean(dc.namePendingSync),
+          createdAt: createdMs,
+          updatedAt: updatedMs,
+        });
+      }
+    });
+
+    return Array.from(map.values()).sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+  }, [channels, dirChannels, mergedUsers]);
+
+  const mergedVideos = useMemo<VideoRecord[]>(() => {
+    const map = new Map<string, VideoRecord>();
+    const chMap = new Map(mergedChannels.map((c) => [c.uid, c]));
+    const dirVidMap = new Map(dirVideos.map((dv) => [dv.videoId, dv]));
+
+    videos.forEach((v) => {
+      const ch = chMap.get(v.ownerUid);
+      const dv = dirVidMap.get(v.videoId);
+      map.set(v.videoId, {
+        ...v,
+        ownerVerified: Boolean(ch?.ownerVerified || ch?.verified || v.ownerVerified),
+        publishOrigin: dv?.publishOrigin,
+        publishHistory: dv?.publishHistory,
+        source: 'firestore',
+      });
+    });
+
+    dirVideos.forEach((dv) => {
+      if (map.has(dv.videoId)) return;
+      const createdMs = Date.parse(dv.createdAt) || 0;
+      const updatedMs = Date.parse(dv.updatedAt) || createdMs;
+      map.set(dv.videoId, {
+        videoId: dv.videoId,
+        ownerUid: dv.ownerUid,
+        channelName: dv.channelName || 'Channel',
+        channelHandle: dv.channelHandle,
+        channelAvatar: dv.channelAvatar,
+        title: dv.title || 'Untitled',
+        description: dv.description || '',
+        category: (dv.category || 'entertainment') as VideoRecord['category'],
+        tags: Array.isArray(dv.tags) ? dv.tags : [],
+        videoFileId: dv.videoFileId || '',
+        videoUrl: dv.videoUrl || '',
+        thumbnailUrl: dv.thumbnailUrl || '',
+        isShort: Boolean(dv.isShort),
+        scheduledAt: dv.scheduledAt,
+        durationSec: Number(dv.durationSec || 0),
+        fileSizeBytes: Number(dv.fileSizeBytes || 0),
+        mimeType: (dv.mimeType || 'video/mp4') as VideoRecord['mimeType'],
+        visibility: dv.visibility || 'public',
+        allowDownload: Boolean(dv.allowDownload),
+        views: Number(dv.views || 0),
+        likesCount: Number(dv.likesCount || 0),
+        dislikesCount: 0,
+        commentsCount: Number(dv.commentsCount || 0),
+        softDeleted: Boolean(dv.softDeleted),
+        moderationNote: dv.moderationNote,
+        ownerVerified: Boolean(dv.ownerVerified),
+        publishOrigin: dv.publishOrigin,
+        publishHistory: dv.publishHistory,
+        source: 'server_directory',
+        createdAtMs: createdMs,
+        updatedAtMs: updatedMs,
+      });
+    });
+
+    return Array.from(map.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+  }, [videos, dirVideos, mergedChannels]);
+
+  useEffect(() => {
+    if (isAdmin) void refreshAll();
+  }, [isAdmin, refreshAll]);
+
+  const can = useCallback(
+    (resource: RbacResource, action: RbacAction) => {
+      if (superAdminSession && !rbac) return true;
+      return canPerform(rbac?.permissions, rbac?.role, resource, action);
+    },
+    [rbac, superAdminSession]
+  );
+
+  const visibleNav = useMemo(
+    () => NAV_ITEMS.filter((item) => can(item.resource, 'view')),
+    [can]
+  );
+
+  const currentNav = useMemo(
+    () => NAV_ITEMS.find((n) => n.key === section) || NAV_ITEMS[0],
+    [section]
+  );
+
+  const groupedNav = useMemo(() => {
+    const groups: { name: string; items: NavItem[] }[] = [];
+    for (const item of visibleNav) {
+      let g = groups.find((x) => x.name === item.group);
+      if (!g) {
+        g = { name: item.group, items: [] };
+        groups.push(g);
+      }
+      g.items.push(item);
+    }
+    return groups;
+  }, [visibleNav]);
+
+  const actorUid = user?.uid || (superAdminSession ? 'super_admin_otp' : 'admin');
+  const actorLabel =
+    user?.email || (superAdminSession ? `Super Admin (${superAdminSession.maskedPhone})` : 'Admin');
+  const actorRole = rbac?.role || (superAdminSession ? 'super_admin' : 'admin');
+  const isPrimarySuperAdmin = Boolean(rbac?.isPrimarySuperAdmin || superAdminSession);
+
+  if (!authReady && !superAdminSession) {
     return (
-      <div className="py-24 text-center space-y-4 px-4">
-        <ShieldCheck className="w-12 h-12 text-neutral-400 mx-auto" />
-        <p className="text-sm text-neutral-500">{tr('adminDenied')}</p>
-        <button
-          type="button"
-          onClick={openAuthModal}
-          className="h-10 px-6 rounded-full bg-rose-600 text-white text-sm font-semibold cursor-pointer"
-        >
-          {tr('signIn')}
-        </button>
+      <div className="min-h-screen flex items-center justify-center bg-neutral-50 dark:bg-[#0b0b0b] text-sm text-neutral-500">
+        Verifying admin session…
       </div>
     );
   }
 
-  const totalViews = allVideos.reduce((acc, v) => acc + v.views, 0);
-  const displayStorage = overview?.storage || storage;
-
-  return (
-    <div className="max-w-7xl mx-auto px-3 sm:px-6 py-6 space-y-6">
-      {/* Dedicated Super Admin Command Center Header (distinct internal interface) */}
-      <div className="rounded-3xl bg-neutral-950 text-white p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4 border border-neutral-800">
-        <div className="space-y-1.5">
-          <div className="inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-rose-400">
-            <ShieldCheck className="w-4 h-4" />
-            <span>{tr('superAdminTitle')}</span>
+  if (!isAdmin) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-neutral-50 dark:bg-[#0b0b0b] p-6">
+        <div className="max-w-md w-full rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] p-8 text-center space-y-4">
+          <div className="w-12 h-12 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-100 dark:bg-neutral-900 mx-auto flex items-center justify-center">
+            <Lock className="w-5 h-5 text-neutral-700 dark:text-neutral-300" />
           </div>
-          <h1 className="text-2xl font-bold tracking-tight">{tr('adminTitle')}</h1>
-          <div className="flex flex-wrap items-center gap-3 text-xs text-neutral-400">
-            {superAdminSession && (
-              <span className="inline-flex items-center gap-1.5 font-mono">
-                <Smartphone className="w-3.5 h-3.5 text-emerald-400" />
-                {superAdminSession.maskedPhone}
-              </span>
-            )}
-            <span className="inline-flex items-center gap-1.5">
-              <MessageSquareLock className="w-3.5 h-3.5 text-sky-400" />
-              BulkSMSBD:{' '}
-              {overview?.bulksmsConfigured ?? displayStorage?.bulksmsConfigured
-                ? lang === 'bn'
-                  ? 'সংযুক্ত'
-                  : 'Connected'
-                : lang === 'bn'
-                  ? 'কনফিগার করা হয়নি'
-                  : 'Not configured'}
-            </span>
+          <div>
+            <h1 className="text-lg font-semibold text-neutral-900 dark:text-neutral-100">
+              {lang === 'bn' ? 'সুপার অ্যাডমিন অ্যাক্সেস প্রয়োজন' : 'Super Admin Access Required'}
+            </h1>
+            <p className="text-sm text-neutral-500 dark:text-neutral-400 mt-1">
+              {lang === 'bn'
+                ? 'কন্ট্রোল প্যানেলে প্রবেশ করতে অনুমোদিত মোবাইল OTP অথবা অ্যাডমিন অ্যাকাউন্ট দিয়ে সাইন ইন করুন।'
+                : 'Sign in using the authorized Super Admin Mobile OTP or verified Admin account.'}
+            </p>
           </div>
-        </div>
-        <div className="flex items-center gap-2">
-          {superAdminSession && (
+          <div className="flex flex-col sm:flex-row gap-2 justify-center pt-2">
             <button
               type="button"
-              onClick={async () => {
-                await signOutSuperAdmin();
-                onNavigate('/');
-              }}
-              className="h-9 px-4 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              onClick={openAuthModal}
+              className="px-4 py-2 text-sm font-medium rounded-lg bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900"
             >
-              <LogOut className="w-3.5 h-3.5" />
-              {tr('superAdminLogout')}
+              {lang === 'bn' ? 'সাইন ইন করুন' : 'Sign In'}
             </button>
-          )}
+            <button
+              type="button"
+              onClick={() => onNavigate('/')}
+              className="px-4 py-2 text-sm font-medium rounded-lg border border-neutral-300 dark:border-neutral-700"
+            >
+              {lang === 'bn' ? 'হোমে ফিরে যান' : 'Back to Site'}
+            </button>
+          </div>
         </div>
       </div>
+    );
+  }
 
-      {/* Prompt to connect verified Admin Google session if logged in via Phone OTP alone */}
-      {superAdminSession && !isFirebaseAdmin && (
-        <div className="rounded-2xl border border-amber-300/70 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-xs text-amber-900 dark:text-amber-200 max-w-2xl leading-relaxed">
-            {lang === 'bn'
-              ? 'আপনি মোবাইল ওটিপি দিয়ে সুপার অ্যাডমিন কমান্ড সেন্টারে প্রবেশ করেছেন। স্টোরেজ, ভেরিফায়েড ক্রিয়েটর সংখ্যা ও এসএমএস গেটওয়ে স্ট্যাটাস এখনই দেখতে পারবেন। লাইভ ডাটাবেস মডারেশন (চ্যানেল ভেরিফাই, রিপোর্ট, পেআউট ও সেটিংস) চালু করতে অ্যাডমিন Google অ্যাকাউন্টটি যুক্ত করুন।'
-              : 'Your Phone OTP Super Admin session is active for server overview and storage controls. Connect your verified admin Google account to moderate Firestore collections (channels, videos, reports, payouts, settings).'}
-          </p>
+  const commonProps = {
+    lang,
+    adminToken,
+    isFirebaseAdmin,
+    isPrimarySuperAdmin,
+    actorUid,
+    actorLabel,
+    actorRole,
+    can,
+    notify,
+    onNavigate,
+    onAuditLogged: () => void loadAuditOnly(),
+  };
+
+  const renderSidebarContent = (isMobile = false) => (
+    <div className="flex flex-col h-full bg-white dark:bg-[#111111] border-r border-neutral-200 dark:border-neutral-800">
+      <div className="h-14 px-3.5 flex items-center justify-between border-b border-neutral-200 dark:border-neutral-800 shrink-0">
+        {(!collapsed || isMobile) && (
+          <div className="flex items-center gap-2 min-w-0">
+            <Shield className="w-5 h-5 text-neutral-900 dark:text-neutral-100 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-sm font-semibold truncate">{settings.siteName || 'ClipSave'}</div>
+              <div className="text-[11px] font-mono text-neutral-500 truncate">Control Center</div>
+            </div>
+          </div>
+        )}
+        {isMobile ? (
+          <button type="button" onClick={() => setMobileOpen(false)} className="p-1.5 rounded-lg hover:bg-neutral-100 dark:hover:bg-neutral-800">
+            <X className="w-4 h-4" />
+          </button>
+        ) : (
           <button
             type="button"
-            onClick={() => void signInGoogle()}
-            className="h-9 px-4 rounded-full bg-amber-600 text-white text-xs font-semibold shrink-0 cursor-pointer"
+            onClick={() => setCollapsed((c) => !c)}
+            className="p-1.5 rounded-lg hover:bg-neutral-100 dark:hover:bg-neutral-800 mx-auto"
+            title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           >
-            {tr('signInGoogle')}
+            {collapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
           </button>
-        </div>
-      )}
-
-      <div className="flex gap-2 border-b border-neutral-200 dark:border-neutral-800 pb-2 overflow-x-auto no-scrollbar">
-        {([
-          { id: 'overview', label: 'Overview', icon: HardDrive },
-          { id: 'files', label: `Files (${storedFiles.length})`, icon: Server },
-          { id: 'videos', label: `Videos (${allVideos.length})`, icon: Video },
-          { id: 'channels', label: `Channels (${channels.length})`, icon: Users },
-          { id: 'reports', label: `Reports (${reports.filter((r) => r.status === 'open').length})`, icon: Flag },
-          { id: 'payouts', label: `Payouts (${payouts.filter((p) => p.status === 'pending').length})`, icon: DollarSign },
-          { id: 'settings', label: 'Settings', icon: Settings },
-        ] as const).map((item) => {
-          const Icon = item.icon;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setTab(item.id)}
-              className={`inline-flex items-center gap-1.5 h-9 px-4 rounded-full text-xs sm:text-sm font-semibold whitespace-nowrap cursor-pointer ${
-                tab === item.id
-                  ? 'bg-neutral-900 dark:bg-white text-white dark:text-neutral-900'
-                  : 'bg-neutral-100 dark:bg-neutral-800'
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              {item.label}
-            </button>
-          );
-        })}
+        )}
       </div>
 
-      {tab === 'overview' && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
-            <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 p-4 bg-white dark:bg-[#141414]">
-              <p className="text-xs text-neutral-500">{tr('totalVideos')}</p>
-              <p className="text-2xl font-bold font-mono mt-1">
-                {isFirebaseAdmin ? allVideos.length : displayStorage?.videoCount || 0}
-              </p>
-            </div>
-            <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 p-4 bg-white dark:bg-[#141414]">
-              <p className="text-xs text-neutral-500">{tr('totalChannels')}</p>
-              <p className="text-2xl font-bold font-mono mt-1">{channels.length}</p>
-            </div>
-            <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 p-4 bg-white dark:bg-[#141414]">
-              <p className="text-xs text-neutral-500">
-                {lang === 'bn' ? 'ফোন ভেরিফায়েড ক্রিয়েটর' : 'Phone-verified creators'}
-              </p>
-              <p className="text-2xl font-bold font-mono mt-1">{overview?.verifiedCreatorsCount ?? 0}</p>
-            </div>
-            <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 p-4 bg-white dark:bg-[#141414]">
-              <p className="text-xs text-neutral-500">{tr('totalViews')}</p>
-              <p className="text-2xl font-bold font-mono mt-1">{totalViews.toLocaleString()}</p>
-            </div>
-            <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 p-4 bg-white dark:bg-[#141414]">
-              <p className="text-xs text-neutral-500">{tr('totalStorage')}</p>
-              <p className="text-2xl font-bold font-mono mt-1">{formatBytes(displayStorage?.totalBytes || 0)}</p>
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 p-5 bg-white dark:bg-[#141414] space-y-3">
-            <h2 className="font-bold text-sm flex items-center gap-2">
-              <Server className="w-4 h-4 text-rose-600" /> Infrastructure & Scale Readiness
-            </h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-              <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-900">
-                <p className="text-neutral-500">SMS OTP (BulkSMSBD)</p>
-                <p className="font-semibold mt-1">
-                  {overview?.bulksmsConfigured ?? displayStorage?.bulksmsConfigured
-                    ? 'Configured & Active'
-                    : 'Set BULKSMSBD_* in Secrets'}
-                </p>
+      <nav className="flex-1 overflow-y-auto px-2 py-3 space-y-4">
+        {groupedNav.map((group) => (
+          <div key={group.name}>
+            {(!collapsed || isMobile) && (
+              <div className="px-2.5 mb-1 text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
+                {group.name}
               </div>
-              <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-900">
-                <p className="text-neutral-500">Object Storage</p>
-                <p className="font-semibold mt-1">
-                  {displayStorage?.r2Configured ? 'Cloudflare R2 configured' : 'Self-hosted Local Disk'}
-                </p>
-              </div>
-              <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-900">
-                <p className="text-neutral-500">RTMP Live Ingest</p>
-                <p className="font-semibold mt-1">
-                  {displayStorage?.rtmpConfigured ? 'Configured' : 'Browser Preview + Firestore Chat'}
-                </p>
-              </div>
-              <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-900">
-                <p className="text-neutral-500">Ad Network (AdSense)</p>
-                <p className="font-semibold mt-1">
-                  {displayStorage?.adsenseConfigured ? 'Configured' : 'Not configured (.env.example)'}
-                </p>
-              </div>
+            )}
+            <div className="space-y-0.5">
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = section === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => {
+                      setSection(item.key);
+                      setMobileOpen(false);
+                    }}
+                    title={collapsed && !isMobile ? item.label : undefined}
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-sm transition-colors ${
+                      active
+                        ? 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900 font-medium'
+                        : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-900 hover:text-neutral-900 dark:hover:text-neutral-100'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    {(!collapsed || isMobile) && (
+                      <span className="truncate">{lang === 'bn' ? item.labelBn : item.label}</span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
-        </div>
-      )}
+        ))}
+      </nav>
 
-      {tab === 'files' && (
-        <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 overflow-x-auto bg-white dark:bg-[#141414]">
-          <table className="w-full text-sm text-left min-w-[640px]">
-            <thead className="border-b border-neutral-200 dark:border-neutral-800 text-xs text-neutral-500 uppercase">
-              <tr>
-                <th className="p-3.5">File</th>
-                <th className="p-3.5">Type</th>
-                <th className="p-3.5">Size</th>
-                <th className="p-3.5">Uploaded</th>
-                <th className="p-3.5 text-right">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
-              {storedFiles.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="p-6 text-center text-xs text-neutral-500">
-                    {lang === 'bn' ? 'স্টোরেজে এখনো কোনো ফাইল নেই।' : 'No files stored yet.'}
-                  </td>
-                </tr>
-              ) : (
-                storedFiles.map((f) => (
-                  <tr key={f.fileId}>
-                    <td className="p-3.5 max-w-xs truncate font-medium">{f.originalName || f.fileId}</td>
-                    <td className="p-3.5 text-xs uppercase text-neutral-500">{f.kind}</td>
-                    <td className="p-3.5 font-mono text-xs">{formatBytes(f.sizeBytes)}</td>
-                    <td className="p-3.5 text-xs text-neutral-500">
-                      {new Date(f.createdAt).toLocaleDateString()}
-                    </td>
-                    <td className="p-3.5 text-right">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            await deleteStoredFile(f.kind, f.fileId, superAdminSession?.token);
-                            setStoredFiles((prev) => prev.filter((x) => x.fileId !== f.fileId));
-                            notify(tr('videoDeleted'), 'info');
-                          } catch (err) {
-                            notify(err instanceof Error ? err.message : 'Delete failed.', 'error');
-                          }
-                        }}
-                        className="h-8 px-3 rounded-lg bg-rose-50 dark:bg-rose-950/30 text-rose-600 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" /> {tr('delete')}
-                      </button>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {tab === 'videos' && (
-        <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 overflow-x-auto bg-white dark:bg-[#141414]">
-          <table className="w-full text-sm text-left min-w-[640px]">
-            <thead className="border-b border-neutral-200 dark:border-neutral-800 text-xs text-neutral-500 uppercase">
-              <tr>
-                <th className="p-3.5">Title</th>
-                <th className="p-3.5">Channel</th>
-                <th className="p-3.5">Visibility</th>
-                <th className="p-3.5">Views</th>
-                <th className="p-3.5 text-right">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
-              {allVideos.map((v) => (
-                <tr key={v.videoId}>
-                  <td className="p-3.5 max-w-xs truncate">
-                    <button
-                      type="button"
-                      onClick={() => onNavigate(`/watch/${encodeURIComponent(v.videoId)}`)}
-                      className="hover:text-rose-600 font-medium cursor-pointer"
-                    >
-                      {v.title}
-                    </button>
-                  </td>
-                  <td className="p-3.5 text-xs text-neutral-500">{v.channelName}</td>
-                  <td className="p-3.5 text-xs capitalize">{v.visibility}</td>
-                  <td className="p-3.5 font-mono text-xs">{v.views}</td>
-                  <td className="p-3.5 text-right">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await deleteVideoRecord(v);
-                        setAllVideos((prev) => prev.filter((x) => x.videoId !== v.videoId));
-                      }}
-                      className="h-8 px-3 rounded-lg bg-rose-50 dark:bg-rose-950/30 text-rose-600 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" /> {tr('delete')}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {tab === 'channels' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {channels.map((c) => (
-            <div
-              key={c.uid}
-              className="rounded-2xl border border-neutral-200 dark:border-neutral-800 p-4 flex items-center justify-between gap-3 bg-white dark:bg-[#141414]"
-            >
-              <div className="min-w-0">
-                <p className="font-semibold text-sm flex items-center gap-1 truncate">
-                  {c.name}
-                  {c.verified && <BadgeCheck className="w-4 h-4 text-sky-500 shrink-0" />}
-                </p>
-                <p className="text-xs text-neutral-500">
-                  @{c.handle} · {c.subscribersCount} subs · {c.suspended ? 'Suspended' : 'Active'}
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const next = !c.verified;
-                    await updateDoc(doc(db, 'channels', c.uid), { verified: next, updatedAt: serverTimestamp() });
-                    setChannels((prev) => prev.map((x) => (x.uid === c.uid ? { ...x, verified: next } : x)));
-                    notify(tr('savedSuccess'), 'success');
-                  }}
-                  className="h-8 px-3 rounded-lg bg-sky-50 dark:bg-sky-950/30 text-sky-600 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <BadgeCheck className="w-3.5 h-3.5" /> {c.verified ? 'Unverify' : 'Verify'}
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const next = !c.suspended;
-                    await updateDoc(doc(db, 'channels', c.uid), { suspended: next, updatedAt: serverTimestamp() });
-                    setChannels((prev) => prev.map((x) => (x.uid === c.uid ? { ...x, suspended: next } : x)));
-                    notify(tr('savedSuccess'), 'info');
-                  }}
-                  className="h-8 px-3 rounded-lg bg-rose-50 dark:bg-rose-950/30 text-rose-600 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Ban className="w-3.5 h-3.5" /> {c.suspended ? 'Restore' : 'Suspend'}
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {tab === 'reports' && (
-        <div className="space-y-3">
-          {reports.length === 0 ? (
-            <p className="text-sm text-neutral-500">No reports in queue.</p>
-          ) : (
-            reports.map((r) => (
-              <div
-                key={r.reportId}
-                className="rounded-2xl border border-neutral-200 dark:border-neutral-800 p-4 flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#141414]"
-              >
-                <div className="space-y-1 text-sm">
-                  <p className="font-semibold">
-                    {r.reason} <span className="text-xs font-normal text-neutral-500">({r.targetType})</span>
-                  </p>
-                  <p className="text-xs text-neutral-500">
-                    {r.targetTitle || r.targetId} · {formatRelativeTime(r.createdAtMs, lang)}
-                  </p>
-                  {r.details && <p className="text-xs text-neutral-600 dark:text-neutral-300">{r.details}</p>}
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] uppercase font-bold text-neutral-400">{r.status}</span>
-                  {r.status === 'open' && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await updateDoc(doc(db, 'reports', r.reportId), { status: 'resolved' });
-                          setReports((prev) =>
-                            prev.map((x) => (x.reportId === r.reportId ? { ...x, status: 'resolved' } : x))
-                          );
-                        }}
-                        className="h-8 px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
-                      >
-                        Resolve
-                      </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await updateDoc(doc(db, 'reports', r.reportId), { status: 'dismissed' });
-                          setReports((prev) =>
-                            prev.map((x) => (x.reportId === r.reportId ? { ...x, status: 'dismissed' } : x))
-                          );
-                        }}
-                        className="h-8 px-3 rounded-lg bg-neutral-200 dark:bg-neutral-800 text-xs font-semibold cursor-pointer"
-                      >
-                        Dismiss
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      )}
-
-      {tab === 'payouts' && (
-        <div className="space-y-3">
-          {payouts.length === 0 ? (
-            <p className="text-sm text-neutral-500">No payout requests yet.</p>
-          ) : (
-            payouts.map((p) => (
-              <div
-                key={p.requestId}
-                className="rounded-2xl border border-neutral-200 dark:border-neutral-800 p-4 flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#141414]"
-              >
-                <div className="text-sm">
-                  <p className="font-semibold">
-                    {p.channelName} — ${p.amountUsd.toFixed(2)} ({p.method})
-                  </p>
-                  <p className="text-xs text-neutral-500">
-                    {p.accountNote || 'No note'} · {formatRelativeTime(p.createdAtMs, lang)}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] uppercase font-bold text-neutral-400">{p.status}</span>
-                  {p.status === 'pending' && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await updateDoc(doc(db, 'payoutRequests', p.requestId), {
-                            status: 'approved',
-                            updatedAt: serverTimestamp(),
-                          });
-                          setPayouts((prev) =>
-                            prev.map((x) => (x.requestId === p.requestId ? { ...x, status: 'approved' } : x))
-                          );
-                        }}
-                        className="h-8 px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <CheckCircle className="w-3.5 h-3.5" /> Approve
-                      </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await updateDoc(doc(db, 'payoutRequests', p.requestId), {
-                            status: 'rejected',
-                            updatedAt: serverTimestamp(),
-                          });
-                          setPayouts((prev) =>
-                            prev.map((x) => (x.requestId === p.requestId ? { ...x, status: 'rejected' } : x))
-                          );
-                        }}
-                        className="h-8 px-3 rounded-lg bg-rose-600 text-white text-xs font-semibold cursor-pointer"
-                      >
-                        Reject
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      )}
-
-      {tab === 'settings' && (
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            await updateSettings({
-              siteName,
-              maintenanceMode: maintenance,
-              platformCommissionPct: Math.min(90, Math.max(0, Number(commission) || 0)),
-            });
-          }}
-          className="rounded-2xl border border-neutral-200 dark:border-neutral-800 p-5 space-y-4 max-w-lg bg-white dark:bg-[#141414]"
+      <div className="p-2.5 border-t border-neutral-200 dark:border-neutral-800 space-y-1 shrink-0">
+        {(!collapsed || isMobile) && (
+          <div className="px-2 py-1 text-[11px] font-mono text-neutral-500 truncate">
+            {ADMIN_ROLE_LABELS[actorRole as keyof typeof ADMIN_ROLE_LABELS]?.en || actorRole}
+            {isPrimarySuperAdmin ? ' · Primary' : ''}
+          </div>
+        )}
+        <button
+          type="button"
+          onClick={() => onNavigate('/')}
+          className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-900"
         >
-          <div>
-            <label className="text-xs font-semibold block mb-1">Platform name</label>
-            <input
-              value={siteName}
-              onChange={(e) => setSiteName(e.target.value)}
-              className="w-full h-10 px-3 rounded-xl bg-neutral-100 dark:bg-neutral-900 text-sm"
-            />
-          </div>
-          <div>
-            <label className="text-xs font-semibold block mb-1">Platform commission (%)</label>
-            <input
-              type="number"
-              min="0"
-              max="90"
-              value={commission}
-              onChange={(e) => setCommission(e.target.value)}
-              className="w-full h-10 px-3 rounded-xl bg-neutral-100 dark:bg-neutral-900 text-sm"
-            />
-          </div>
-          <label className="flex items-center gap-2.5 text-sm cursor-pointer">
-            <input
-              type="checkbox"
-              checked={maintenance}
-              onChange={(e) => setMaintenance(e.target.checked)}
-              className="accent-rose-600 w-4 h-4"
-            />
-            <span>{tr('maintenanceMode')}</span>
-          </label>
+          <ArrowLeft className="w-4 h-4 shrink-0" />
+          {(!collapsed || isMobile) && <span>Back to Site</span>}
+        </button>
+        {superAdminSession && (
           <button
-            type="submit"
-            disabled={!isFirebaseAdmin}
-            className="h-10 px-6 rounded-xl bg-rose-600 disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
+            type="button"
+            onClick={() => void signOutSuperAdmin()}
+            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
           >
-            {tr('saveChanges')}
+            <LogOut className="w-4 h-4 shrink-0" />
+            {(!collapsed || isMobile) && <span>End OTP Session</span>}
           </button>
-        </form>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen flex bg-neutral-50 dark:bg-[#0b0b0b] text-neutral-900 dark:text-neutral-100">
+      {/* Desktop Sidebar */}
+      <aside className={`hidden lg:block shrink-0 sticky top-0 h-screen transition-all ${collapsed ? 'w-[68px]' : 'w-[240px]'}`}>
+        {renderSidebarContent(false)}
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div className="w-[260px] h-full">{renderSidebarContent(true)}</div>
+          <div className="flex-1 bg-black/40" onClick={() => setMobileOpen(false)} />
+        </div>
       )}
+
+      {/* Main Content */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="h-14 sticky top-0 z-30 flex items-center justify-between gap-3 px-4 lg:px-6 bg-white/95 dark:bg-[#111111]/95 backdrop-blur border-b border-neutral-200 dark:border-neutral-800">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              className="lg:hidden p-1.5 rounded-lg hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              aria-label="Open menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="flex items-center gap-2 text-xs text-neutral-500 truncate">
+              <span className="hidden sm:inline">Super Admin</span>
+              <span className="hidden sm:inline">/</span>
+              <span className="text-neutral-900 dark:text-neutral-100 font-medium truncate">
+                {lang === 'bn' ? currentNav.labelBn : currentNav.label}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void refreshAll()}
+              className="p-2 rounded-lg hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              title="Refresh data"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setLang(lang === 'bn' ? 'en' : 'bn')}
+              className="px-2.5 py-1.5 text-xs font-mono font-medium rounded-lg border border-neutral-200 dark:border-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+            >
+              {lang === 'bn' ? 'EN' : 'BN'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+              className="p-2 rounded-lg hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              title="Toggle theme"
+            >
+              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto space-y-5">
+          {/* Prompt to link Google Admin when authenticated solely via OTP */}
+          {!isFirebaseAdmin && (
+            <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/20 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+              <div className="flex items-start gap-2.5">
+                <Activity className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-semibold text-amber-900 dark:text-amber-200">
+                    {lang === 'bn'
+                      ? 'OTP সেশন সক্রিয় — লাইভ সার্ভার ডিরেক্টরি ডাটা লোড হচ্ছে'
+                      : 'OTP Session Active — Live Server Directory Connected'}
+                  </div>
+                  <div className="text-amber-800/80 dark:text-amber-300/80 mt-0.5">
+                    {lang === 'bn'
+                      ? 'ব্যবহারকারী, ভেরিফাইড চ্যানেল মালিক, চ্যানেল স্ট্যাটাস, আপলোড, RBAC, সিকিউরিটি ও অডিট লগ এখনই দেখা ও নিয়ন্ত্রণ করা যাচ্ছে। সম্পূর্ণ Firestore ফিন্যান্স/কমেন্ট/ডিলিট এডিটের জন্য Google অ্যাডমিন অ্যাকাউন্ট লিংক করুন।'
+                      : 'Registered users, verified channel owner status, channels, uploads, RBAC, backups, security, and audit logs are active. Link your verified Google Admin account for full Firestore finance/comment/delete editing.'}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void signInGoogle()}
+                className="px-3 py-1.5 rounded-lg bg-amber-600 text-white font-medium shrink-0 hover:bg-amber-700"
+              >
+                {lang === 'bn' ? 'Admin লিংক করুন' : 'Link Admin Account'}
+              </button>
+            </div>
+          )}
+
+          {!can(currentNav.resource, 'view') ? (
+            <EmptyState
+              title="Permission Restricted"
+              description={`Your current role (${actorRole}) does not have view access to ${currentNav.label}.`}
+            />
+          ) : section === 'dashboard' ? (
+            <AdminDashboardView
+              lang={lang}
+              overview={overview}
+              health={health}
+              users={mergedUsers}
+              channels={mergedChannels}
+              videos={mergedVideos}
+              liveStreams={liveStreams}
+              reports={reports}
+              payouts={payouts}
+              ads={ads}
+              transactions={transactions}
+              auditLogs={auditLogs}
+              commissionPct={platformState?.monetization?.platformCommissionPct ?? settings.platformCommissionPct}
+              firestoreConnected={isFirebaseAdmin}
+              onJump={setSection}
+            />
+          ) : section === 'users' ? (
+            <AdminUsersView
+              {...commonProps}
+              users={mergedUsers}
+              channels={mergedChannels}
+              videos={mergedVideos}
+              reports={reports}
+              maskedPhones={maskedPhones}
+              onRefresh={() => void refreshAll()}
+            />
+          ) : section === 'channels' ? (
+            <AdminChannelsView
+              {...commonProps}
+              channels={mergedChannels}
+              videos={mergedVideos}
+              onRefresh={() => void refreshAll()}
+            />
+          ) : section === 'videos' ? (
+            <AdminVideosView
+              {...commonProps}
+              videos={mergedVideos}
+              reports={reports}
+              onRefresh={() => void refreshAll()}
+            />
+          ) : section === 'shorts' ? (
+            <AdminShortsView
+              {...commonProps}
+              videos={mergedVideos}
+              reports={reports}
+              onRefresh={() => void refreshAll()}
+            />
+          ) : section === 'live' ? (
+            <AdminLiveView
+              {...commonProps}
+              streams={liveStreams}
+              onRefresh={() => void loadFirestoreData()}
+            />
+          ) : section === 'comments' ? (
+            <AdminCommentsView {...commonProps} videos={mergedVideos} />
+          ) : section === 'reports' ? (
+            <AdminReportsCopyrightView
+              {...commonProps}
+              reports={reports}
+              onRefresh={() => void loadFirestoreData()}
+            />
+          ) : section === 'monetization' ? (
+            <AdminMonetizationView
+              {...commonProps}
+              platformState={platformState}
+              apps={monetizationApps}
+              channels={mergedChannels}
+              onRefresh={() => void refreshAll()}
+              onPlatformSaved={setPlatformState}
+            />
+          ) : section === 'ads' ? (
+            <AdminAdsView
+              {...commonProps}
+              platformState={platformState}
+              ads={ads}
+              onRefresh={() => void loadFirestoreData()}
+              onPlatformSaved={setPlatformState}
+            />
+          ) : section === 'finance' ? (
+            <AdminFinanceView
+              {...commonProps}
+              payouts={payouts}
+              transactions={transactions}
+              commissionPct={platformState?.monetization?.platformCommissionPct ?? settings.platformCommissionPct}
+              onRefresh={() => void loadFirestoreData()}
+            />
+          ) : section === 'notifications' ? (
+            <AdminNotificationsView
+              {...commonProps}
+              users={mergedUsers}
+              channels={mergedChannels}
+              announcements={announcements}
+              onRefresh={() => void refreshAll()}
+            />
+          ) : section === 'staff' ? (
+            <AdminStaffView {...commonProps} />
+          ) : section === 'storage' ? (
+            <AdminStorageServerView
+              {...commonProps}
+              overview={overview}
+              health={health}
+              platformState={platformState}
+              videos={mergedVideos}
+              onRefresh={() => void refreshAll()}
+              onPlatformSaved={setPlatformState}
+            />
+          ) : section === 'backups' ? (
+            <AdminBackupsView
+              {...commonProps}
+              platformState={platformState}
+              users={mergedUsers}
+              channels={mergedChannels}
+              videos={mergedVideos}
+              reports={reports}
+              onPlatformSaved={setPlatformState}
+            />
+          ) : section === 'settings' ? (
+            <AdminSettingsControlsView
+              {...commonProps}
+              platformState={platformState}
+              onPlatformSaved={setPlatformState}
+              onSyncAppSettings={(patch) => void updateSettings(patch)}
+            />
+          ) : section === 'security' ? (
+            <AdminSecurityAuditView
+              {...commonProps}
+              mode="security"
+              auditLogs={auditLogs}
+              onRefreshAudit={() => void loadAuditOnly()}
+            />
+          ) : (
+            <AdminSecurityAuditView
+              {...commonProps}
+              mode="audit"
+              auditLogs={auditLogs}
+              onRefreshAudit={() => void loadAuditOnly()}
+            />
+          )}
+        </main>
+      </div>
     </div>
   );
 };

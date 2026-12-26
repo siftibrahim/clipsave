@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import { Clapperboard, Flame, History, Plus, Radio, TrendingUp, Clock, RefreshCw } from 'lucide-react';
-import welcomeBanner from '../assets/images/studio_welcome_banner_1798189639009.jpg';
 import { VideoCard } from '../components/VideoCard';
 import { useApp } from '../context/AppContext';
 import { VIDEO_CATEGORIES } from '../lib/categories';
@@ -167,44 +166,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
           </div>
         )}
 
-        {/* Clean Dual-CTA Spotlight Card when Catalog is Empty (mirrors reference card cadence) */}
-        {!videosLoading && videos.length === 0 && (
-          <section className="sm:rounded-2xl overflow-hidden bg-white dark:bg-[#0F0F0F] sm:border sm:border-neutral-200 sm:dark:border-neutral-800 max-w-2xl">
-            <div className="relative aspect-video w-full overflow-hidden bg-neutral-950">
-              <img src={welcomeBanner} alt="ClipSave Creator Studio" className="w-full h-full object-cover" />
-            </div>
-            <div className="px-3.5 sm:px-5 py-4 space-y-3">
-              <h1 className="text-[19px] sm:text-xl font-bold tracking-tight leading-snug text-neutral-950 dark:text-white">
-                {tr('welcomeTitle')}
-              </h1>
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-full bg-rose-600 text-white text-xs font-extrabold flex items-center justify-center shrink-0">
-                  CS
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="text-[13.5px] font-semibold text-neutral-900 dark:text-neutral-100">ClipSave Studio</p>
-                  <p className="text-xs text-neutral-500 line-clamp-1">{tr('welcomeSubtitle')}</p>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2.5 pt-1">
-                <button
-                  type="button"
-                  onClick={() => onNavigate('/live')}
-                  className="h-11 rounded-full bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-950 dark:text-white text-sm font-semibold cursor-pointer transition"
-                >
-                  {tr('goLive')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('/upload')}
-                  className="h-11 rounded-full bg-neutral-950 dark:bg-white hover:opacity-90 text-white dark:text-neutral-950 text-sm font-semibold cursor-pointer transition"
-                >
-                  {tr('upload')}
-                </button>
-              </div>
-            </div>
-          </section>
-        )}
+
 
         {/* Live Now Shelf */}
         {!videosLoading && activeLive.length > 0 && (selectedTab === 'all' || selectedTab === 'live') && (

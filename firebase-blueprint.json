@@ -13,6 +13,11 @@
         "theme": { "type": "string", "enum": ["light", "dark"] },
         "historyPaused": { "type": "boolean" },
         "suspended": { "type": "boolean" },
+        "banned": { "type": "boolean" },
+        "banReason": { "type": "string", "maxLength": 300 },
+        "commentsDisabled": { "type": "boolean" },
+        "shortsDisabled": { "type": "boolean" },
+        "liveDisabled": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -33,6 +38,12 @@
         "videosCount": { "type": "number" },
         "verified": { "type": "boolean" },
         "suspended": { "type": "boolean" },
+        "monetized": { "type": "boolean" },
+        "monetizationStatus": { "type": "string", "enum": ["none", "pending", "approved", "rejected", "suspended"] },
+        "shortsDisabled": { "type": "boolean" },
+        "liveDisabled": { "type": "boolean" },
+        "commentsDisabled": { "type": "boolean" },
+        "restrictionsNote": { "type": "string", "maxLength": 300 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -80,6 +91,8 @@
         "dislikesCount": { "type": "number" },
         "commentsCount": { "type": "number" },
         "pinnedCommentId": { "type": "string", "maxLength": 128 },
+        "softDeleted": { "type": "boolean" },
+        "moderationNote": { "type": "string", "maxLength": 300 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -213,6 +226,8 @@
         "reason": { "type": "string", "minLength": 1, "maxLength": 100 },
         "details": { "type": "string", "maxLength": 500 },
         "status": { "type": "string", "enum": ["open", "resolved", "dismissed"] },
+        "category": { "type": "string", "enum": ["general", "copyright", "spam", "abuse"] },
+        "resolutionNote": { "type": "string", "maxLength": 300 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["reportId", "reporterUid", "targetType", "targetId", "reason", "status", "createdAt"]
@@ -290,6 +305,24 @@
         "seoDescription": { "type": "string", "maxLength": 240 },
         "maintenanceMode": { "type": "boolean" },
         "platformCommissionPct": { "type": "number" },
+        "logoUrl": { "type": "string", "maxLength": 500 },
+        "faviconUrl": { "type": "string", "maxLength": 500 },
+        "homepageLayout": { "type": "string", "enum": ["grid", "compact", "featured"] },
+        "defaultTheme": { "type": "string", "enum": ["light", "dark"] },
+        "defaultLanguage": { "type": "string", "enum": ["bn", "en"] },
+        "uploadMaxMb": { "type": "number" },
+        "registrationEnabled": { "type": "boolean" },
+        "uploadEnabled": { "type": "boolean" },
+        "shortsEnabled": { "type": "boolean" },
+        "liveEnabled": { "type": "boolean" },
+        "commentsEnabled": { "type": "boolean" },
+        "communityEnabled": { "type": "boolean" },
+        "adsEnabled": { "type": "boolean" },
+        "monetizationEnabled": { "type": "boolean" },
+        "newChannelsEnabled": { "type": "boolean" },
+        "publicSharingEnabled": { "type": "boolean" },
+        "temporaryShutdown": { "type": "boolean" },
+        "emergencyLockdown": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["siteName", "seoTitle", "seoDescription", "maintenanceMode", "updatedAt"]
@@ -300,9 +333,100 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "maxLength": 40 },
         "grantedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "grantedAt"]
+    },
+    "Advertisement": {
+      "title": "Advertisement",
+      "description": "Platform advertisement placement configured by Super Admin",
+      "type": "object",
+      "properties": {
+        "adId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "format": { "type": "string", "enum": ["banner", "pre_roll", "mid_roll", "display"] },
+        "network": { "type": "string", "maxLength": 60 },
+        "placement": { "type": "string", "maxLength": 80 },
+        "slotId": { "type": "string", "maxLength": 120 },
+        "targetUrl": { "type": "string", "maxLength": 500 },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "enabled": { "type": "boolean" },
+        "frequencyMin": { "type": "number" },
+        "impressions": { "type": "number" },
+        "clicks": { "type": "number" },
+        "revenueUsd": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["adId", "name", "format", "network", "placement", "enabled", "createdAt", "updatedAt"]
+    },
+    "MonetizationApp": {
+      "title": "MonetizationApp",
+      "description": "Creator monetization eligibility application",
+      "type": "object",
+      "properties": {
+        "appId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channelName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "subscribersCount": { "type": "number" },
+        "watchHours": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "suspended"] },
+        "reviewNote": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["appId", "ownerUid", "channelName", "subscribersCount", "watchHours", "status", "createdAt", "updatedAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Immutable financial ledger entry",
+      "type": "object",
+      "properties": {
+        "txId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["ad_revenue", "commission", "creator_earning", "payout", "expense", "adjustment"] },
+        "amountUsd": { "type": "number" },
+        "note": { "type": "string", "maxLength": 300 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["txId", "type", "amountUsd", "actorUid", "createdAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "System announcement or broadcast notification record",
+      "type": "object",
+      "properties": {
+        "announcementId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "audience": { "type": "string", "enum": ["all", "creators", "selected"] },
+        "type": { "type": "string", "enum": ["system", "maintenance", "feature", "warning"] },
+        "scheduledFor": { "type": "string", "maxLength": 40 },
+        "sentCount": { "type": "number" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["announcementId", "title", "message", "audience", "type", "createdBy", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable administrative audit trail record",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorLabel": { "type": "string", "maxLength": 120 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "targetType": { "type": "string", "maxLength": 60 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "previousValue": { "type": "string", "maxLength": 500 },
+        "newValue": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["success", "denied", "failed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["logId", "actorUid", "action", "status", "createdAt"]
     }
   },
   "firestore": {
@@ -323,6 +447,11 @@
     "/reports/{reportId}": { "schema": { "$ref": "#/entities/Report" }, "description": "Moderation reports queue" },
     "/payoutRequests/{requestId}": { "schema": { "$ref": "#/entities/PayoutRequest" }, "description": "Creator monetization payout requests" },
     "/settings/{settingId}": { "schema": { "$ref": "#/entities/SiteSettings" }, "description": "Platform settings and commission rate" },
-    "/admins/{uid}": { "schema": { "$ref": "#/entities/AdminRecord" }, "description": "Admin UID allowlist" }
+    "/admins/{uid}": { "schema": { "$ref": "#/entities/AdminRecord" }, "description": "Admin UID allowlist" },
+    "/advertisements/{adId}": { "schema": { "$ref": "#/entities/Advertisement" }, "description": "Platform advertisement placements" },
+    "/monetizationApps/{appId}": { "schema": { "$ref": "#/entities/MonetizationApp" }, "description": "Creator monetization applications" },
+    "/transactions/{txId}": { "schema": { "$ref": "#/entities/Transaction" }, "description": "Immutable financial transaction ledger" },
+    "/announcements/{announcementId}": { "schema": { "$ref": "#/entities/Announcement" }, "description": "Broadcast system announcements" },
+    "/auditLogs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Immutable administrative audit logs" }
   }
 }

@@ -24,10 +24,26 @@ export interface UserProfile {
   displayName: string;
   photoURL?: string;
   role: 'user' | 'admin';
+  accountType?: 'user' | 'channel_owner';
+  isChannelOwner?: boolean;
+  emailVerified?: boolean;
+  phoneVerified?: boolean;
+  adminVerified?: boolean;
+  emailMasked?: string;
+  maskedPhone?: string;
+  source?: 'firestore' | 'server_directory';
   language: AppLanguage;
   theme: AppTheme;
   historyPaused?: boolean;
   suspended?: boolean;
+  banned?: boolean;
+  banReason?: string;
+  commentsDisabled?: boolean;
+  shortsDisabled?: boolean;
+  liveDisabled?: boolean;
+  namePendingSync?: boolean;
+  createdAtMs?: number;
+  updatedAtMs?: number;
 }
 
 export interface Channel {
@@ -40,9 +56,45 @@ export interface Channel {
   subscribersCount: number;
   videosCount: number;
   verified?: boolean;
+  ownerVerified?: boolean;
+  emailVerified?: boolean;
+  phoneVerified?: boolean;
+  accountType?: 'user' | 'channel_owner';
+  source?: 'firestore' | 'server_directory';
   suspended?: boolean;
+  monetized?: boolean;
+  monetizationStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'suspended';
+  shortsDisabled?: boolean;
+  liveDisabled?: boolean;
+  commentsDisabled?: boolean;
+  restrictionsNote?: string;
+  namePendingSync?: boolean;
   createdAt?: number;
   updatedAt?: number;
+}
+
+export interface PublishOriginRecord {
+  ip: string;
+  ipType: 'public' | 'private' | 'local';
+  deviceType: 'Mobile' | 'Tablet' | 'Desktop' | 'Bot' | 'Unknown';
+  os: string;
+  browser: string;
+  userAgent: string;
+  city: string;
+  region: string;
+  country: string;
+  countryCode: string;
+  postal: string;
+  isp: string;
+  timezone: string;
+  latitude: number | null;
+  longitude: number | null;
+  locationLabel: string;
+  source: 'proxy_headers' | 'ip_lookup' | 'local' | 'unknown';
+  action: 'uploaded' | 'published' | 'scheduled' | 'visibility_changed' | 'updated';
+  clientTimezone?: string;
+  clientLanguage?: string;
+  recordedAt: string;
 }
 
 export interface VideoRecord {
@@ -73,6 +125,12 @@ export interface VideoRecord {
   dislikesCount: number;
   commentsCount: number;
   pinnedCommentId?: string;
+  softDeleted?: boolean;
+  moderationNote?: string;
+  ownerVerified?: boolean;
+  publishOrigin?: PublishOriginRecord;
+  publishHistory?: PublishOriginRecord[];
+  source?: 'firestore' | 'server_directory';
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -160,6 +218,8 @@ export interface ReportItem {
   reason: string;
   details?: string;
   status: 'open' | 'resolved' | 'dismissed';
+  category?: 'general' | 'copyright' | 'spam' | 'abuse';
+  resolutionNote?: string;
   createdAtMs: number;
 }
 
@@ -212,6 +272,76 @@ export interface SiteSettingsItem {
   seoDescription: string;
   maintenanceMode: boolean;
   platformCommissionPct: number;
+  logoUrl?: string;
+  faviconUrl?: string;
+  homepageLayout?: 'grid' | 'compact' | 'featured';
+  defaultTheme?: 'light' | 'dark';
+  defaultLanguage?: 'bn' | 'en';
+  uploadMaxMb?: number;
+  registrationEnabled?: boolean;
+  uploadEnabled?: boolean;
+  shortsEnabled?: boolean;
+  liveEnabled?: boolean;
+  commentsEnabled?: boolean;
+  communityEnabled?: boolean;
+  adsEnabled?: boolean;
+  monetizationEnabled?: boolean;
+  newChannelsEnabled?: boolean;
+  publicSharingEnabled?: boolean;
+  temporaryShutdown?: boolean;
+  emergencyLockdown?: boolean;
+}
+
+export interface AdPlacement {
+  adId: string;
+  name: string;
+  format: 'banner' | 'pre_roll' | 'mid_roll' | 'display';
+  network: string;
+  placement: string;
+  slotId?: string;
+  targetUrl?: string;
+  imageUrl?: string;
+  enabled: boolean;
+  frequencyMin?: number;
+  impressions: number;
+  clicks: number;
+  revenueUsd: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface MonetizationApp {
+  appId: string;
+  ownerUid: string;
+  channelName: string;
+  subscribersCount: number;
+  watchHours: number;
+  status: 'pending' | 'approved' | 'rejected' | 'suspended';
+  reviewNote?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface TransactionRecord {
+  txId: string;
+  ownerUid?: string;
+  type: 'ad_revenue' | 'commission' | 'creator_earning' | 'payout' | 'expense' | 'adjustment';
+  amountUsd: number;
+  note?: string;
+  actorUid: string;
+  createdAtMs: number;
+}
+
+export interface AnnouncementRecord {
+  announcementId: string;
+  title: string;
+  message: string;
+  audience: 'all' | 'creators' | 'selected';
+  type: 'system' | 'maintenance' | 'feature' | 'warning';
+  scheduledFor?: string;
+  sentCount: number;
+  createdBy: string;
+  createdAtMs: number;
 }
 
 export interface StorageStats {
@@ -244,11 +374,19 @@ export interface PhoneVerificationStatus {
 export interface AdminOverviewData {
   storage: StorageStats;
   verifiedCreatorsCount: number;
+  phoneVerifiedCount?: number;
+  totalUsersCount?: number;
+  regularUsersCount?: number;
+  verifiedChannelsCount?: number;
   bulksmsConfigured: boolean;
   r2Configured: boolean;
   rtmpConfigured: boolean;
   adsenseConfigured: boolean;
   superAdminMaskedPhone: string;
+  activeSessionsCount?: number;
+  securityAlertsCount?: number;
+  backupsCount?: number;
+  uptimeSec?: number;
 }
 
 export interface UploadResult {
@@ -259,4 +397,3 @@ export interface UploadResult {
   sizeBytes: number;
   ext: string;
 }
-

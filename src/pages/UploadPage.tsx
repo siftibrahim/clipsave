@@ -17,6 +17,7 @@ import { VIDEO_CATEGORIES } from '../lib/categories';
 import { db } from '../lib/firebase';
 import { formatBytes, formatDuration, makeSafeDocId } from '../lib/format';
 import { extractVideoMetaAndFrames, uploadMediaFile } from '../lib/storage';
+import { syncVideoToDirectory } from '../lib/adminApi';
 import type { VideoCategory, VideoMimeType, VideoVisibility } from '../types/media';
 
 interface UploadPageProps {
@@ -214,6 +215,33 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
         videosCount: increment(1),
         updatedAt: serverTimestamp(),
       }).catch(() => {});
+
+      void syncVideoToDirectory({
+        videoId,
+        ownerUid: user.uid,
+        channelName: (myChannel?.name || user.displayName || 'Creator').slice(0, 80),
+        channelHandle: (myChannel?.handle || '').slice(0, 40),
+        channelAvatar: (myChannel?.avatarUrl || user.photoURL || '').slice(0, 500),
+        title: cleanTitle.slice(0, 140),
+        description: description.trim().slice(0, 500),
+        category,
+        tags,
+        videoFileId: uploadedVideo.fileId,
+        videoUrl: uploadedVideo.url,
+        thumbnailUrl,
+        isShort,
+        scheduledAt: scheduledAt || '',
+        durationSec: Math.max(0, Math.round(durationSec || 0)),
+        fileSizeBytes: uploadedVideo.sizeBytes,
+        mimeType: safeMime,
+        visibility,
+        allowDownload,
+        views: 0,
+        likesCount: 0,
+        commentsCount: 0,
+        softDeleted: false,
+        publishAction: scheduledAt ? 'scheduled' : visibility === 'public' ? 'published' : 'uploaded',
+      });
 
       await refreshVideos();
       notify(tr('uploadSuccess'), 'success');

@@ -65,6 +65,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   const isWatchPage = currentPath.startsWith('/watch/');
   const isShortsPage = currentPath.startsWith('/shorts');
+  const isChannelPage = currentPath.startsWith('/channel/');
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -94,14 +95,20 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   const avatarSrc = myChannel?.avatarUrl || user?.photoURL || '';
   const isHomeActive = currentPath === '/';
-  const isProfileActive = Boolean(user && currentPath.startsWith(`/channel/${encodeURIComponent(user.uid)}`)) || currentPath.startsWith('/library');
+  const isOwnChannelPage = Boolean(user && currentPath.startsWith(`/channel/${encodeURIComponent(user.uid)}`));
+  const isProfileActive = isOwnChannelPage || currentPath.startsWith('/library');
+  const showsVerificationGate = isOwnChannelPage || currentPath.startsWith('/upload') || currentPath.startsWith('/live');
 
   return (
     <div className="min-h-screen bg-white dark:bg-[#0F0F0F] text-neutral-950 dark:text-neutral-100 flex flex-col">
       <AuthModal />
 
       {/* Clean Sticky Top Bar */}
-      <header className="sticky top-0 z-40 h-14 px-3.5 sm:px-4 bg-white dark:bg-[#0F0F0F] md:border-b md:border-neutral-200/70 md:dark:border-neutral-800/70 flex items-center justify-between gap-3">
+      <header
+        className={`sticky top-0 z-40 h-14 px-3.5 sm:px-4 bg-white dark:bg-[#0F0F0F] md:border-b md:border-neutral-200/70 md:dark:border-neutral-800/70 items-center justify-between gap-3 ${
+          isChannelPage ? 'hidden md:flex' : 'flex'
+        }`}
+      >
         {mobileSearchOpen ? (
           <form onSubmit={handleSearch} className="flex items-center gap-2 w-full sm:hidden">
             <button
@@ -318,7 +325,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       </header>
 
       {/* Email Verification Reminder Banner */}
-      {user && !user.emailVerified && (
+      {user && !user.emailVerified && !showsVerificationGate && (
         <div className="bg-amber-50 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-900/50 px-4 py-2 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-center gap-3">
           <span className="inline-flex items-center gap-1.5 font-medium">
             <MailWarning className="w-4 h-4 shrink-0" />
@@ -404,7 +411,11 @@ export const AppShell: React.FC<AppShellProps> = ({
 
         <main
           className={`flex-1 min-w-0 ${
-            isWatchPage || isShortsPage ? '' : isAdmin ? 'pb-[84px] md:pb-8' : 'pb-16 md:pb-8'
+            isWatchPage || isShortsPage
+              ? ''
+              : isAdmin
+                ? 'pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] md:pb-8'
+                : 'pb-[calc(5rem+env(safe-area-inset-bottom,0px))] md:pb-8'
           }`}
         >
           {children}

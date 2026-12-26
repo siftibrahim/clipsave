@@ -78,17 +78,28 @@ function ClipSaveRouter() {
     [navigate]
   );
 
-  if (settings.maintenanceMode && !isAdmin && !loc.pathname.startsWith('/admin')) {
+  const isLockedDown = Boolean(
+    settings.maintenanceMode || settings.temporaryShutdown || settings.emergencyLockdown
+  );
+  if (isLockedDown && !isAdmin && !loc.pathname.startsWith('/admin')) {
+    const title = settings.emergencyLockdown
+      ? 'Emergency Lockdown Active'
+      : settings.temporaryShutdown
+      ? 'Platform Temporarily Unavailable'
+      : tr('maintenanceScreenTitle');
+    const desc = settings.emergencyLockdown
+      ? 'Access is temporarily restricted by platform security administrators. Please check back shortly.'
+      : settings.temporaryShutdown
+      ? 'The platform is temporarily offline for administrative operations.'
+      : tr('maintenanceScreenDesc');
     return (
       <div className="min-h-screen flex items-center justify-center bg-white dark:bg-[#0F0F0F] p-6">
         <div className="max-w-md w-full rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#171717] p-8 text-center space-y-3">
           <div className="w-12 h-12 rounded-2xl bg-amber-100 dark:bg-amber-950/40 text-amber-600 mx-auto flex items-center justify-center">
             <Wrench className="w-6 h-6" />
           </div>
-          <h1 className="text-xl font-bold">{tr('maintenanceScreenTitle')}</h1>
-          <p className="text-sm text-neutral-600 dark:text-neutral-400">
-            {tr('maintenanceScreenDesc')}
-          </p>
+          <h1 className="text-xl font-bold">{title}</h1>
+          <p className="text-sm text-neutral-600 dark:text-neutral-400">{desc}</p>
         </div>
       </div>
     );
@@ -144,7 +155,7 @@ function ClipSaveRouter() {
       />
     );
   } else if (loc.pathname.startsWith('/admin')) {
-    content = <AdminPage onNavigate={navigate} />;
+    return <AdminPage onNavigate={navigate} />;
   } else {
     content = <HomePage onNavigate={navigate} />;
   }

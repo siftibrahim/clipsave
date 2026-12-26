@@ -6,29 +6,40 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
+import { createAdminSubsystem } from './server-admin.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.basename(__dirname) === 'dist' ? path.resolve(__dirname, '..') : __dirname;
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-// Load Firebase projectId from firebase-applet-config.json (public project identifier, not a secret)
+// Load Firebase projectId & public Web API key from firebase-applet-config.json
 let FIREBASE_PROJECT_ID = '';
+let FIREBASE_WEB_API_KEY = '';
 try {
-  const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
-  const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+  const cfgPath = path.resolve(ROOT_DIR, 'firebase-applet-config.json');
+  const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string; apiKey?: string };
   FIREBASE_PROJECT_ID = String(raw.projectId || '').trim();
+  FIREBASE_WEB_API_KEY = String(raw.apiKey || '').trim();
 } catch {
   FIREBASE_PROJECT_ID = String(process.env.FIREBASE_PROJECT_ID || '').trim();
+  FIREBASE_WEB_API_KEY = String(process.env.FIREBASE_WEB_API_KEY || '').trim();
 }
 
 const ADMIN_EMAIL = 'siftibrahim@gmail.com';
 
 // BulkSMSBD & Super Admin configuration (API key & sender ID loaded strictly from server env)
-const BULKSMSBD_API_KEY = String(process.env.BULKSMSBD_API_KEY || '').trim();
-const BULKSMSBD_SENDER_ID = String(process.env.BULKSMSBD_SENDER_ID || '').trim();
-const BULKSMSBD_CONFIGURED = Boolean(BULKSMSBD_API_KEY && BULKSMSBD_SENDER_ID);
+function getBulkSmsConfig() {
+  const apiKey = String(process.env.BULKSMSBD_API_KEY || '').trim();
+  const senderId = String(process.env.BULKSMSBD_SENDER_ID || '').trim();
+  return {
+    apiKey,
+    senderId,
+    configured: Boolean(apiKey && senderId),
+  };
+}
 
 // Session signing key (per-boot random fallback kept strictly in server memory)
 const SESSION_SIGNING_KEY =
@@ -60,8 +71,8 @@ const RTMP_CONFIGURED = Boolean(process.env.RTMP_INGEST_URL);
 const ADSENSE_CONFIGURED = Boolean(process.env.ADSENSE_CLIENT_ID);
 
 // Media storage directories (strictly confined under ./data/uploads)
-const UPLOAD_ROOT = path.resolve(__dirname, 'data', 'uploads');
-const DATA_ROOT = path.resolve(__dirname, 'data');
+const UPLOAD_ROOT = path.resolve(ROOT_DIR, 'data', 'uploads');
+const DATA_ROOT = path.resolve(ROOT_DIR, 'data');
 const VERIFIED_PHONES_PATH = path.resolve(DATA_ROOT, 'verified_phones.json');
 const MEDIA_DIRS = {
   video: path.resolve(UPLOAD_ROOT, 'videos'),
@@ -129,12 +140,20 @@ function saveManifestAtomic(): void {
   fs.renameSync(tmpPath, MANIFEST_PATH);
 }
 
-// Verified creator phone numbers store (stores HMAC hash + masked string only — no raw phone PII on disk)
+// Verified creator phone numbers store (server-only file outside public/dist, never returned unmasked)
 interface VerifiedPhoneRecord {
   uid: string;
   phoneHash: string;
   maskedPhone: string;
   verifiedAt: string;
+  /** Server-only normalized BD phone (8801XXXXXXXXX) for sending mandatory login 2FA OTP */
+  phone?: string;
+  /** Server-only lowercase email for Phone+Password login lookup (never returned before OTP check) */
+  email?: string;
+  /** Stable SHA-256 hash of normalized lowercase email for duplicate prevention */
+  emailHash?: string;
+  /** True once the owner has confirmed a 6-digit SMS OTP for this phone */
+  verified?: boolean;
 }
 type VerifiedPhoneMap = Record<string, VerifiedPhoneRecord>;
 
@@ -152,12 +171,40 @@ let verifiedPhones: VerifiedPhoneMap = loadVerifiedPhones();
 
 function saveVerifiedPhonesAtomic(): void {
   const tmpPath = `${VERIFIED_PHONES_PATH}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(verifiedPhones, null, 2), 'utf8');
+  fs.writeFileSync(tmpPath, JSON.stringify(verifiedPhones, null, 2), { encoding: 'utf8', mode: 0o600 });
   fs.renameSync(tmpPath, VERIFIED_PHONES_PATH);
 }
 
 function hashValue(val: string): string {
   return crypto.createHmac('sha256', SESSION_SIGNING_KEY).update(val).digest('hex');
+}
+
+function hashPhoneStable(normalized88: string): string {
+  return crypto.createHash('sha256').update(`clipsave-phone-v1:${normalized88}`).digest('hex');
+}
+
+function hashEmailStable(emailLower: string): string {
+  return crypto.createHash('sha256').update(`clipsave-email-v1:${emailLower.trim().toLowerCase()}`).digest('hex');
+}
+
+function findAccountByPhone(normalized88: string): VerifiedPhoneRecord | null {
+  const targetHash = hashPhoneStable(normalized88);
+  for (const rec of Object.values(verifiedPhones)) {
+    if (rec.phone === normalized88) return rec;
+    if (rec.phoneHash === targetHash) return rec;
+  }
+  return null;
+}
+
+function findAccountByEmail(emailRaw: string): VerifiedPhoneRecord | null {
+  const clean = String(emailRaw || '').trim().toLowerCase();
+  if (!clean) return null;
+  const targetHash = hashEmailStable(clean);
+  for (const rec of Object.values(verifiedPhones)) {
+    if (rec.email && rec.email.trim().toLowerCase() === clean) return rec;
+    if (rec.emailHash && rec.emailHash === targetHash) return rec;
+  }
+  return null;
 }
 
 function timingSafeHexEqual(hexA: string, hexB: string): boolean {
@@ -177,16 +224,33 @@ interface OtpEntry {
   otpHash: string;
   purpose: 'verify' | 'super_admin_login';
   uid?: string;
+  email?: string;
   phone: string;
   expiresAt: number;
   attempts: number;
   lastSentAt: number;
 }
 const otpStore = new Map<string, OtpEntry>();
+
+// In-memory pending 2-step Login OTP challenges (browser Firebase session is NOT created until OTP passes)
+interface LoginChallenge {
+  challengeId: string;
+  uid: string;
+  email: string;
+  phone: string; // normalized 8801XXXXXXXXX or '' if needsPhoneBind
+  maskedPhone: string;
+  otpHash: string;
+  needsPhoneBind: boolean;
+  expiresAt: number;
+  attempts: number;
+  lastSentAt: number;
+}
+const loginChallenges = new Map<string, LoginChallenge>();
+
 const otpSendHistory = new Map<string, number[]>(); // phone -> timestamps in last 15m
 const revokedAdminTokenJtis = new Set<string>();
 
-function createSuperAdminToken(phone: string): { token: string; expiresAt: number } {
+function createSuperAdminToken(phone: string): { token: string; expiresAt: number; jti: string } {
   const jti = crypto.randomBytes(16).toString('hex');
   const expiresAt = Date.now() + 24 * 60 * 60 * 1000;
   const payload = Buffer.from(
@@ -197,7 +261,7 @@ function createSuperAdminToken(phone: string): { token: string; expiresAt: numbe
     .createHmac('sha256', SESSION_SIGNING_KEY)
     .update(payload)
     .digest('base64url');
-  return { token: `sa.${payload}.${sig}`, expiresAt };
+  return { token: `sa.${payload}.${sig}`, expiresAt, jti };
 }
 
 function verifySuperAdminToken(
@@ -238,8 +302,9 @@ function verifySuperAdminToken(
 async function sendBulkSmsBd(
   normalizedPhone: string,
   message: string
-): Promise<{ ok: boolean; error?: string }> {
-  if (!BULKSMSBD_CONFIGURED) {
+): Promise<{ ok: boolean; error?: string; messageId?: string; responseCode?: number }> {
+  const smsCfg = getBulkSmsConfig();
+  if (!smsCfg.configured) {
     return {
       ok: false,
       error:
@@ -247,36 +312,58 @@ async function sendBulkSmsBd(
     };
   }
   const params = new URLSearchParams({
-    api_key: BULKSMSBD_API_KEY,
+    api_key: smsCfg.apiKey,
     type: 'text',
     number: normalizedPhone,
-    senderid: BULKSMSBD_SENDER_ID,
+    senderid: smsCfg.senderId,
     message,
   });
   const url = `https://bulksmsbd.net/api/smsapi?${params.toString()}`;
   const resp = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(10_000) });
   const text = await resp.text();
   if (!resp.ok) {
+    console.warn(`[BulkSMSBD] HTTP ${resp.status} for ${maskPhone(normalizedPhone)}`);
     return { ok: false, error: `SMS provider returned HTTP ${resp.status}.` };
   }
   try {
-    const parsed = JSON.parse(text) as { response_code?: number; error_message?: string };
+    const parsed = JSON.parse(text) as {
+      response_code?: number | string;
+      message_id?: number | string;
+      success_message?: string;
+      error_message?: string;
+    };
+    const code = Number(parsed.response_code);
+    const messageId = parsed.message_id ? String(parsed.message_id) : undefined;
     // BulkSMSBD uses 202 for successfully submitted SMS
-    if (Number(parsed.response_code) === 202) {
-      return { ok: true };
+    if (code === 202) {
+      console.info(
+        `[BulkSMSBD] Accepted (code=202, msgId=${messageId || 'n/a'}) for ${maskPhone(normalizedPhone)}`
+      );
+      return { ok: true, messageId, responseCode: code };
     }
+    const errText = String(parsed.error_message || '').trim().slice(0, 140);
+    console.warn(
+      `[BulkSMSBD] Rejected (code=${Number.isFinite(code) ? code : 'unknown'}) for ${maskPhone(normalizedPhone)}: ${errText}`
+    );
     return {
       ok: false,
-      error: parsed.error_message
-        ? `SMS gateway error: ${String(parsed.error_message).slice(0, 120)}`
-        : 'SMS gateway rejected the request.',
+      responseCode: Number.isFinite(code) ? code : undefined,
+      error: errText
+        ? `SMS gateway error (${Number.isFinite(code) ? code : 'ERR'}): ${errText}`
+        : `SMS gateway rejected the request (code ${Number.isFinite(code) ? code : 'unknown'}).`,
     };
   } catch {
-    // Some BulkSMSBD endpoints return plain text confirmation containing "202" or "submitted"
-    if (/202|submitted/i.test(text)) {
-      return { ok: true };
+    const trimmed = text.trim();
+    const isHtml = /<!doctype|<html/i.test(trimmed);
+    // Only accept explicit short plain-text 202 confirmation (never match dates like 2026 or HTML pages)
+    if (!isHtml && trimmed.length < 120 && /^202\b|\bsms submitted\b/i.test(trimmed)) {
+      console.info(`[BulkSMSBD] Accepted (plain-text) for ${maskPhone(normalizedPhone)}`);
+      return { ok: true, responseCode: 202 };
     }
-    return { ok: false, error: 'Unexpected response from SMS gateway.' };
+    console.warn(
+      `[BulkSMSBD] Unexpected non-JSON response (len=${trimmed.length}, html=${isHtml}) for ${maskPhone(normalizedPhone)}`
+    );
+    return { ok: false, error: 'Unexpected response from SMS gateway. Please verify your API key and Sender ID.' };
   }
 }
 
@@ -520,14 +607,14 @@ async function startServer() {
         r2Configured: R2_CONFIGURED,
         rtmpConfigured: RTMP_CONFIGURED,
         adsenseConfigured: ADSENSE_CONFIGURED,
-        bulksmsConfigured: BULKSMSBD_CONFIGURED,
+        bulksmsConfigured: getBulkSmsConfig().configured,
       },
     });
   });
 
   app.get('/api/sms/status', (_req, res) => {
     res.json({
-      configured: BULKSMSBD_CONFIGURED,
+      configured: getBulkSmsConfig().configured,
       superAdminMaskedPhone: maskPhone(SUPER_ADMIN_PHONE),
     });
   });
@@ -563,9 +650,26 @@ async function startServer() {
       r2Configured: R2_CONFIGURED,
       rtmpConfigured: RTMP_CONFIGURED,
       adsenseConfigured: ADSENSE_CONFIGURED,
-      bulksmsConfigured: BULKSMSBD_CONFIGURED,
+      bulksmsConfigured: getBulkSmsConfig().configured,
     };
   };
+
+  const adminSub = createAdminSubsystem({
+    dataRoot: DATA_ROOT,
+    primaryAdminEmail: ADMIN_EMAIL,
+    superAdminMaskedPhone: maskPhone(SUPER_ADMIN_PHONE),
+    getStorageStats: buildStorageStats,
+    getVerifiedPhonesMap: () => verifiedPhones,
+    verifySuperAdminToken,
+    verifyFirebaseIdToken,
+    revokeAdminJti: (jti) => {
+      revokedAdminTokenJtis.add(jti);
+    },
+    rateLimit,
+    manifestPath: MANIFEST_PATH,
+    verifiedPhonesPath: VERIFIED_PHONES_PATH,
+  });
+  adminSub.registerRoutes(app);
 
   app.get('/api/storage/stats', (_req, res) => {
     res.json(buildStorageStats());
@@ -581,9 +685,534 @@ async function startServer() {
       return;
     }
     const rec = verifiedPhones[user.uid];
+    const isVerified = Boolean(rec && rec.verified !== false);
     res.json({
-      phoneVerified: Boolean(rec),
+      phoneVerified: isVerified,
       maskedPhone: rec?.maskedPhone || null,
+    });
+  });
+
+  // Pre-check uniqueness before creating a Firebase Auth account (1 mobile number & 1 email = 1 account)
+  app.post('/api/auth/register/check-availability', rateLimit(25), (req, res) => {
+    const body = (req.body || {}) as { phone?: string; email?: string };
+    const normalizedPhone = normalizeBdPhone(String(body.phone || ''));
+    const cleanEmail = String(body.email || '').trim().toLowerCase();
+
+    if (!normalizedPhone) {
+      res.status(400).json({ ok: false, field: 'phone', error: 'Please enter a valid Bangladesh mobile number (01XXXXXXXXX).' });
+      return;
+    }
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      res.status(400).json({ ok: false, field: 'email', error: 'Please enter a valid email address.' });
+      return;
+    }
+
+    if (normalizedPhone === SUPER_ADMIN_PHONE || findAccountByPhone(normalizedPhone)) {
+      res.status(409).json({
+        ok: false,
+        field: 'phone',
+        error: 'This mobile number is already linked to another account. One mobile number can only create one account.',
+      });
+      return;
+    }
+    if (findAccountByEmail(cleanEmail)) {
+      res.status(409).json({
+        ok: false,
+        field: 'email',
+        error: 'This email address is already linked to another account. One email can only create one account.',
+      });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // Bind a mobile number during registration & keep server-only phone->email mapping for login OTP
+  app.post('/api/auth/register/bind-phone', rateLimit(20), async (req, res) => {
+    let user: VerifiedUser;
+    try {
+      user = await verifyFirebaseIdToken(req.headers.authorization);
+    } catch (err) {
+      res.status(401).json({ error: err instanceof Error ? err.message : 'Unauthorized' });
+      return;
+    }
+    const body = (req.body || {}) as { phone?: string; channelName?: string; channelHandle?: string };
+    const normalizedPhone = normalizeBdPhone(String(body.phone || ''));
+    if (!normalizedPhone) {
+      res.status(400).json({ error: 'Please enter a valid Bangladesh mobile number (01XXXXXXXXX).' });
+      return;
+    }
+
+    const currentUserRec = verifiedPhones[user.uid];
+    if (currentUserRec?.verified && currentUserRec.phone && currentUserRec.phone !== normalizedPhone) {
+      res.status(409).json({ error: 'This account already has a verified mobile number linked.' });
+      return;
+    }
+
+    const existingOwner = findAccountByPhone(normalizedPhone);
+    if (normalizedPhone === SUPER_ADMIN_PHONE || (existingOwner && existingOwner.uid !== user.uid)) {
+      res.status(409).json({ error: 'This mobile number is already linked to another account. One mobile number can only create one account.' });
+      return;
+    }
+
+    const cleanEmail = String(user.email || '').trim().toLowerCase();
+    if (cleanEmail) {
+      const existingEmailOwner = findAccountByEmail(cleanEmail);
+      if (existingEmailOwner && existingEmailOwner.uid !== user.uid) {
+        res.status(409).json({ error: 'This email address is already linked to another account. One email can only create one account.' });
+        return;
+      }
+    }
+
+    const maskedPhone = maskPhone(normalizedPhone);
+    const channelName = String(body.channelName || '').trim().slice(0, 80) || undefined;
+    const channelHandle = String(body.channelHandle || '').trim().slice(0, 40) || undefined;
+    const bindRec = {
+      uid: user.uid,
+      phoneHash: hashPhoneStable(normalizedPhone),
+      maskedPhone,
+      phone: normalizedPhone,
+      email: cleanEmail || undefined,
+      emailHash: cleanEmail ? hashEmailStable(cleanEmail) : undefined,
+      verified: false,
+      verifiedAt: new Date().toISOString(),
+    };
+    verifiedPhones[user.uid] = bindRec;
+    saveVerifiedPhonesAtomic();
+    adminSub.upsertDirectoryFromPhone({
+      uid: user.uid,
+      maskedPhone,
+      email: user.email || undefined,
+      verified: false,
+      verifiedAt: bindRec.verifiedAt,
+      emailVerified: user.emailVerified,
+      channelName,
+      channelHandle,
+    });
+
+    // Optionally send the initial 6-digit verification OTP right away if BulkSMSBD is configured
+    let otpSent = false;
+    let otpWarning: string | undefined;
+    if (getBulkSmsConfig().configured) {
+      const key = `verify:${user.uid}:${normalizedPhone}`;
+      const otpCode = String(crypto.randomInt(100000, 1000000));
+      try {
+        const smsRes = await sendBulkSmsBd(normalizedPhone, `Your ClipSave OTP is ${otpCode}`);
+        if (smsRes.ok) {
+          const now = Date.now();
+          otpStore.set(key, {
+            key,
+            otpHash: hashValue(`${key}:${otpCode}`),
+            purpose: 'verify',
+            uid: user.uid,
+            email: user.email || undefined,
+            phone: normalizedPhone,
+            expiresAt: now + 5 * 60_000,
+            attempts: 0,
+            lastSentAt: now,
+          });
+          otpSent = true;
+        } else {
+          otpWarning = smsRes.error;
+        }
+      } catch {
+        otpWarning = 'Could not reach SMS gateway right now.';
+      }
+    }
+
+    res.json({ ok: true, maskedPhone, otpSent, ...(otpWarning ? { otpWarning } : {}) });
+  });
+
+  // Step 1 of unified login:
+  // - If identifier matches SUPER_ADMIN_PHONE (checked server-side), automatically send Super Admin OTP (no password needed).
+  // - Otherwise verify (Mobile OR Email) + Password server-side, then send mandatory 6-digit SMS OTP.
+  app.post('/api/auth/login/start', rateLimit(20), async (req, res) => {
+    const body = (req.body || {}) as { identifier?: string; password?: string };
+    const rawId = String(body.identifier || '').trim();
+    const password = String(body.password || '');
+
+    if (!rawId) {
+      res.status(400).json({ error: 'Please enter your mobile number or email.' });
+      return;
+    }
+
+    const asPhone = rawId.includes('@') ? null : normalizeBdPhone(rawId);
+
+    // Server-side automatic Super Admin phone detection (no phone number exposed to client)
+    if (asPhone && asPhone === SUPER_ADMIN_PHONE) {
+      const now = Date.now();
+      const key = 'super_admin';
+      const existing = otpStore.get(key);
+      if (existing && now - existing.lastSentAt < 60_000) {
+        const waitSec = Math.ceil((60_000 - (now - existing.lastSentAt)) / 1000);
+        res.status(429).json({ error: `Please wait ${waitSec}s before requesting another OTP.` });
+        return;
+      }
+      const recentSends = (otpSendHistory.get(asPhone) || []).filter((t) => now - t < 15 * 60_000);
+      if (recentSends.length >= 5) {
+        res.status(429).json({ error: 'OTP limit reached for this number. Please try again in 15 minutes.' });
+        return;
+      }
+      if (!getBulkSmsConfig().configured) {
+        res.status(503).json({
+          error:
+            'BulkSMSBD SMS gateway is not configured on the server. Add BULKSMSBD_API_KEY and BULKSMSBD_SENDER_ID in Settings -> Secrets.',
+        });
+        return;
+      }
+
+      const otpCode = String(crypto.randomInt(100000, 1000000));
+      try {
+        const smsRes = await sendBulkSmsBd(asPhone, `Your ClipSave OTP is ${otpCode}`);
+        if (!smsRes.ok) {
+          res.status(502).json({ error: smsRes.error || 'Failed to send SMS OTP.' });
+          return;
+        }
+      } catch {
+        res.status(502).json({ error: 'Could not reach BulkSMSBD SMS service.' });
+        return;
+      }
+
+      otpStore.set(key, {
+        key,
+        otpHash: hashValue(`${key}:${otpCode}`),
+        purpose: 'super_admin_login',
+        phone: asPhone,
+        expiresAt: now + 5 * 60_000,
+        attempts: 0,
+        lastSentAt: now,
+      });
+      otpSendHistory.set(asPhone, [...recentSends, now]);
+
+      res.json({
+        ok: true,
+        mode: 'super_admin_otp',
+        requiresOtp: true,
+        maskedPhone: maskPhone(asPhone),
+        expiresInSec: 300,
+      });
+      return;
+    }
+
+    if (!password) {
+      res.status(400).json({ error: 'Please enter your mobile number or email and password.' });
+      return;
+    }
+    if (!FIREBASE_WEB_API_KEY) {
+      res.status(503).json({ error: 'Authentication service is not configured on the server.' });
+      return;
+    }
+
+    let resolvedEmail = '';
+    let matchedPhoneRec: VerifiedPhoneRecord | null = null;
+
+    if (asPhone) {
+      matchedPhoneRec = findAccountByPhone(asPhone);
+      if (!matchedPhoneRec || !matchedPhoneRec.email) {
+        // Generic error to prevent account enumeration
+        res.status(401).json({ error: 'Invalid mobile number/email or password.' });
+        return;
+      }
+      resolvedEmail = matchedPhoneRec.email;
+    } else if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawId)) {
+      resolvedEmail = rawId.toLowerCase();
+    } else {
+      res.status(400).json({ error: 'Enter a valid Bangladesh mobile number (01XXXXXXXXX) or email address.' });
+      return;
+    }
+
+    // Verify password against Firebase Auth REST API without creating a browser session yet
+    let fbUid = '';
+    let fbEmail = resolvedEmail;
+    try {
+      const fbResp = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(FIREBASE_WEB_API_KEY)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: resolvedEmail, password, returnSecureToken: false }),
+          signal: AbortSignal.timeout(10_000),
+        }
+      );
+      const fbData = (await fbResp.json().catch(() => ({}))) as {
+        localId?: string;
+        email?: string;
+        error?: { message?: string };
+      };
+      if (!fbResp.ok || !fbData.localId) {
+        const code = String(fbData.error?.message || '');
+        if (code.includes('OPERATION_NOT_ALLOWED')) {
+          res.status(503).json({
+            error: 'Email/Password sign-in is not yet enabled in Firebase Console.',
+          });
+          return;
+        }
+        if (code.includes('TOO_MANY_ATTEMPTS')) {
+          res.status(429).json({
+            error: 'Too many failed login attempts. Please wait a few minutes.',
+          });
+          return;
+        }
+        adminSub.recordFailedLogin(
+          rawId,
+          (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || 'local',
+          'Invalid credentials on login/start'
+        );
+        res.status(401).json({ error: 'Invalid mobile number/email or password.' });
+        return;
+      }
+      fbUid = String(fbData.localId);
+      fbEmail = String(fbData.email || resolvedEmail).toLowerCase();
+    } catch {
+      res.status(502).json({ error: 'Could not verify credentials right now. Please try again.' });
+      return;
+    }
+
+    const bound = verifiedPhones[fbUid] || matchedPhoneRec;
+    const boundPhone = bound?.phone || asPhone || '';
+    const challengeId = crypto.randomUUID();
+    const now = Date.now();
+
+    if (!boundPhone) {
+      // Legacy account without a mobile number yet — still requires mobile OTP before entering account
+      loginChallenges.set(challengeId, {
+        challengeId,
+        uid: fbUid,
+        email: fbEmail,
+        phone: '',
+        maskedPhone: '',
+        otpHash: '',
+        needsPhoneBind: true,
+        expiresAt: now + 5 * 60_000,
+        attempts: 0,
+        lastSentAt: 0,
+      });
+      res.json({
+        ok: true,
+        requiresOtp: true,
+        needsPhoneBind: true,
+        challengeId,
+        expiresInSec: 300,
+      });
+      return;
+    }
+
+    // Rate-limit SMS sends per phone
+    const recentSends = (otpSendHistory.get(boundPhone) || []).filter((t) => now - t < 15 * 60_000);
+    if (recentSends.length >= 6) {
+      res.status(429).json({ error: 'OTP limit reached for this number. Please try again in 15 minutes.' });
+      return;
+    }
+    if (!getBulkSmsConfig().configured) {
+      res.status(503).json({
+        error:
+          'BulkSMSBD SMS gateway is not configured on the server. Add BULKSMSBD_API_KEY and BULKSMSBD_SENDER_ID in Settings -> Secrets.',
+      });
+      return;
+    }
+
+    const otpCode = String(crypto.randomInt(100000, 1000000));
+    try {
+      const smsRes = await sendBulkSmsBd(boundPhone, `Your ClipSave OTP is ${otpCode}`);
+      if (!smsRes.ok) {
+        res.status(502).json({ error: smsRes.error || 'Failed to send login OTP.' });
+        return;
+      }
+    } catch {
+      res.status(502).json({ error: 'Could not reach BulkSMSBD SMS service.' });
+      return;
+    }
+
+    const masked = maskPhone(boundPhone);
+    loginChallenges.set(challengeId, {
+      challengeId,
+      uid: fbUid,
+      email: fbEmail,
+      phone: boundPhone,
+      maskedPhone: masked,
+      otpHash: hashValue(`login:${challengeId}:${otpCode}`),
+      needsPhoneBind: false,
+      expiresAt: now + 5 * 60_000,
+      attempts: 0,
+      lastSentAt: now,
+    });
+    otpSendHistory.set(boundPhone, [...recentSends, now]);
+
+    res.json({
+      ok: true,
+      requiresOtp: true,
+      needsPhoneBind: false,
+      challengeId,
+      maskedPhone: masked,
+      expiresInSec: 300,
+    });
+  });
+
+  // For legacy accounts without a bound phone: send 6-digit OTP to the entered phone during login
+  app.post('/api/auth/login/bind-otp-send', rateLimit(15), async (req, res) => {
+    const body = (req.body || {}) as { challengeId?: string; phone?: string };
+    const challengeId = String(body.challengeId || '').trim();
+    const challenge = loginChallenges.get(challengeId);
+    if (!challenge || Date.now() > challenge.expiresAt) {
+      loginChallenges.delete(challengeId);
+      res.status(401).json({ error: 'Login session expired. Please sign in again.' });
+      return;
+    }
+    const normalizedPhone = normalizeBdPhone(String(body.phone || ''));
+    if (!normalizedPhone) {
+      res.status(400).json({ error: 'Please enter a valid Bangladesh mobile number (01XXXXXXXXX).' });
+      return;
+    }
+    const existingOwner = findAccountByPhone(normalizedPhone);
+    if (normalizedPhone === SUPER_ADMIN_PHONE || (existingOwner && existingOwner.uid !== challenge.uid)) {
+      res.status(409).json({ error: 'This mobile number is already linked to another account. One mobile number can only create one account.' });
+      return;
+    }
+    const cleanChallengeEmail = String(challenge.email || '').trim().toLowerCase();
+    if (cleanChallengeEmail) {
+      const existingEmailOwner = findAccountByEmail(cleanChallengeEmail);
+      if (existingEmailOwner && existingEmailOwner.uid !== challenge.uid) {
+        res.status(409).json({ error: 'This email address is already linked to another account. One email can only create one account.' });
+        return;
+      }
+    }
+    const now = Date.now();
+    if (challenge.lastSentAt && now - challenge.lastSentAt < 60_000) {
+      const waitSec = Math.ceil((60_000 - (now - challenge.lastSentAt)) / 1000);
+      res.status(429).json({ error: `Please wait ${waitSec}s before requesting another OTP.` });
+      return;
+    }
+    if (!getBulkSmsConfig().configured) {
+      res.status(503).json({
+        error:
+          'BulkSMSBD SMS gateway is not configured on the server. Add BULKSMSBD_API_KEY and BULKSMSBD_SENDER_ID in Settings -> Secrets.',
+      });
+      return;
+    }
+    const otpCode = String(crypto.randomInt(100000, 1000000));
+    try {
+      const smsRes = await sendBulkSmsBd(normalizedPhone, `Your ClipSave OTP is ${otpCode}`);
+      if (!smsRes.ok) {
+        res.status(502).json({ error: smsRes.error || 'Failed to send login OTP.' });
+        return;
+      }
+    } catch {
+      res.status(502).json({ error: 'Could not reach BulkSMSBD SMS service.' });
+      return;
+    }
+    const masked = maskPhone(normalizedPhone);
+    challenge.phone = normalizedPhone;
+    challenge.maskedPhone = masked;
+    challenge.otpHash = hashValue(`login:${challengeId}:${otpCode}`);
+    challenge.expiresAt = now + 5 * 60_000;
+    challenge.attempts = 0;
+    challenge.lastSentAt = now;
+    res.json({ ok: true, maskedPhone: masked, expiresInSec: 300 });
+  });
+
+  // Resend login 2FA OTP
+  app.post('/api/auth/login/resend', rateLimit(15), async (req, res) => {
+    const body = (req.body || {}) as { challengeId?: string };
+    const challengeId = String(body.challengeId || '').trim();
+    const challenge = loginChallenges.get(challengeId);
+    if (!challenge || Date.now() > challenge.expiresAt) {
+      loginChallenges.delete(challengeId);
+      res.status(401).json({ error: 'Login session expired. Please sign in again.' });
+      return;
+    }
+    if (!challenge.phone) {
+      res.status(400).json({ error: 'Please enter your mobile number first.' });
+      return;
+    }
+    const now = Date.now();
+    if (challenge.lastSentAt && now - challenge.lastSentAt < 60_000) {
+      const waitSec = Math.ceil((60_000 - (now - challenge.lastSentAt)) / 1000);
+      res.status(429).json({ error: `Please wait ${waitSec}s before requesting another OTP.` });
+      return;
+    }
+    const otpCode = String(crypto.randomInt(100000, 1000000));
+    try {
+      const smsRes = await sendBulkSmsBd(challenge.phone, `Your ClipSave OTP is ${otpCode}`);
+      if (!smsRes.ok) {
+        res.status(502).json({ error: smsRes.error || 'Failed to resend OTP.' });
+        return;
+      }
+    } catch {
+      res.status(502).json({ error: 'Could not reach BulkSMSBD SMS service.' });
+      return;
+    }
+    challenge.otpHash = hashValue(`login:${challengeId}:${otpCode}`);
+    challenge.expiresAt = now + 5 * 60_000;
+    challenge.attempts = 0;
+    challenge.lastSentAt = now;
+    res.json({ ok: true, maskedPhone: challenge.maskedPhone, expiresInSec: 300 });
+  });
+
+  // Step 2 of mandatory 2-step login: Verify 6-digit SMS OTP before allowing account sign-in
+  app.post('/api/auth/login/verify', rateLimit(25), (req, res) => {
+    const body = (req.body || {}) as { challengeId?: string; otp?: string };
+    const challengeId = String(body.challengeId || '').trim();
+    const otp = String(body.otp || '').replace(/\s+/g, '');
+
+    if (!challengeId || !/^\d{6}$/.test(otp)) {
+      res.status(400).json({ error: 'Please enter a valid 6-digit OTP code.' });
+      return;
+    }
+    const challenge = loginChallenges.get(challengeId);
+    if (!challenge || !challenge.otpHash) {
+      res.status(401).json({ error: 'No active login OTP found. Please sign in again.' });
+      return;
+    }
+    if (Date.now() > challenge.expiresAt) {
+      loginChallenges.delete(challengeId);
+      res.status(401).json({ error: 'OTP has expired. Please request a new OTP.' });
+      return;
+    }
+    if (challenge.attempts >= 5) {
+      loginChallenges.delete(challengeId);
+      res.status(429).json({ error: 'Too many wrong OTP attempts. Please sign in again.' });
+      return;
+    }
+
+    const candidateHash = hashValue(`login:${challengeId}:${otp}`);
+    if (!timingSafeHexEqual(challenge.otpHash, candidateHash)) {
+      challenge.attempts += 1;
+      if (challenge.attempts >= 5) {
+        loginChallenges.delete(challengeId);
+        res.status(401).json({ error: 'Wrong OTP. Maximum attempts reached; sign in again.' });
+        return;
+      }
+      res.status(401).json({ error: `Invalid OTP code. ${5 - challenge.attempts} attempts left.` });
+      return;
+    }
+
+    // Consume challenge immediately (single-use)
+    loginChallenges.delete(challengeId);
+
+    // Mark phone as verified & keep email mapping updated
+    const verifiedAt = new Date().toISOString();
+    verifiedPhones[challenge.uid] = {
+      uid: challenge.uid,
+      phoneHash: hashPhoneStable(challenge.phone),
+      maskedPhone: challenge.maskedPhone,
+      phone: challenge.phone,
+      email: challenge.email,
+      verified: true,
+      verifiedAt,
+    };
+    saveVerifiedPhonesAtomic();
+    adminSub.upsertDirectoryFromPhone({
+      uid: challenge.uid,
+      maskedPhone: challenge.maskedPhone,
+      email: challenge.email,
+      verified: true,
+      verifiedAt,
+    });
+
+    res.json({
+      ok: true,
+      email: challenge.email,
+      maskedPhone: challenge.maskedPhone,
+      phoneVerified: true,
     });
   });
 
@@ -598,6 +1227,7 @@ async function startServer() {
     }
 
     let uid: string | undefined;
+    let email: string | undefined;
     if (purpose === 'super_admin_login') {
       if (normalizedPhone !== SUPER_ADMIN_PHONE) {
         res.status(403).json({ error: 'This mobile number is not authorized for Super Admin access.' });
@@ -607,9 +1237,27 @@ async function startServer() {
       try {
         const user = await verifyFirebaseIdToken(req.headers.authorization);
         uid = user.uid;
+        email = user.email;
       } catch (err) {
         res.status(401).json({ error: err instanceof Error ? err.message : 'Please sign in first.' });
         return;
+      }
+      const existingOwner = findAccountByPhone(normalizedPhone);
+      if (normalizedPhone === SUPER_ADMIN_PHONE || (existingOwner && existingOwner.uid !== uid)) {
+        res.status(409).json({ error: 'This mobile number is already linked to another account. One mobile number can only create one account.' });
+        return;
+      }
+      const currentUserRec = verifiedPhones[uid!];
+      if (currentUserRec?.verified && currentUserRec.phone && currentUserRec.phone !== normalizedPhone) {
+        res.status(409).json({ error: 'This account already has a verified mobile number linked.' });
+        return;
+      }
+      if (email) {
+        const existingEmailOwner = findAccountByEmail(email);
+        if (existingEmailOwner && existingEmailOwner.uid !== uid) {
+          res.status(409).json({ error: 'This email address is already linked to another account. One email can only create one account.' });
+          return;
+        }
       }
     }
 
@@ -628,7 +1276,7 @@ async function startServer() {
       return;
     }
 
-    if (!BULKSMSBD_CONFIGURED) {
+    if (!getBulkSmsConfig().configured) {
       res.status(503).json({
         error:
           'BulkSMSBD SMS gateway is not configured on the server. Add BULKSMSBD_API_KEY and BULKSMSBD_SENDER_ID in Settings -> Secrets.',
@@ -639,15 +1287,17 @@ async function startServer() {
     const otpCode = String(crypto.randomInt(100000, 1000000));
     const message =
       purpose === 'super_admin_login'
-        ? `Your ClipSave Super Admin OTP is ${otpCode}. Valid for 5 minutes. Do not share this code.`
-        : `Your ClipSave verification OTP is ${otpCode}. Valid for 5 minutes.`;
+        ? `Your ClipSave OTP is ${otpCode}`
+        : `Your ClipSave OTP is ${otpCode}`;
 
+    let smsMessageId: string | undefined;
     try {
       const smsRes = await sendBulkSmsBd(normalizedPhone, message);
       if (!smsRes.ok) {
         res.status(502).json({ error: smsRes.error || 'Failed to send SMS OTP.' });
         return;
       }
+      smsMessageId = smsRes.messageId;
     } catch {
       res.status(502).json({ error: 'Could not reach BulkSMSBD SMS service.' });
       return;
@@ -658,6 +1308,7 @@ async function startServer() {
       otpHash: hashValue(`${key}:${otpCode}`),
       purpose,
       uid,
+      email,
       phone: normalizedPhone,
       expiresAt: now + 5 * 60_000,
       attempts: 0,
@@ -669,6 +1320,7 @@ async function startServer() {
       ok: true,
       maskedPhone: maskPhone(normalizedPhone),
       expiresInSec: 300,
+      ...(smsMessageId ? { messageId: smsMessageId } : {}),
     });
   });
 
@@ -724,6 +1376,13 @@ async function startServer() {
     const candidateHash = hashValue(`${key}:${otp}`);
     if (!timingSafeHexEqual(entry.otpHash, candidateHash)) {
       entry.attempts += 1;
+      if (purpose === 'super_admin_login') {
+        adminSub.recordFailedLogin(
+          maskPhone(normalizedPhone),
+          (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || 'local',
+          'Invalid Super Admin OTP attempt'
+        );
+      }
       if (entry.attempts >= 5) {
         otpStore.delete(key);
         res.status(401).json({ error: 'Wrong OTP. Maximum attempts reached; request a new OTP.' });
@@ -737,7 +1396,8 @@ async function startServer() {
     otpStore.delete(key);
 
     if (purpose === 'super_admin_login') {
-      const { token, expiresAt } = createSuperAdminToken(normalizedPhone);
+      const { token, expiresAt, jti } = createSuperAdminToken(normalizedPhone);
+      adminSub.recordSessionStart(jti, maskPhone(normalizedPhone), req);
       res.json({
         ok: true,
         role: 'super_admin',
@@ -750,13 +1410,53 @@ async function startServer() {
 
     // Creator mobile verification
     const maskedPhone = maskPhone(normalizedPhone);
+    const verifiedAt = new Date().toISOString();
+    let userEmail = verifiedPhones[uid!]?.email;
+    let emailVerifiedNow = false;
+    try {
+      const u = await verifyFirebaseIdToken(req.headers.authorization);
+      if (!userEmail) userEmail = u.email;
+      emailVerifiedNow = u.emailVerified;
+    } catch {
+      // ignore
+    }
+    const existingOwnerAtVerify = findAccountByPhone(normalizedPhone);
+    if (normalizedPhone === SUPER_ADMIN_PHONE || (existingOwnerAtVerify && existingOwnerAtVerify.uid !== uid!)) {
+      res.status(409).json({ error: 'This mobile number is already linked to another account.' });
+      return;
+    }
+    const cleanVerifiedEmail = String(userEmail || '').trim().toLowerCase();
+    if (cleanVerifiedEmail) {
+      const existingEmailOwner = findAccountByEmail(cleanVerifiedEmail);
+      if (existingEmailOwner && existingEmailOwner.uid !== uid!) {
+        res.status(409).json({ error: 'This email address is already linked to another account.' });
+        return;
+      }
+    }
+    const existingSelf = verifiedPhones[uid!];
+    if (existingSelf?.verified && existingSelf.phone && existingSelf.phone !== normalizedPhone) {
+      res.status(409).json({ error: 'This account already has a verified mobile number linked.' });
+      return;
+    }
     verifiedPhones[uid!] = {
       uid: uid!,
-      phoneHash: hashValue(`phone:${normalizedPhone}`),
+      phoneHash: hashPhoneStable(normalizedPhone),
       maskedPhone,
-      verifiedAt: new Date().toISOString(),
+      phone: normalizedPhone,
+      email: cleanVerifiedEmail || undefined,
+      emailHash: cleanVerifiedEmail ? hashEmailStable(cleanVerifiedEmail) : undefined,
+      verified: true,
+      verifiedAt,
     };
     saveVerifiedPhonesAtomic();
+    adminSub.upsertDirectoryFromPhone({
+      uid: uid!,
+      maskedPhone,
+      email: userEmail || undefined,
+      verified: true,
+      verifiedAt,
+      emailVerified: emailVerifiedNow,
+    });
 
     res.json({
       ok: true,
@@ -781,14 +1481,24 @@ async function startServer() {
       }
     }
 
+    const dirStats = adminSub.getDirectoryStats();
     res.json({
       storage: buildStorageStats(),
-      verifiedCreatorsCount: Object.keys(verifiedPhones).length,
-      bulksmsConfigured: BULKSMSBD_CONFIGURED,
+      verifiedCreatorsCount: dirStats.verifiedChannelOwners,
+      phoneVerifiedCount: Object.values(verifiedPhones).filter((v) => v.verified !== false).length,
+      totalUsersCount: dirStats.totalUsers,
+      regularUsersCount: dirStats.regularUsers,
+      verifiedChannelsCount: dirStats.verifiedChannels,
+      bulksmsConfigured: getBulkSmsConfig().configured,
       r2Configured: R2_CONFIGURED,
       rtmpConfigured: RTMP_CONFIGURED,
       adsenseConfigured: ADSENSE_CONFIGURED,
       superAdminMaskedPhone: maskPhone(SUPER_ADMIN_PHONE),
+      activeSessionsCount: adminSub.getActiveSessionsCount(),
+      securityAlertsCount: adminSub.getSecurityAlertsCount(),
+      backupsCount: adminSub.getBackupsCount(),
+      uptimeSec: Math.round(process.uptime()),
+      controls: adminSub.getPlatformState().controls,
     });
   });
 
@@ -849,19 +1559,33 @@ async function startServer() {
       return;
     }
 
+    // Enforce global platform controls (uploads & emergency lockdown)
+    const liveControls = adminSub.getPlatformState().controls;
+    if (!user.isAdmin && (liveControls.emergencyLockdown || liveControls.temporaryShutdown)) {
+      res.status(503).json({ error: 'Platform uploads are temporarily locked by the administrator.' });
+      return;
+    }
+    if (kindParam === 'video' && !user.isAdmin && !liveControls.uploadEnabled) {
+      res.status(403).json({ error: 'Video uploading is currently disabled by the administrator.' });
+      return;
+    }
+
     // Enforce both email & mobile verification before publishing videos (admins exempt)
     if (kindParam === 'video' && !user.isAdmin) {
       if (!user.emailVerified) {
         res.status(403).json({ error: 'Please verify your email address before uploading videos.' });
         return;
       }
-      if (!verifiedPhones[user.uid]) {
+      if (!verifiedPhones[user.uid] || verifiedPhones[user.uid].verified === false) {
         res.status(403).json({ error: 'Please verify your mobile number via SMS OTP before uploading videos.' });
         return;
       }
     }
 
-    const maxSize = MAX_BYTES[kindParam];
+    const maxSize =
+      kindParam === 'video'
+        ? Math.min(MAX_BYTES.video, adminSub.getEffectiveMaxVideoBytes())
+        : MAX_BYTES[kindParam];
     const contentLength = Number(req.headers['content-length'] || 0);
     if (contentLength > maxSize) {
       res.status(413).json({
@@ -1100,6 +1824,20 @@ async function startServer() {
       if (filePath && fs.existsSync(filePath)) fs.unlinkSync(filePath);
       delete manifest[fileId];
       saveManifestAtomic();
+      if (sa || user?.isAdmin) {
+        adminSub.appendAudit({
+          actorId: sa ? 'primary-super-admin' : user!.uid,
+          actorRole: sa ? 'super_admin' : 'admin',
+          actorLabel: sa ? `Super Admin (${sa.phoneMasked})` : user!.email || user!.uid,
+          action: 'storage_file_deleted',
+          targetType: kind,
+          targetId: fileId,
+          previousValue: entry.originalName || fileId,
+          newValue: 'deleted',
+          ip: (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || 'local',
+          status: 'success',
+        });
+      }
       res.json({ deleted: true, fileId });
     } catch {
       res.status(500).json({ error: 'Failed to delete stored file.' });
@@ -1114,7 +1852,7 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
+    const distDir = path.resolve(ROOT_DIR, 'dist');
     app.use(express.static(distDir, { index: false }));
     app.get('*', (_req, res) => {
       res.sendFile(path.resolve(distDir, 'index.html'));

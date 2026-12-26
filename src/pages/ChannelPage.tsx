@@ -1,15 +1,31 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   BadgeCheck,
+  BarChart2,
   Bell,
   Camera,
+  ChevronDown,
+  ChevronUp,
+  Film,
+  Globe,
   Heart,
   ImagePlus,
   Loader2,
   LogOut,
+  Moon,
+  MoreVertical,
+  Pencil,
+  PlaySquare,
   Plus,
   Radio,
+  Search,
+  Share2,
+  ShieldAlert,
+  Sun,
   Trash2,
+  Users,
+  UsersRound,
 } from 'lucide-react';
 import {
   collection,
@@ -29,7 +45,7 @@ import { VerificationGate } from '../components/VerificationGate';
 import { VideoCard } from '../components/VideoCard';
 import { mapChannelDoc, mapVideoDoc, tsToMs, useApp } from '../context/AppContext';
 import { db } from '../lib/firebase';
-import { formatRelativeTime } from '../lib/format';
+import { formatCompactNumber, formatRelativeTime } from '../lib/format';
 import { uploadMediaFile } from '../lib/storage';
 import type { Channel, CommunityPost, NotifyMode, VideoRecord } from '../types/media';
 
@@ -38,7 +54,7 @@ interface ChannelPageProps {
   onNavigate: (to: string) => void;
 }
 
-type ChannelTab = 'videos' | 'shorts' | 'live' | 'playlists' | 'community' | 'about';
+type ChannelTab = 'home' | 'videos' | 'shorts' | 'posts' | 'live' | 'playlists' | 'about';
 
 export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate }) => {
   const {
@@ -57,13 +73,22 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
     notify,
     tr,
     lang,
+    setLang,
+    theme,
+    setTheme,
   } = useApp();
 
   const [channel, setChannel] = useState<Channel | null>(null);
   const [channelVideos, setChannelVideos] = useState<VideoRecord[]>([]);
   const [posts, setPosts] = useState<CommunityPost[]>([]);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<ChannelTab>('videos');
+  const [tab, setTab] = useState<ChannelTab>('home');
+
+  // Mobile header controls
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [mobileSearchText, setMobileSearchText] = useState('');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [verifyExpanded, setVerifyExpanded] = useState(false);
 
   // Edit channel state
   const [editing, setEditing] = useState(false);
@@ -82,30 +107,112 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
   const [posting, setPosting] = useState(false);
 
   const isOwner = Boolean(user && user.uid === channelUid);
+  const needsVerification = Boolean(isOwner && !isAdmin && user && (!user.emailVerified || !phoneVerified));
   const subEntry = subscriptions.find((s) => s.channelUid === channelUid);
+
+  const [privateBlocked, setPrivateBlocked] = useState(false);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
-    Promise.all([
-      getDoc(doc(db, 'channels', channelUid)),
-      getDocs(query(collection(db, 'videos'), where('ownerUid', '==', channelUid))),
-      getDocs(query(collection(db, 'communityPosts'), where('ownerUid', '==', channelUid))).catch(() => null),
-    ])
-      .then(([chSnap, vSnap, pSnap]) => {
+    setPrivateBlocked(false);
+
+    const load = async () => {
+      try {
+        let resolvedChannel: Channel | null = null;
+        let deniedByRules = false;
+
+        try {
+          const chSnap = await getDoc(doc(db, 'channels', channelUid));
+          if (chSnap.exists()) {
+            resolvedChannel = mapChannelDoc(chSnap.id, chSnap.data() as Record<string, unknown>);
+          }
+        } catch {
+          deniedByRules = true;
+        }
+
+        // Fall back to server verified-only public directory when Firestore blocks, record is missing, or owner verified via email+phone
+        if ((!resolvedChannel || !resolvedChannel.verified) && ((!isOwner && !isAdmin) || deniedByRules || !resolvedChannel)) {
+          try {
+            const resp = await fetch(`/api/public/channels/${encodeURIComponent(channelUid)}`);
+            if (resp.ok) {
+              const data = (await resp.json()) as { channel?: Record<string, unknown> };
+              if (data.channel) {
+                const c = data.channel;
+                if (resolvedChannel) {
+                  resolvedChannel = {
+                    ...resolvedChannel,
+                    verified: Boolean(resolvedChannel.verified || c.verified || c.ownerVerified),
+                    ownerVerified: Boolean(c.ownerVerified || c.verified || resolvedChannel.verified),
+                    accountType: 'channel_owner',
+                  };
+                } else {
+                  resolvedChannel = {
+                    uid: String(c.uid || channelUid),
+                    name: String(c.name || 'Channel'),
+                    handle: String(c.handle || ''),
+                    description: String(c.description || ''),
+                    avatarUrl: c.avatarUrl ? String(c.avatarUrl) : undefined,
+                    bannerUrl: c.bannerUrl ? String(c.bannerUrl) : undefined,
+                    subscribersCount: Number(c.subscribersCount || 0),
+                    videosCount: Number(c.videosCount || 0),
+                    verified: Boolean(c.verified || c.ownerVerified),
+                    ownerVerified: Boolean(c.ownerVerified || c.verified),
+                    accountType: 'channel_owner',
+                    source: 'server_directory',
+                  };
+                }
+              }
+            }
+          } catch {
+            // keep resolvedChannel as-is
+          }
+        }
+
         if (!active) return;
-        if (chSnap.exists()) {
-          const ch = mapChannelDoc(chSnap.id, chSnap.data() as Record<string, unknown>);
-          setChannel(ch);
-          setEditName(ch.name);
-          setEditHandle(ch.handle);
-          setEditBio(ch.description);
+
+        // Enforce strict privacy: unverified/non-public channels cannot be viewed by other users
+        const isPublicVerified = Boolean(resolvedChannel && (resolvedChannel.verified || resolvedChannel.ownerVerified));
+        if (!isOwner && !isAdmin) {
+          if (!resolvedChannel) {
+            if (deniedByRules) setPrivateBlocked(true);
+            setChannel(null);
+            setChannelVideos([]);
+            setPosts([]);
+            return;
+          }
+          if (!isPublicVerified) {
+            setPrivateBlocked(true);
+            setChannel(null);
+            setChannelVideos([]);
+            setPosts([]);
+            return;
+          }
+        }
+
+        if (resolvedChannel) {
+          setChannel(resolvedChannel);
+          setEditName(resolvedChannel.name);
+          setEditHandle(resolvedChannel.handle);
+          setEditBio(resolvedChannel.description);
         } else {
           setChannel(null);
         }
-        const loadedVideos = vSnap.docs
+
+        const [vSnap, pSnap] = await Promise.all([
+          getDocs(
+            isOwner || isAdmin
+              ? query(collection(db, 'videos'), where('ownerUid', '==', channelUid))
+              : query(collection(db, 'videos'), where('ownerUid', '==', channelUid), where('visibility', '==', 'public'))
+          ).catch(() => null),
+          getDocs(query(collection(db, 'communityPosts'), where('ownerUid', '==', channelUid))).catch(() => null),
+        ]);
+
+        if (!active) return;
+
+        const loadedVideos = (vSnap?.docs || [])
           .map((d) => mapVideoDoc(d.id, d.data() as Record<string, unknown>))
-          .filter((v) => v.visibility === 'public' || isOwner || isAdmin)
+          .filter((v) => (isOwner || isAdmin) ? true : (v.visibility === 'public' && !v.softDeleted))
           .sort((a, b) => b.createdAtMs - a.createdAtMs);
         setChannelVideos(loadedVideos);
 
@@ -127,15 +234,18 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
           })
           .sort((a, b) => b.createdAtMs - a.createdAtMs);
         setPosts(loadedPosts);
-      })
-      .finally(() => {
+      } finally {
         if (active) setLoading(false);
-      });
+      }
+    };
+
+    void load();
     return () => { active = false; };
   }, [channelUid, isAdmin, isOwner]);
 
   const regularVideos = useMemo(() => channelVideos.filter((v) => !v.isShort), [channelVideos]);
   const shortVideos = useMemo(() => channelVideos.filter((v) => v.isShort), [channelVideos]);
+  const forYouVideos = useMemo(() => channelVideos.slice(0, 12), [channelVideos]);
   const chLive = useMemo(() => liveStreams.filter((s) => s.ownerUid === channelUid), [channelUid, liveStreams]);
   const chPlaylists = useMemo(() => playlists.filter((p) => p.ownerUid === channelUid), [channelUid, playlists]);
 
@@ -159,10 +269,38 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
     }
   };
 
+  const handleShareChannel = async () => {
+    setMenuOpen(false);
+    const url = `${window.location.origin}/channel/${encodeURIComponent(channelUid)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      notify(tr('copiedLink'), 'success');
+    } catch {
+      notify(url, 'info');
+    }
+  };
+
+  const handleBack = () => {
+    if (window.history.length > 1) {
+      window.history.back();
+    } else {
+      onNavigate('/');
+    }
+  };
+
+  const handleMobileSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = mobileSearchText.trim();
+    if (!q) return;
+    setMobileSearchOpen(false);
+    onNavigate(`/search?q=${encodeURIComponent(q)}`);
+  };
+
   const handleCreatePost = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !channel || !postText.trim()) return;
     if (!isAdmin && (!user.emailVerified || !phoneVerified)) {
+      setVerifyExpanded(true);
       notify(tr('creatorVerifyDesc'), 'info');
       return;
     }
@@ -230,79 +368,267 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
     return <div className="p-10 text-center text-sm text-neutral-500">{tr('loading')}</div>;
   }
 
+  if (privateBlocked) {
+    return (
+      <div className="max-w-lg mx-auto px-6 py-20 text-center space-y-3">
+        <div className="w-12 h-12 mx-auto rounded-2xl bg-neutral-100 dark:bg-neutral-800 flex items-center justify-center text-neutral-500">
+          <ShieldAlert className="w-6 h-6" />
+        </div>
+        <h2 className="text-lg font-bold text-neutral-900 dark:text-white">
+          {lang === 'bn' ? 'প্রাইভেট বা ভেরিফাই না করা অ্যাকাউন্ট' : 'Private or Unverified Channel'}
+        </h2>
+        <p className="text-sm text-neutral-500 dark:text-neutral-400">
+          {lang === 'bn'
+            ? 'এই অ্যাকাউন্ট/চ্যানেলটি প্রাইভেট বা এখনো ভেরিফাই করা হয়নি। শুধুমাত্র মালিক এবং ভেরিফাইড চ্যানেলই সবার জন্য উন্মুক্ত থাকে।'
+            : 'This account or channel is private or has not been verified yet. Only verified channel owners are publicly visible.'}
+        </p>
+        <button
+          type="button"
+          onClick={() => onNavigate('/')}
+          className="mt-2 h-9 px-5 rounded-full bg-neutral-950 dark:bg-white text-white dark:text-neutral-950 text-xs font-semibold cursor-pointer"
+        >
+          {lang === 'bn' ? 'হোমে ফিরে যান' : 'Back to Home'}
+        </button>
+      </div>
+    );
+  }
+
   if (!channel) {
     return <div className="p-16 text-center text-sm text-neutral-500">{tr('channelNotFound')}</div>;
   }
 
+  const bioText = channel.description?.trim() || (lang === 'bn' ? `${channel.name}-এ স্বাগতম!` : `Welcome to ${channel.name}!`);
+
   return (
-    <div className="max-w-6xl mx-auto pb-12">
-      {/* Banner */}
-      <div className="relative h-36 sm:h-52 md:h-60 bg-neutral-200 dark:bg-neutral-800 md:rounded-b-2xl overflow-hidden">
-        <img src={channel.bannerUrl || defaultBanner} alt={channel.name} className="w-full h-full object-cover" />
-        {isOwner && (
+    <div className="max-w-5xl mx-auto pb-8 bg-white dark:bg-[#0F0F0F]">
+      {/* Mobile Native-Style Channel Top Bar (<-  Search  More) */}
+      <div className="md:hidden sticky top-0 z-30 h-13 px-2 bg-white/95 dark:bg-[#0F0F0F]/95 backdrop-blur-sm flex items-center justify-between gap-2">
+        {mobileSearchOpen ? (
+          <form onSubmit={handleMobileSearchSubmit} className="flex items-center gap-2 w-full px-1">
+            <button
+              type="button"
+              onClick={() => setMobileSearchOpen(false)}
+              className="w-10 h-10 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-center shrink-0 cursor-pointer"
+              aria-label={tr('close')}
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <input
+              type="text"
+              autoFocus
+              value={mobileSearchText}
+              onChange={(e) => setMobileSearchText(e.target.value)}
+              placeholder={tr('searchPlaceholder')}
+              className="flex-1 h-9 px-4 rounded-full bg-neutral-100 dark:bg-neutral-800 text-sm outline-none focus:ring-2 focus:ring-rose-500"
+            />
+            <button
+              type="submit"
+              className="w-10 h-10 rounded-full bg-neutral-100 dark:bg-neutral-800 flex items-center justify-center shrink-0 cursor-pointer"
+              aria-label={tr('searchBtn')}
+            >
+              <Search className="w-4 h-4" />
+            </button>
+          </form>
+        ) : (
           <>
             <button
               type="button"
-              disabled={uploadingAsset}
-              onClick={() => bannerRef.current?.click()}
-              className="absolute bottom-3 right-3 h-9 px-3 rounded-full bg-black/65 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              onClick={handleBack}
+              className="w-10 h-10 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-center text-neutral-950 dark:text-white cursor-pointer"
+              aria-label={lang === 'bn' ? 'পেছনে যান' : 'Go back'}
             >
-              <Camera className="w-3.5 h-3.5" />
-              {tr('uploadBanner')}
+              <ArrowLeft className="w-6 h-6 stroke-[2]" />
             </button>
-            <input ref={bannerRef} type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleAssetUpload(f, 'banner'); }} />
+
+            <div className="flex items-center gap-1 relative">
+              <button
+                type="button"
+                onClick={() => setMobileSearchOpen(true)}
+                className="w-10 h-10 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-center text-neutral-950 dark:text-white cursor-pointer"
+                aria-label={tr('searchBtn')}
+              >
+                <Search className="w-5 h-5 stroke-[2]" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setMenuOpen((v) => !v)}
+                className="w-10 h-10 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-center text-neutral-950 dark:text-white cursor-pointer"
+                aria-label="More options"
+              >
+                <MoreVertical className="w-5 h-5 stroke-[2]" />
+              </button>
+
+              {menuOpen && (
+                <>
+                  <div className="fixed inset-0 z-40" onClick={() => setMenuOpen(false)} />
+                  <div className="absolute right-0 top-11 z-50 w-52 rounded-2xl bg-white dark:bg-[#1A1A1A] border border-neutral-200 dark:border-neutral-800 shadow-xl py-1.5 text-sm overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => void handleShareChannel()}
+                      className="w-full px-4 py-2.5 flex items-center gap-3 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-left cursor-pointer"
+                    >
+                      <Share2 className="w-4 h-4" />
+                      <span>{tr('share')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLang(lang === 'bn' ? 'en' : 'bn');
+                        setMenuOpen(false);
+                      }}
+                      className="w-full px-4 py-2.5 flex items-center gap-3 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-left cursor-pointer"
+                    >
+                      <Globe className="w-4 h-4" />
+                      <span>{lang === 'bn' ? 'English' : 'বাংলা'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTheme(theme === 'dark' ? 'light' : 'dark');
+                        setMenuOpen(false);
+                      }}
+                      className="w-full px-4 py-2.5 flex items-center gap-3 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-left cursor-pointer"
+                    >
+                      {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+                      <span>{theme === 'dark' ? tr('lightMode') : tr('darkMode')}</span>
+                    </button>
+                    {isOwner && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          void signOutUser();
+                        }}
+                        className="w-full px-4 py-2.5 flex items-center gap-3 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-left text-rose-600 cursor-pointer border-t border-neutral-100 dark:border-neutral-800"
+                      >
+                        <LogOut className="w-4 h-4" />
+                        <span>{tr('signOut')}</span>
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
           </>
         )}
       </div>
 
-      {/* Header */}
-      <div className="px-4 sm:px-6 pt-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-4 min-w-0">
-          <div className="relative w-20 h-20 sm:w-24 sm:h-24 rounded-full overflow-hidden bg-rose-600 text-white text-2xl font-bold flex items-center justify-center shrink-0 ring-4 ring-white dark:ring-[#0F0F0F] -mt-8">
-            {channel.avatarUrl ? <img src={channel.avatarUrl} alt={channel.name} className="w-full h-full object-cover" /> : channel.name.charAt(0).toUpperCase()}
+      {/* Inset Rounded Banner */}
+      <div className="px-4 sm:px-6 pt-1 md:pt-5">
+        <div className="relative h-28 sm:h-44 md:h-52 rounded-xl sm:rounded-2xl overflow-hidden bg-neutral-200 dark:bg-neutral-800">
+          <img src={channel.bannerUrl || defaultBanner} alt={channel.name} className="w-full h-full object-cover" />
+          {isOwner && (
+            <>
+              <button
+                type="button"
+                disabled={uploadingAsset}
+                onClick={() => bannerRef.current?.click()}
+                className="w-8 h-8 rounded-full bg-black/55 hover:bg-black/75 text-white inline-flex items-center justify-center cursor-pointer transition absolute bottom-2 right-2"
+                aria-label={tr('uploadBanner')}
+                title={tr('uploadBanner')}
+              >
+                <Camera className="w-4 h-4" />
+              </button>
+              <input ref={bannerRef} type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleAssetUpload(f, 'banner'); }} />
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Clean Side-by-Side Avatar + Identity Section */}
+      <div className="px-4 sm:px-6 pt-4">
+        <div className="flex items-start gap-3.5 sm:gap-5">
+          <div className="relative w-[72px] h-[72px] sm:w-24 sm:h-24 rounded-full overflow-hidden bg-rose-600 text-white text-2xl sm:text-3xl font-bold flex items-center justify-center shrink-0 ring-1 ring-neutral-200/80 dark:ring-neutral-800">
+            {channel.avatarUrl ? (
+              <img src={channel.avatarUrl} alt={channel.name} className="w-full h-full object-cover" />
+            ) : (
+              channel.name.charAt(0).toUpperCase()
+            )}
             {isOwner && (
               <button
                 type="button"
                 disabled={uploadingAsset}
                 onClick={() => avatarRef.current?.click()}
                 className="absolute inset-0 bg-black/40 opacity-0 hover:opacity-100 flex items-center justify-center text-white cursor-pointer transition"
+                aria-label={tr('uploadAvatar')}
               >
                 <Camera className="w-5 h-5" />
               </button>
             )}
             <input ref={avatarRef} type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleAssetUpload(f, 'avatar'); }} />
           </div>
-          <div className="min-w-0">
-            <h1 className="text-xl sm:text-2xl font-bold flex items-center gap-1.5 truncate">
-              {channel.name}
+
+          <div className="min-w-0 flex-1 pt-0.5 space-y-1.5">
+            <h1 className="text-[22px] sm:text-3xl font-extrabold leading-[1.15] tracking-tight text-neutral-950 dark:text-white flex items-center gap-1.5">
+              <span className="line-clamp-2">{channel.name}</span>
               {channel.verified && <BadgeCheck className="w-5 h-5 text-sky-500 shrink-0" />}
             </h1>
-            <p className="text-xs sm:text-sm text-neutral-500">
-              @{channel.handle} · {channel.subscribersCount} {tr('subscribers')} · {channelVideos.length} {tr('videos')}
-            </p>
+            <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 text-[13px] text-neutral-700 dark:text-neutral-300 font-medium">
+              <span className="truncate">@{channel.handle}</span>
+              <span className="inline-flex items-center gap-1 tabular-nums text-neutral-600 dark:text-neutral-400">
+                <Users className="w-3.5 h-3.5" />
+                {formatCompactNumber(channel.subscribersCount)}
+              </span>
+              <span className="inline-flex items-center gap-1 tabular-nums text-neutral-600 dark:text-neutral-400">
+                <PlaySquare className="w-3.5 h-3.5" />
+                {formatCompactNumber(channelVideos.length)}
+              </span>
+            </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          {isOwner ? (
-            <>
-              <button type="button" onClick={() => setEditing((v) => !v)} className="h-9 px-4 rounded-full bg-neutral-100 dark:bg-neutral-800 text-xs sm:text-sm font-semibold cursor-pointer">
-                {tr('editChannel')}
+        {/* Concise Description Preview with inline ...more */}
+        <button
+          type="button"
+          onClick={() => setTab('about')}
+          className="mt-3 w-full text-left flex items-baseline gap-1 text-[13.5px] text-neutral-600 dark:text-neutral-400 leading-snug cursor-pointer"
+        >
+          <span className="truncate">{bioText}</span>
+          <span className="font-semibold text-neutral-950 dark:text-white shrink-0">
+            {lang === 'bn' ? '...আরও' : '...more'}
+          </span>
+        </button>
+
+        {/* Action Buttons matching reference (2-col pills + full-width Community pill) */}
+        {isOwner ? (
+          <div className="mt-4 space-y-2.5 sm:max-w-lg">
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => onNavigate('/studio')}
+                className="h-10 px-4 rounded-full bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-950 dark:text-white text-[13.5px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+              >
+                <BarChart2 className="w-4 h-4 shrink-0" />
+                <span className="truncate">{lang === 'bn' ? 'অ্যানালিটিক্স' : 'Analytics'}</span>
               </button>
-              <button type="button" onClick={() => onNavigate('/studio')} className="h-9 px-4 rounded-full bg-rose-600 text-white text-xs sm:text-sm font-semibold cursor-pointer">
-                {tr('navStudio')}
+              <button
+                type="button"
+                onClick={() => setEditing((v) => !v)}
+                className="h-10 px-4 rounded-full bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-950 dark:text-white text-[13.5px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+              >
+                <Pencil className="w-4 h-4 shrink-0" />
+                <span className="truncate">{tr('editChannel')}</span>
               </button>
-              <button type="button" onClick={() => void signOutUser()} className="w-9 h-9 rounded-full bg-neutral-100 dark:bg-neutral-800 flex items-center justify-center cursor-pointer" title={tr('signOut')}>
-                <LogOut className="w-4 h-4" />
-              </button>
-            </>
-          ) : (
-            <>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTab('posts')}
+              className="w-full h-10 px-4 rounded-full bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-950 dark:text-white text-[13.5px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+            >
+              <UsersRound className="w-4 h-4 shrink-0" />
+              <span>{tr('tabCommunity')}</span>
+            </button>
+          </div>
+        ) : (
+          <div className="mt-4 space-y-2.5 sm:max-w-lg">
+            <div className="flex items-center gap-2.5">
               <button
                 type="button"
                 onClick={() => void toggleSubscribe({ uid: channel.uid, name: channel.name, avatarUrl: channel.avatarUrl })}
-                className={`h-9 px-5 rounded-full text-sm font-semibold cursor-pointer ${
-                  isSubscribed(channel.uid) ? 'bg-neutral-200 dark:bg-neutral-800' : 'bg-neutral-950 dark:bg-white text-white dark:text-neutral-950'
+                className={`flex-1 h-10 px-5 rounded-full text-[13.5px] font-semibold cursor-pointer transition-colors ${
+                  isSubscribed(channel.uid)
+                    ? 'bg-neutral-100 dark:bg-neutral-800 text-neutral-950 dark:text-white'
+                    : 'bg-neutral-950 dark:bg-white text-white dark:text-neutral-950'
                 }`}
               >
                 {isSubscribed(channel.uid) ? tr('subscribed') : tr('subscribe')}
@@ -311,53 +637,105 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
                 <select
                   value={subEntry?.notifyMode || 'all'}
                   onChange={(e) => void updateSubscriptionNotifyMode(channel.uid, e.target.value as NotifyMode)}
-                  className="h-9 px-3 rounded-full bg-neutral-100 dark:bg-neutral-800 text-xs font-semibold cursor-pointer"
+                  className="h-10 px-3 rounded-full bg-neutral-100 dark:bg-neutral-800 text-xs font-semibold cursor-pointer"
                   aria-label={tr('notifications')}
                 >
-                  <option value="all">Bell: All</option>
-                  <option value="personalized">Bell: Personalized</option>
-                  <option value="none">Bell: Off</option>
+                  <option value="all">{lang === 'bn' ? 'বেল: সব' : 'Bell: All'}</option>
+                  <option value="personalized">{lang === 'bn' ? 'বেল: নির্বাচিত' : 'Bell: Personalized'}</option>
+                  <option value="none">{lang === 'bn' ? 'বেল: বন্ধ' : 'Bell: Off'}</option>
                 </select>
               )}
-            </>
-          )}
-        </div>
+              <button
+                type="button"
+                onClick={() => setTab('posts')}
+                className="h-10 px-4 rounded-full bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-[13.5px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors shrink-0"
+              >
+                <UsersRound className="w-4 h-4" />
+                <span>{tr('tabCommunity')}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Compact Collapsible Verification Strip (keeps channel page super clean by default) */}
+        {needsVerification && (
+          <div className="mt-3 sm:max-w-lg">
+            {!verifyExpanded ? (
+              <button
+                type="button"
+                onClick={() => setVerifyExpanded(true)}
+                className="w-full h-10 px-3.5 rounded-full bg-amber-50 dark:bg-amber-950/35 border border-amber-200/90 dark:border-amber-800/60 text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2 text-xs font-semibold cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2 min-w-0 truncate">
+                  <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span className="truncate">
+                    {lang === 'bn' ? 'ইমেইল ও মোবাইল ভেরিফিকেশন বাকি' : 'Verify email & mobile to publish'}
+                  </span>
+                </span>
+                <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300 shrink-0">
+                  {lang === 'bn' ? 'ভেরিফাই' : 'Verify'}
+                  <ChevronDown className="w-4 h-4" />
+                </span>
+              </button>
+            ) : (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setVerifyExpanded(false)}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 dark:text-amber-300 cursor-pointer"
+                >
+                  <ChevronUp className="w-4 h-4" />
+                  {lang === 'bn' ? 'ভেরিফিকেশন লুকান' : 'Hide verification'}
+                </button>
+                <VerificationGate />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Inline Channel Editor */}
+        {editing && isOwner && (
+          <form onSubmit={handleSaveChannel} className="mt-4 p-4 sm:p-5 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#141414] space-y-3 max-w-xl">
+            <input value={editName} onChange={(e) => setEditName(e.target.value)} required placeholder={tr('channelName')} className="w-full h-10 px-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm outline-none focus:ring-2 focus:ring-rose-500" />
+            <input value={editHandle} onChange={(e) => setEditHandle(e.target.value)} required placeholder={tr('channelHandle')} className="w-full h-10 px-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm outline-none focus:ring-2 focus:ring-rose-500" />
+            <textarea value={editBio} onChange={(e) => setEditBio(e.target.value)} rows={3} placeholder={tr('channelBio')} className="w-full p-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm resize-none outline-none focus:ring-2 focus:ring-rose-500" />
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => void signOutUser()}
+                className="h-9 px-3 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                {tr('signOut')}
+              </button>
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={() => setEditing(false)} className="h-9 px-3 text-sm cursor-pointer">{tr('cancel')}</button>
+                <button type="submit" className="h-9 px-4 rounded-xl bg-rose-600 text-white text-sm font-semibold cursor-pointer">{tr('saveChanges')}</button>
+              </div>
+            </div>
+          </form>
+        )}
       </div>
 
-      {isOwner && !isAdmin && (
-        <div className="px-4 sm:px-6 mt-4">
-          <VerificationGate />
-        </div>
-      )}
-
-      {editing && isOwner && (
-        <form onSubmit={handleSaveChannel} className="mx-4 sm:mx-6 mt-5 p-5 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#141414] space-y-3 max-w-xl">
-          <input value={editName} onChange={(e) => setEditName(e.target.value)} required placeholder={tr('channelName')} className="w-full h-10 px-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm" />
-          <input value={editHandle} onChange={(e) => setEditHandle(e.target.value)} required placeholder={tr('channelHandle')} className="w-full h-10 px-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm" />
-          <textarea value={editBio} onChange={(e) => setEditBio(e.target.value)} rows={3} placeholder={tr('channelBio')} className="w-full p-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm resize-none" />
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setEditing(false)} className="h-9 px-3 text-sm cursor-pointer">{tr('cancel')}</button>
-            <button type="submit" className="h-9 px-4 rounded-xl bg-rose-600 text-white text-sm font-semibold cursor-pointer">{tr('saveChanges')}</button>
-          </div>
-        </form>
-      )}
-
-      {/* Channel Tabs */}
-      <div className="mt-6 px-4 sm:px-6 border-b border-neutral-200 dark:border-neutral-800 flex items-center gap-6 overflow-x-auto no-scrollbar">
+      {/* Clean Underline Tabs matching reference (Home, Videos, Shorts, Posts, Live, Playlists, About) */}
+      <div className="mt-4 px-4 sm:px-6 border-b border-neutral-200/80 dark:border-neutral-800 flex items-center gap-6 overflow-x-auto no-scrollbar">
         {([
+          { id: 'home', label: lang === 'bn' ? 'হোম' : 'Home' },
           { id: 'videos', label: tr('tabVideos') },
           { id: 'shorts', label: tr('tabShorts') },
+          { id: 'posts', label: lang === 'bn' ? 'পোস্ট' : 'Posts' },
           { id: 'live', label: tr('tabLive') },
           { id: 'playlists', label: tr('tabPlaylists') },
-          { id: 'community', label: tr('tabCommunity') },
           { id: 'about', label: tr('tabAbout') },
         ] as const).map((item) => (
           <button
             key={item.id}
             type="button"
             onClick={() => setTab(item.id)}
-            className={`py-3 text-sm font-semibold border-b-2 whitespace-nowrap cursor-pointer transition ${
-              tab === item.id ? 'border-rose-600 text-rose-600' : 'border-transparent text-neutral-500 hover:text-neutral-900 dark:hover:text-white'
+            className={`py-2.5 text-[15px] font-semibold border-b-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              tab === item.id
+                ? 'border-neutral-950 dark:border-white text-neutral-950 dark:text-white'
+                : 'border-transparent text-neutral-500 hover:text-neutral-900 dark:hover:text-white'
             }`}
           >
             {item.label}
@@ -366,12 +744,86 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
       </div>
 
       {/* Tab Body */}
-      <div className="px-4 sm:px-6 py-6">
+      <div className="px-4 sm:px-6 py-5">
+        {tab === 'home' && (
+          forYouVideos.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-neutral-200 dark:border-neutral-800 px-5 py-10 text-center space-y-3">
+              <p className="text-sm text-neutral-500">{tr('noChannelVideos')}</p>
+              {isOwner && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/upload')}
+                  className="h-9 px-5 rounded-full bg-neutral-950 dark:bg-white text-white dark:text-neutral-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  {tr('upload')}
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-6">
+              <section className="space-y-3">
+                <h2 className="text-[19px] font-extrabold tracking-tight text-neutral-950 dark:text-white">
+                  {lang === 'bn' ? 'আপনার জন্য' : 'For you'}
+                </h2>
+                <div className="flex gap-3 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0 pb-1">
+                  {forYouVideos.map((v) => (
+                    <button
+                      key={v.videoId}
+                      type="button"
+                      onClick={() => onNavigate(v.isShort ? `/shorts?id=${encodeURIComponent(v.videoId)}` : `/watch/${encodeURIComponent(v.videoId)}`)}
+                      className="w-[52vw] max-w-[230px] sm:w-56 shrink-0 text-left group cursor-pointer"
+                    >
+                      <div className={`relative rounded-xl overflow-hidden bg-neutral-200 dark:bg-neutral-800 ${v.isShort ? 'aspect-[4/5]' : 'aspect-video'}`}>
+                        {v.thumbnailUrl ? (
+                          <img
+                            src={v.thumbnailUrl}
+                            alt={v.title}
+                            loading="lazy"
+                            className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-neutral-400">
+                            <Film className="w-7 h-7" />
+                          </div>
+                        )}
+                      </div>
+                      <p className="mt-2 text-[13.5px] font-semibold leading-snug line-clamp-2 text-neutral-950 dark:text-neutral-100">
+                        {v.title}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              {regularVideos.length > 0 && (
+                <section className="space-y-3">
+                  <h2 className="text-[17px] font-bold tracking-tight text-neutral-950 dark:text-white">
+                    {tr('tabVideos')}
+                  </h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 -mx-4 sm:mx-0">
+                    {regularVideos.slice(0, 6).map((v) => (
+                      <VideoCard
+                        key={v.videoId}
+                        video={v}
+                        verified={channel.verified}
+                        onOpen={(vid) => onNavigate(`/watch/${encodeURIComponent(vid.videoId)}`)}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+            </div>
+          )
+        )}
+
         {tab === 'videos' && (
           regularVideos.length === 0 ? (
-            <p className="text-sm text-neutral-500 py-10 text-center">{tr('noChannelVideos')}</p>
+            <div className="rounded-2xl border border-dashed border-neutral-200 dark:border-neutral-800 px-4 py-8 text-center text-sm text-neutral-500">
+              {tr('noChannelVideos')}
+            </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 -mx-4 sm:mx-0">
               {regularVideos.map((v) => (
                 <VideoCard key={v.videoId} video={v} verified={channel.verified} onOpen={(vid) => onNavigate(`/watch/${encodeURIComponent(vid.videoId)}`)} />
               ))}
@@ -381,9 +833,11 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
 
         {tab === 'shorts' && (
           shortVideos.length === 0 ? (
-            <p className="text-sm text-neutral-500 py-10 text-center">{tr('noShortsYet')}</p>
+            <div className="rounded-2xl border border-dashed border-neutral-200 dark:border-neutral-800 px-4 py-8 text-center text-sm text-neutral-500">
+              {tr('noShortsYet')}
+            </div>
           ) : (
-            <div className="flex flex-wrap gap-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
               {shortVideos.map((s) => (
                 <VideoCard key={s.videoId} video={s} variant="short" onOpen={(vid) => onNavigate(`/shorts?id=${encodeURIComponent(vid.videoId)}`)} />
               ))}
@@ -393,7 +847,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
 
         {tab === 'live' && (
           chLive.length === 0 ? (
-            <p className="text-sm text-neutral-500 py-10 text-center">{tr('noLiveStreams')}</p>
+            <div className="rounded-2xl border border-dashed border-neutral-200 dark:border-neutral-800 px-4 py-8 text-center text-sm text-neutral-500">
+              {tr('noLiveStreams')}
+            </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {chLive.map((s) => (
@@ -408,7 +864,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
 
         {tab === 'playlists' && (
           chPlaylists.length === 0 ? (
-            <p className="text-sm text-neutral-500 py-10 text-center">{tr('noPlaylistsYet')}</p>
+            <div className="rounded-2xl border border-dashed border-neutral-200 dark:border-neutral-800 px-4 py-8 text-center text-sm text-neutral-500">
+              {tr('noPlaylistsYet')}
+            </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {chPlaylists.map((pl) => (
@@ -421,7 +879,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
           )
         )}
 
-        {tab === 'community' && (
+        {tab === 'posts' && (
           <div className="max-w-2xl space-y-5">
             {isOwner && (
               <form onSubmit={handleCreatePost} className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#141414] p-4 space-y-3">
@@ -432,7 +890,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
                   required
                   maxLength={2000}
                   placeholder={lang === 'bn' ? 'দর্শকদের সাথে আপডেট শেয়ার করুন...' : 'Share an update with your subscribers...'}
-                  className="w-full p-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm resize-none"
+                  className="w-full p-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm resize-none outline-none focus:ring-2 focus:ring-rose-500"
                 />
                 {pollEnabled && (
                   <div className="space-y-2">
@@ -456,11 +914,11 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
                   <div className="flex items-center gap-2 text-xs">
                     <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-neutral-200 dark:bg-neutral-800 cursor-pointer font-medium">
                       <ImagePlus className="w-3.5 h-3.5" />
-                      <span>{postImage ? postImage.name : 'Image'}</span>
+                      <span className="truncate max-w-[140px]">{postImage ? postImage.name : (lang === 'bn' ? 'ছবি' : 'Image')}</span>
                       <input type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) setPostImage(f); }} />
                     </label>
                     <button type="button" onClick={() => setPollEnabled((v) => !v)} className={`h-8 px-3 rounded-lg font-medium cursor-pointer ${pollEnabled ? 'bg-rose-600 text-white' : 'bg-neutral-200 dark:bg-neutral-800'}`}>
-                      Poll
+                      {lang === 'bn' ? 'পোল' : 'Poll'}
                     </button>
                   </div>
                   <button type="submit" disabled={posting} className="h-9 px-5 rounded-full bg-rose-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60">
@@ -472,7 +930,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
             )}
 
             {posts.length === 0 ? (
-              <p className="text-sm text-neutral-500 py-6">{lang === 'bn' ? 'এখনো কোনো কমিউনিটি পোস্ট নেই।' : 'No community posts yet.'}</p>
+              <div className="rounded-2xl border border-dashed border-neutral-200 dark:border-neutral-800 px-4 py-8 text-center text-sm text-neutral-500">
+                {lang === 'bn' ? 'এখনো কোনো কমিউনিটি পোস্ট নেই।' : 'No community posts yet.'}
+              </div>
             ) : (
               posts.map((post) => {
                 const totalVotes = (post.pollCounts || []).reduce((a, b) => a + b, 0);
@@ -534,10 +994,12 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
 
         {tab === 'about' && (
           <div className="max-w-xl space-y-4 text-sm">
-            <p className="whitespace-pre-wrap leading-relaxed">{channel.description || tr('descPlaceholder')}</p>
-            <div className="flex items-center gap-4 text-xs text-neutral-500 pt-2 border-t border-neutral-200 dark:border-neutral-800">
-              <span className="inline-flex items-center gap-1"><Bell className="w-3.5 h-3.5" /> {channel.subscribersCount} {tr('subscribers')}</span>
-              <span>{channelVideos.length} {tr('videos')}</span>
+            <p className="whitespace-pre-wrap leading-relaxed text-neutral-800 dark:text-neutral-200">
+              {channel.description || bioText}
+            </p>
+            <div className="flex items-center gap-4 text-xs text-neutral-500 pt-3 border-t border-neutral-200 dark:border-neutral-800">
+              <span className="inline-flex items-center gap-1.5"><Bell className="w-3.5 h-3.5" /> {formatCompactNumber(channel.subscribersCount)} {tr('subscribers')}</span>
+              <span className="inline-flex items-center gap-1.5"><PlaySquare className="w-3.5 h-3.5" /> {channelVideos.length} {tr('videos')}</span>
             </div>
           </div>
         )}

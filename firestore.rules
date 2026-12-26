@@ -47,7 +47,7 @@ service cloud.firestore {
 
     function isValidUserProfile(data, uid) {
       return data.keys().hasAll(['uid', 'displayName', 'role', 'language', 'theme', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'role', 'language', 'theme', 'historyPaused', 'suspended', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'role', 'language', 'theme', 'historyPaused', 'suspended', 'banned', 'banReason', 'commentsDisabled', 'shortsDisabled', 'liveDisabled', 'createdAt', 'updatedAt'])
         && data.uid is string && data.uid == uid && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
         && (!('photoURL' in data) || isValidMediaUrl(data.photoURL, 500))
@@ -56,13 +56,18 @@ service cloud.firestore {
         && (data.theme == 'light' || data.theme == 'dark')
         && (!('historyPaused' in data) || data.historyPaused is bool)
         && (!('suspended' in data) || data.suspended is bool)
+        && (!('banned' in data) || data.banned is bool)
+        && (!('banReason' in data) || (data.banReason is string && data.banReason.size() <= 300))
+        && (!('commentsDisabled' in data) || data.commentsDisabled is bool)
+        && (!('shortsDisabled' in data) || data.shortsDisabled is bool)
+        && (!('liveDisabled' in data) || data.liveDisabled is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidChannel(data, uid) {
       return data.keys().hasAll(['uid', 'name', 'handle', 'description', 'subscribersCount', 'videosCount', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'name', 'handle', 'description', 'avatarUrl', 'bannerUrl', 'subscribersCount', 'videosCount', 'verified', 'suspended', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'handle', 'description', 'avatarUrl', 'bannerUrl', 'subscribersCount', 'videosCount', 'verified', 'suspended', 'monetized', 'monetizationStatus', 'shortsDisabled', 'liveDisabled', 'commentsDisabled', 'restrictionsNote', 'createdAt', 'updatedAt'])
         && data.uid is string && data.uid == uid && isValidId(data.uid)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.handle is string && data.handle.size() >= 2 && data.handle.size() <= 40 && data.handle.matches('^[a-z0-9_\\-]+$')
@@ -73,6 +78,12 @@ service cloud.firestore {
         && data.videosCount is number && data.videosCount >= 0 && data.videosCount <= 1000000
         && (!('verified' in data) || data.verified is bool)
         && (!('suspended' in data) || data.suspended is bool)
+        && (!('monetized' in data) || data.monetized is bool)
+        && (!('monetizationStatus' in data) || data.monetizationStatus in ['none', 'pending', 'approved', 'rejected', 'suspended'])
+        && (!('shortsDisabled' in data) || data.shortsDisabled is bool)
+        && (!('liveDisabled' in data) || data.liveDisabled is bool)
+        && (!('commentsDisabled' in data) || data.commentsDisabled is bool)
+        && (!('restrictionsNote' in data) || (data.restrictionsNote is string && data.restrictionsNote.size() <= 300))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -86,7 +97,7 @@ service cloud.firestore {
 
     function isValidVideo(data, videoId) {
       return data.keys().hasAll(['videoId', 'ownerUid', 'channelName', 'title', 'description', 'category', 'tags', 'videoFileId', 'videoUrl', 'thumbnailUrl', 'durationSec', 'fileSizeBytes', 'mimeType', 'visibility', 'allowDownload', 'views', 'likesCount', 'commentsCount', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['videoId', 'ownerUid', 'channelName', 'channelHandle', 'channelAvatar', 'title', 'description', 'category', 'tags', 'videoFileId', 'videoUrl', 'thumbnailFileId', 'thumbnailUrl', 'subtitleFileId', 'subtitleUrl', 'isShort', 'scheduledAt', 'durationSec', 'fileSizeBytes', 'mimeType', 'visibility', 'allowDownload', 'views', 'likesCount', 'dislikesCount', 'commentsCount', 'pinnedCommentId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['videoId', 'ownerUid', 'channelName', 'channelHandle', 'channelAvatar', 'title', 'description', 'category', 'tags', 'videoFileId', 'videoUrl', 'thumbnailFileId', 'thumbnailUrl', 'subtitleFileId', 'subtitleUrl', 'isShort', 'scheduledAt', 'durationSec', 'fileSizeBytes', 'mimeType', 'visibility', 'allowDownload', 'views', 'likesCount', 'dislikesCount', 'commentsCount', 'pinnedCommentId', 'softDeleted', 'moderationNote', 'createdAt', 'updatedAt'])
         && data.videoId is string && data.videoId == videoId && isValidId(data.videoId)
         && data.ownerUid is string && isValidId(data.ownerUid)
         && data.channelName is string && data.channelName.size() >= 1 && data.channelName.size() <= 80
@@ -115,6 +126,8 @@ service cloud.firestore {
         && (!('dislikesCount' in data) || (data.dislikesCount is number && data.dislikesCount >= 0 && data.dislikesCount <= 1000000000))
         && data.commentsCount is number && data.commentsCount >= 0 && data.commentsCount <= 100000000
         && (!('pinnedCommentId' in data) || (data.pinnedCommentId is string && data.pinnedCommentId.size() <= 128))
+        && (!('softDeleted' in data) || data.softDeleted is bool)
+        && (!('moderationNote' in data) || (data.moderationNote is string && data.moderationNote.size() <= 300))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -215,7 +228,7 @@ service cloud.firestore {
 
     function isValidReport(data, reportId) {
       return data.keys().hasAll(['reportId', 'reporterUid', 'targetType', 'targetId', 'reason', 'status', 'createdAt'])
-        && data.keys().hasOnly(['reportId', 'reporterUid', 'targetType', 'targetId', 'targetTitle', 'reason', 'details', 'status', 'createdAt'])
+        && data.keys().hasOnly(['reportId', 'reporterUid', 'targetType', 'targetId', 'targetTitle', 'reason', 'details', 'status', 'category', 'resolutionNote', 'createdAt'])
         && data.reportId is string && data.reportId == reportId && isValidId(data.reportId)
         && data.reporterUid is string && isValidId(data.reporterUid)
         && data.targetType in ['video', 'comment', 'channel', 'post']
@@ -224,6 +237,8 @@ service cloud.firestore {
         && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 100
         && (!('details' in data) || (data.details is string && data.details.size() <= 500))
         && data.status in ['open', 'resolved', 'dismissed']
+        && (!('category' in data) || data.category in ['general', 'copyright', 'spam', 'abuse'])
+        && (!('resolutionNote' in data) || (data.resolutionNote is string && data.resolutionNote.size() <= 300))
         && data.createdAt is timestamp;
     }
 
@@ -280,13 +295,106 @@ service cloud.firestore {
 
     function isValidSiteSettings(data) {
       return data.keys().hasAll(['siteName', 'seoTitle', 'seoDescription', 'maintenanceMode', 'updatedAt'])
-        && data.keys().hasOnly(['siteName', 'seoTitle', 'seoDescription', 'maintenanceMode', 'platformCommissionPct', 'updatedAt'])
+        && data.keys().hasOnly(['siteName', 'seoTitle', 'seoDescription', 'maintenanceMode', 'platformCommissionPct', 'logoUrl', 'faviconUrl', 'homepageLayout', 'defaultTheme', 'defaultLanguage', 'uploadMaxMb', 'registrationEnabled', 'uploadEnabled', 'shortsEnabled', 'liveEnabled', 'commentsEnabled', 'communityEnabled', 'adsEnabled', 'monetizationEnabled', 'newChannelsEnabled', 'publicSharingEnabled', 'temporaryShutdown', 'emergencyLockdown', 'updatedAt'])
         && data.siteName is string && data.siteName.size() >= 1 && data.siteName.size() <= 80
         && data.seoTitle is string && data.seoTitle.size() <= 120
         && data.seoDescription is string && data.seoDescription.size() <= 240
         && data.maintenanceMode is bool
         && (!('platformCommissionPct' in data) || (data.platformCommissionPct is number && data.platformCommissionPct >= 0 && data.platformCommissionPct <= 90))
+        && (!('logoUrl' in data) || isValidMediaUrl(data.logoUrl, 500))
+        && (!('faviconUrl' in data) || isValidMediaUrl(data.faviconUrl, 500))
+        && (!('homepageLayout' in data) || data.homepageLayout in ['grid', 'compact', 'featured'])
+        && (!('defaultTheme' in data) || data.defaultTheme in ['light', 'dark'])
+        && (!('defaultLanguage' in data) || data.defaultLanguage in ['bn', 'en'])
+        && (!('uploadMaxMb' in data) || (data.uploadMaxMb is number && data.uploadMaxMb >= 10 && data.uploadMaxMb <= 2048))
+        && (!('registrationEnabled' in data) || data.registrationEnabled is bool)
+        && (!('uploadEnabled' in data) || data.uploadEnabled is bool)
+        && (!('shortsEnabled' in data) || data.shortsEnabled is bool)
+        && (!('liveEnabled' in data) || data.liveEnabled is bool)
+        && (!('commentsEnabled' in data) || data.commentsEnabled is bool)
+        && (!('communityEnabled' in data) || data.communityEnabled is bool)
+        && (!('adsEnabled' in data) || data.adsEnabled is bool)
+        && (!('monetizationEnabled' in data) || data.monetizationEnabled is bool)
+        && (!('newChannelsEnabled' in data) || data.newChannelsEnabled is bool)
+        && (!('publicSharingEnabled' in data) || data.publicSharingEnabled is bool)
+        && (!('temporaryShutdown' in data) || data.temporaryShutdown is bool)
+        && (!('emergencyLockdown' in data) || data.emergencyLockdown is bool)
         && data.updatedAt is timestamp;
+    }
+
+    function isValidAdvertisement(data, adId) {
+      return data.keys().hasAll(['adId', 'name', 'format', 'network', 'placement', 'enabled', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['adId', 'name', 'format', 'network', 'placement', 'slotId', 'targetUrl', 'imageUrl', 'enabled', 'frequencyMin', 'impressions', 'clicks', 'revenueUsd', 'createdAt', 'updatedAt'])
+        && data.adId is string && data.adId == adId && isValidId(data.adId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.format in ['banner', 'pre_roll', 'mid_roll', 'display']
+        && data.network is string && data.network.size() >= 1 && data.network.size() <= 60
+        && data.placement is string && data.placement.size() >= 1 && data.placement.size() <= 80
+        && (!('slotId' in data) || (data.slotId is string && data.slotId.size() <= 120))
+        && (!('targetUrl' in data) || isValidMediaUrl(data.targetUrl, 500))
+        && (!('imageUrl' in data) || isValidMediaUrl(data.imageUrl, 500))
+        && data.enabled is bool
+        && (!('frequencyMin' in data) || (data.frequencyMin is number && data.frequencyMin >= 0 && data.frequencyMin <= 120))
+        && (!('impressions' in data) || (data.impressions is number && data.impressions >= 0 && data.impressions <= 10000000000))
+        && (!('clicks' in data) || (data.clicks is number && data.clicks >= 0 && data.clicks <= 1000000000))
+        && (!('revenueUsd' in data) || (data.revenueUsd is number && data.revenueUsd >= 0 && data.revenueUsd <= 100000000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMonetizationApp(data, appId) {
+      return data.keys().hasAll(['appId', 'ownerUid', 'channelName', 'subscribersCount', 'watchHours', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['appId', 'ownerUid', 'channelName', 'subscribersCount', 'watchHours', 'status', 'reviewNote', 'createdAt', 'updatedAt'])
+        && data.appId is string && data.appId == appId && isValidId(data.appId)
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && data.channelName is string && data.channelName.size() >= 1 && data.channelName.size() <= 80
+        && data.subscribersCount is number && data.subscribersCount >= 0 && data.subscribersCount <= 1000000000
+        && data.watchHours is number && data.watchHours >= 0 && data.watchHours <= 1000000000
+        && data.status in ['pending', 'approved', 'rejected', 'suspended']
+        && (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data, txId) {
+      return data.keys().hasAll(['txId', 'type', 'amountUsd', 'actorUid', 'createdAt'])
+        && data.keys().hasOnly(['txId', 'ownerUid', 'type', 'amountUsd', 'note', 'actorUid', 'createdAt'])
+        && data.txId is string && data.txId == txId && isValidId(data.txId)
+        && (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() <= 128))
+        && data.type in ['ad_revenue', 'commission', 'creator_earning', 'payout', 'expense', 'adjustment']
+        && data.amountUsd is number && data.amountUsd >= -10000000 && data.amountUsd <= 10000000
+        && (!('note' in data) || (data.note is string && data.note.size() <= 300))
+        && data.actorUid is string && isValidId(data.actorUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAnnouncement(data, announcementId) {
+      return data.keys().hasAll(['announcementId', 'title', 'message', 'audience', 'type', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['announcementId', 'title', 'message', 'audience', 'type', 'scheduledFor', 'sentCount', 'createdBy', 'createdAt'])
+        && data.announcementId is string && data.announcementId == announcementId && isValidId(data.announcementId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 1000
+        && data.audience in ['all', 'creators', 'selected']
+        && data.type in ['system', 'maintenance', 'feature', 'warning']
+        && (!('scheduledFor' in data) || (data.scheduledFor is string && data.scheduledFor.size() <= 40))
+        && (!('sentCount' in data) || (data.sentCount is number && data.sentCount >= 0 && data.sentCount <= 10000000))
+        && data.createdBy is string && isValidId(data.createdBy)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasAll(['logId', 'actorUid', 'action', 'status', 'createdAt'])
+        && data.keys().hasOnly(['logId', 'actorUid', 'actorLabel', 'action', 'targetType', 'targetId', 'previousValue', 'newValue', 'status', 'createdAt'])
+        && data.logId is string && data.logId == logId && isValidId(data.logId)
+        && data.actorUid is string && isValidId(data.actorUid)
+        && (!('actorLabel' in data) || (data.actorLabel is string && data.actorLabel.size() <= 120))
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 100
+        && (!('targetType' in data) || (data.targetType is string && data.targetType.size() <= 60))
+        && (!('targetId' in data) || (data.targetId is string && data.targetId.size() <= 128))
+        && (!('previousValue' in data) || (data.previousValue is string && data.previousValue.size() <= 500))
+        && (!('newValue' in data) || (data.newValue is string && data.newValue.size() <= 500))
+        && data.status in ['success', 'denied', 'failed']
+        && data.createdAt is timestamp;
     }
 
     // Private User Profiles & Subcollections
@@ -367,10 +475,16 @@ service cloud.firestore {
       }
     }
 
-    // Public Creator Channels
+    // Channels (verified channels are public; unverified/private channels are owner/admin only)
     match /channels/{uid} {
-      allow get: if isValidId(uid);
-      allow list: if resource.data.videosCount >= 0;
+      allow get: if isValidId(uid) && (
+        resource.data.verified == true ||
+        isOwner(uid) ||
+        isAdmin()
+      );
+      allow list: if resource.data.verified == true ||
+        (isSignedIn() && resource.data.uid == request.auth.uid) ||
+        isAdmin();
       allow create: if isSignedIn() && isValidId(uid) && isOwner(uid)
         && isValidChannel(incoming(), uid)
         && incoming().subscribersCount == 0
@@ -655,7 +769,7 @@ service cloud.firestore {
         && incoming().reportId == existing().reportId
         && incoming().reporterUid == existing().reporterUid
         && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'category', 'resolutionNote']);
       allow delete: if isValidId(reportId) && isAdmin();
     }
 
@@ -696,8 +810,82 @@ service cloud.firestore {
       allow update: if isValidId(settingId) && settingId == 'site' && isAdmin()
         && isValidSiteSettings(incoming())
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['siteName', 'seoTitle', 'seoDescription', 'maintenanceMode', 'platformCommissionPct', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['siteName', 'seoTitle', 'seoDescription', 'maintenanceMode', 'platformCommissionPct', 'logoUrl', 'faviconUrl', 'homepageLayout', 'defaultTheme', 'defaultLanguage', 'uploadMaxMb', 'registrationEnabled', 'uploadEnabled', 'shortsEnabled', 'liveEnabled', 'commentsEnabled', 'communityEnabled', 'adsEnabled', 'monetizationEnabled', 'newChannelsEnabled', 'publicSharingEnabled', 'temporaryShutdown', 'emergencyLockdown', 'updatedAt']);
       allow delete: if false;
+    }
+
+    // Advertisements (public read enabled ads; admin full control)
+    match /advertisements/{adId} {
+      allow get: if isValidId(adId) && (resource.data.enabled == true || isAdmin());
+      allow list: if resource.data.enabled == true || isAdmin();
+      allow create: if isValidId(adId) && isAdmin()
+        && isValidAdvertisement(incoming(), adId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(adId) && isAdmin()
+        && isValidAdvertisement(incoming(), adId)
+        && incoming().adId == existing().adId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(adId) && isAdmin();
+    }
+
+    // Creator Monetization Applications
+    match /monetizationApps/{appId} {
+      allow get: if isValidId(appId) && (isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerified() && isValidId(appId)
+        && isValidMonetizationApp(incoming(), appId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(appId) && isAdmin()
+        && isValidMonetizationApp(incoming(), appId)
+        && incoming().appId == existing().appId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewNote', 'updatedAt']);
+      allow delete: if isValidId(appId) && isAdmin();
+    }
+
+    // Financial Transaction Ledger (STRICTLY IMMUTABLE)
+    match /transactions/{txId} {
+      allow get: if isValidId(txId) && (isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isValidId(txId) && isAdmin()
+        && isValidTransaction(incoming(), txId)
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Platform Announcements (broadcast notifications history)
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId) && isSignedIn();
+      allow list: if isAdmin() || isSignedIn();
+      allow create: if isValidId(announcementId) && isAdmin()
+        && isValidAnnouncement(incoming(), announcementId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(announcementId) && isAdmin()
+        && isValidAnnouncement(incoming(), announcementId)
+        && incoming().announcementId == existing().announcementId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(announcementId) && isAdmin();
+    }
+
+    // Immutable Administrative Audit Logs (append-only; NO update or delete)
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin()
+        && isValidAuditLog(incoming(), logId)
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
   }
 }

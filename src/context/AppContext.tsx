@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
@@ -38,7 +38,13 @@ import {
 } from '../lib/firebase';
 import { sanitizeHandle } from '../lib/format';
 import { t, type TranslationKey } from '../lib/i18n';
+import { evaluatePasswordStrength } from '../lib/passwordPolicy';
 import { deleteStoredFile } from '../lib/storage';
+import {
+  removeVideoFromDirectory,
+  syncCurrentUserToDirectory,
+  syncVideoToDirectory,
+} from '../lib/adminApi';
 import type {
   AppLanguage,
   AppTheme,
@@ -92,7 +98,25 @@ interface AppContextValue {
   closeAuthModal: () => void;
   signInGoogle: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
-  registerWithEmail: (name: string, email: string, password: string) => Promise<void>;
+  startLoginWithPassword: (
+    identifier: string,
+    password: string
+  ) => Promise<{
+    mode: 'super_admin_otp' | 'user_otp';
+    challengeId?: string;
+    needsPhoneBind: boolean;
+    maskedPhone?: string;
+    expiresInSec: number;
+  }>;
+  sendLoginBindOtp: (challengeId: string, phone: string) => Promise<{ maskedPhone: string; expiresInSec: number }>;
+  resendLoginOtp: (challengeId: string) => Promise<{ maskedPhone: string; expiresInSec: number }>;
+  completeLoginWithOtp: (challengeId: string, otp: string, password: string) => Promise<void>;
+  registerWithEmail: (
+    channelName: string,
+    phone: string,
+    email: string,
+    password: string
+  ) => Promise<{ maskedPhone: string; otpSent: boolean; otpWarning?: string; phone: string }>;
   resetPassword: (email: string) => Promise<void>;
   resendVerification: () => Promise<void>;
   refreshCurrentUser: () => Promise<void>;
@@ -161,6 +185,18 @@ const DEFAULT_SETTINGS: SiteSettingsItem = {
   seoDescription: 'Upload, stream, subscribe, comment, and share videos with built-in storage.',
   maintenanceMode: false,
   platformCommissionPct: 15,
+  registrationEnabled: true,
+  uploadEnabled: true,
+  shortsEnabled: true,
+  liveEnabled: true,
+  commentsEnabled: true,
+  communityEnabled: true,
+  adsEnabled: true,
+  monetizationEnabled: true,
+  newChannelsEnabled: true,
+  publicSharingEnabled: true,
+  temporaryShutdown: false,
+  emergencyLockdown: false,
 };
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -283,6 +319,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [phoneVerified, setPhoneVerified] = useState(false);
   const [maskedPhone, setMaskedPhone] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const pendingRegistrationRef = useRef<{ channelName: string } | null>(null);
 
   const isAdmin = useMemo(
     () => isFirebaseAdmin || Boolean(superAdminSession && superAdminSession.expiresAt > Date.now()),
@@ -355,20 +392,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [user]
   );
 
-  // Load site settings once
+  // Load site settings once + merge server public platform switches
   useEffect(() => {
     getDoc(doc(db, 'settings', 'site'))
       .then((snap) => {
         if (snap.exists()) {
           const d = snap.data() as Record<string, unknown>;
-          setSettings({
+          setSettings((prev) => ({
+            ...prev,
             siteName: String(d.siteName || 'ClipSave'),
             seoTitle: String(d.seoTitle || DEFAULT_SETTINGS.seoTitle),
             seoDescription: String(d.seoDescription || DEFAULT_SETTINGS.seoDescription),
             maintenanceMode: Boolean(d.maintenanceMode),
             platformCommissionPct: Number(d.platformCommissionPct ?? 15),
-          });
+            logoUrl: d.logoUrl ? String(d.logoUrl) : prev.logoUrl,
+            faviconUrl: d.faviconUrl ? String(d.faviconUrl) : prev.faviconUrl,
+            homepageLayout:
+              d.homepageLayout === 'compact' || d.homepageLayout === 'featured' ? d.homepageLayout : 'grid',
+            defaultTheme: d.defaultTheme === 'dark' ? 'dark' : 'light',
+            defaultLanguage: d.defaultLanguage === 'en' ? 'en' : 'bn',
+            uploadMaxMb: d.uploadMaxMb !== undefined ? Number(d.uploadMaxMb) : prev.uploadMaxMb,
+            registrationEnabled: d.registrationEnabled !== undefined ? Boolean(d.registrationEnabled) : prev.registrationEnabled,
+            uploadEnabled: d.uploadEnabled !== undefined ? Boolean(d.uploadEnabled) : prev.uploadEnabled,
+            shortsEnabled: d.shortsEnabled !== undefined ? Boolean(d.shortsEnabled) : prev.shortsEnabled,
+            liveEnabled: d.liveEnabled !== undefined ? Boolean(d.liveEnabled) : prev.liveEnabled,
+            commentsEnabled: d.commentsEnabled !== undefined ? Boolean(d.commentsEnabled) : prev.commentsEnabled,
+            communityEnabled: d.communityEnabled !== undefined ? Boolean(d.communityEnabled) : prev.communityEnabled,
+            adsEnabled: d.adsEnabled !== undefined ? Boolean(d.adsEnabled) : prev.adsEnabled,
+            monetizationEnabled: d.monetizationEnabled !== undefined ? Boolean(d.monetizationEnabled) : prev.monetizationEnabled,
+            newChannelsEnabled: d.newChannelsEnabled !== undefined ? Boolean(d.newChannelsEnabled) : prev.newChannelsEnabled,
+            publicSharingEnabled: d.publicSharingEnabled !== undefined ? Boolean(d.publicSharingEnabled) : prev.publicSharingEnabled,
+            temporaryShutdown: d.temporaryShutdown !== undefined ? Boolean(d.temporaryShutdown) : prev.temporaryShutdown,
+            emergencyLockdown: d.emergencyLockdown !== undefined ? Boolean(d.emergencyLockdown) : prev.emergencyLockdown,
+          }));
         }
+      })
+      .catch(() => {});
+
+    fetch('/api/platform/public-config')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cfg: { controls?: Record<string, boolean>; website?: Record<string, string>; monetization?: { platformCommissionPct?: number } } | null) => {
+        if (!cfg) return;
+        setSettings((prev) => ({
+          ...prev,
+          ...(cfg.controls || {}),
+          siteName: cfg.website?.siteName || prev.siteName,
+          seoTitle: cfg.website?.seoTitle || prev.seoTitle,
+          seoDescription: cfg.website?.seoDescription || prev.seoDescription,
+          logoUrl: cfg.website?.logoUrl || prev.logoUrl,
+          faviconUrl: cfg.website?.faviconUrl || prev.faviconUrl,
+          platformCommissionPct:
+            typeof cfg.monetization?.platformCommissionPct === 'number'
+              ? cfg.monetization.platformCommissionPct
+              : prev.platformCommissionPct,
+        }));
       })
       .catch(() => {});
   }, []);
@@ -383,13 +460,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         limit(80)
       );
       const snap = await getDocs(q);
-      setVideos(snap.docs.map((d) => mapVideoDoc(d.id, d.data() as Record<string, unknown>)));
+      setVideos(
+        snap.docs
+          .map((d) => mapVideoDoc(d.id, d.data() as Record<string, unknown>))
+          .filter((v) => v.visibility === 'public' && !v.softDeleted)
+      );
     } catch {
       try {
         const q2 = query(collection(db, 'videos'), where('visibility', '==', 'public'), limit(80));
         const snap2 = await getDocs(q2);
         const list = snap2.docs
           .map((d) => mapVideoDoc(d.id, d.data() as Record<string, unknown>))
+          .filter((v) => v.visibility === 'public' && !v.softDeleted)
           .sort((a, b) => b.createdAtMs - a.createdAtMs);
         setVideos(list);
       } catch (err) {
@@ -559,6 +641,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
 
       try {
+        if (pendingRegistrationRef.current) {
+          // registerWithEmail will create users/{uid} and channels/{uid} with exact channel name
+          return;
+        }
         const userRef = doc(db, 'users', fbUser.uid);
         const userSnap = await getDoc(userRef);
         const displayName = (fbUser.displayName || fbUser.email?.split('@')[0] || 'Creator').slice(0, 80);
@@ -635,6 +721,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setMyChannel(mapChannelDoc(chSnap.id, chSnap.data() as Record<string, unknown>));
         }
 
+        // Non-blocking sync to server directory so Super Admin always sees live users & channels
+        const syncedCh = chSnap.exists()
+          ? mapChannelDoc(chSnap.id, chSnap.data() as Record<string, unknown>)
+          : null;
+        void syncCurrentUserToDirectory({
+          displayName: userSnap.exists()
+            ? String((userSnap.data() as Record<string, unknown>).displayName || displayName)
+            : displayName,
+          photoURL: userSnap.exists()
+            ? String((userSnap.data() as Record<string, unknown>).photoURL || photoURL)
+            : photoURL,
+          language: lang,
+          theme,
+          channelName: syncedCh?.name || displayName,
+          channelHandle: syncedCh?.handle || sanitizeHandle(`${displayName}-${fbUser.uid.slice(0, 4)}`),
+          channelDescription: syncedCh?.description || '',
+          channelAvatarUrl: syncedCh?.avatarUrl || photoURL,
+          channelBannerUrl: syncedCh?.bannerUrl || '',
+          subscribersCount: syncedCh?.subscribersCount || 0,
+          videosCount: syncedCh?.videosCount || 0,
+        });
+
         const [savedSnap, histSnap, subSnap] = await Promise.all([
           getDocs(query(collection(db, 'users', fbUser.uid, 'savedVideos'), limit(100))),
           getDocs(query(collection(db, 'users', fbUser.uid, 'watchHistory'), limit(60))),
@@ -706,6 +814,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Automatically push real Firestore channel name/handle/verification status into server directory once per change
+  const lastDirSyncKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (!user || !myChannel) return;
+    const syncKey = `${user.uid}|${profile?.displayName || ''}|${myChannel.name}|${myChannel.handle}|${user.emailVerified}|${phoneVerified}|${myChannel.subscribersCount}|${myChannel.videosCount}`;
+    if (lastDirSyncKeyRef.current === syncKey) return;
+    lastDirSyncKeyRef.current = syncKey;
+    void syncCurrentUserToDirectory({
+      displayName: profile?.displayName || myChannel.name || user.displayName || undefined,
+      photoURL: profile?.photoURL || user.photoURL || undefined,
+      language: lang,
+      theme,
+      channelName: myChannel.name,
+      channelHandle: myChannel.handle,
+      channelDescription: myChannel.description || '',
+      channelAvatarUrl: myChannel.avatarUrl || '',
+      channelBannerUrl: myChannel.bannerUrl || '',
+      subscribersCount: myChannel.subscribersCount || 0,
+      videosCount: myChannel.videosCount || 0,
+    });
+  }, [user, profile?.displayName, profile?.photoURL, myChannel, phoneVerified, lang, theme]);
+
   const signInGoogle = useCallback(async () => {
     try {
       await signInWithPopup(auth, googleProvider);
@@ -725,22 +855,284 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [lang, notify]
   );
 
-  const registerWithEmail = useCallback(
-    async (name: string, email: string, password: string) => {
-      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-      if (name.trim()) {
-        await updateProfile(cred.user, { displayName: name.trim().slice(0, 80) }).catch(() => {});
+  const startLoginWithPassword = useCallback(async (identifier: string, password: string) => {
+    const resp = await fetch('/api/auth/login/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: identifier.trim(), password }),
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      mode?: 'super_admin_otp' | 'user_otp';
+      challengeId?: string;
+      needsPhoneBind?: boolean;
+      maskedPhone?: string;
+      expiresInSec?: number;
+      error?: string;
+    };
+    if (!resp.ok || !data.ok) {
+      throw new Error(data.error || 'Could not start login verification.');
+    }
+    if (data.mode === 'super_admin_otp') {
+      return {
+        mode: 'super_admin_otp' as const,
+        needsPhoneBind: false,
+        maskedPhone: data.maskedPhone,
+        expiresInSec: data.expiresInSec || 300,
+      };
+    }
+    if (!data.challengeId) {
+      throw new Error(data.error || 'Could not start login verification.');
+    }
+    return {
+      mode: 'user_otp' as const,
+      challengeId: data.challengeId,
+      needsPhoneBind: Boolean(data.needsPhoneBind),
+      maskedPhone: data.maskedPhone,
+      expiresInSec: data.expiresInSec || 300,
+    };
+  }, []);
+
+  const sendLoginBindOtp = useCallback(async (challengeId: string, phone: string) => {
+    const resp = await fetch('/api/auth/login/bind-otp-send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challengeId, phone: phone.trim() }),
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      maskedPhone?: string;
+      expiresInSec?: number;
+      error?: string;
+    };
+    if (!resp.ok || !data.ok) {
+      throw new Error(data.error || 'Could not send OTP.');
+    }
+    return {
+      maskedPhone: data.maskedPhone || phone,
+      expiresInSec: data.expiresInSec || 300,
+    };
+  }, []);
+
+  const resendLoginOtp = useCallback(async (challengeId: string) => {
+    const resp = await fetch('/api/auth/login/resend', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challengeId }),
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      maskedPhone?: string;
+      expiresInSec?: number;
+      error?: string;
+    };
+    if (!resp.ok || !data.ok) {
+      throw new Error(data.error || 'Could not resend OTP.');
+    }
+    return {
+      maskedPhone: data.maskedPhone || '',
+      expiresInSec: data.expiresInSec || 300,
+    };
+  }, []);
+
+  const completeLoginWithOtp = useCallback(
+    async (challengeId: string, otp: string, password: string) => {
+      const resp = await fetch('/api/auth/login/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challengeId, otp: otp.trim() }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        email?: string;
+        maskedPhone?: string;
+        phoneVerified?: boolean;
+        error?: string;
+      };
+      if (!resp.ok || !data.ok || !data.email) {
+        throw new Error(data.error || 'Invalid OTP code.');
       }
-      await sendEmailVerification(cred.user).catch(() => {});
+      await signInWithEmailAndPassword(auth, data.email, password);
+      setPhoneVerified(true);
+      setMaskedPhone(data.maskedPhone || null);
       setAuthModalOpen(false);
-      notify(
-        lang === 'bn'
-          ? 'অ্যাকাউন্ট তৈরি হয়েছে! ইমেইল ভেরিফিকেশন লিংক পাঠানো হয়েছে।'
-          : 'Account created! Please verify your email address.',
-        'success'
-      );
+      notify(lang === 'bn' ? 'সফলভাবে সাইন ইন হয়েছে' : 'Signed in successfully', 'success');
     },
     [lang, notify]
+  );
+
+  const registerWithEmail = useCallback(
+    async (channelName: string, phone: string, email: string, password: string) => {
+      const cleanChannelName = channelName.trim().slice(0, 80);
+      const cleanPhone = phone.trim();
+      const cleanEmail = email.trim().toLowerCase();
+
+      if (cleanChannelName.length < 2) {
+        throw new Error(
+          lang === 'bn' ? 'কমপক্ষে ২ অক্ষরের চ্যানেলের নাম লিখুন।' : 'Channel name must be at least 2 characters.'
+        );
+      }
+      const strength = evaluatePasswordStrength(password, {
+        email: cleanEmail,
+        phone: cleanPhone,
+        channelName: cleanChannelName,
+      });
+      if (!strength.strong) {
+        throw new Error(
+          lang === 'bn'
+            ? 'নরমাল বা সহজ পাসওয়ার্ড গ্রহণযোগ্য নয়। বড় হাতের, ছোট হাতের, সংখ্যা ও বিশেষ চিহ্নসহ শক্তিশালী পাসওয়ার্ড দিন।'
+            : 'Weak passwords are not allowed. Use uppercase, lowercase, numbers, and a symbol (8+ chars).'
+        );
+      }
+
+      // Pre-check uniqueness (1 mobile number & 1 email = 1 account) before creating Firebase Auth account
+      const checkResp = await fetch('/api/auth/register/check-availability', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: cleanPhone, email: cleanEmail }),
+      });
+      const checkData = (await checkResp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        field?: 'phone' | 'email';
+        error?: string;
+      };
+      if (!checkResp.ok || !checkData.ok) {
+        if (checkData.field === 'phone') {
+          throw new Error(
+            lang === 'bn'
+              ? 'এই মোবাইল নাম্বার দিয়ে ইতিমধ্যেই একটি অ্যাকাউন্ট তৈরি করা আছে। একটি নাম্বার দিয়ে কেবল একটি অ্যাকাউন্ট করা যাবে।'
+              : checkData.error || 'This mobile number is already linked to another account.'
+          );
+        }
+        if (checkData.field === 'email') {
+          throw new Error(
+            lang === 'bn'
+              ? 'এই ইমেইল দিয়ে ইতিমধ্যেই একটি অ্যাকাউন্ট তৈরি করা আছে। একটি ইমেইল দিয়ে কেবল একটি অ্যাকাউন্ট করা যাবে।'
+              : checkData.error || 'This email address is already linked to another account.'
+          );
+        }
+        throw new Error(checkData.error || 'Registration details are unavailable.');
+      }
+
+      pendingRegistrationRef.current = { channelName: cleanChannelName };
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+        const uid = cred.user.uid;
+
+        // Bind mobile number & check uniqueness on server before finalizing profile
+        const idToken = await cred.user.getIdToken();
+        const bindResp = await fetch('/api/auth/register/bind-phone', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            phone: cleanPhone,
+            channelName: cleanChannelName,
+            channelHandle: sanitizeHandle(cleanChannelName),
+          }),
+        });
+        const bindData = (await bindResp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          maskedPhone?: string;
+          otpSent?: boolean;
+          otpWarning?: string;
+          error?: string;
+        };
+        if (!bindResp.ok || !bindData.ok) {
+          if (bindResp.status === 409 || bindResp.status === 400) {
+            await cred.user.delete().catch(() => {});
+          }
+          throw new Error(bindData.error || 'Could not link mobile number to account.');
+        }
+
+        await updateProfile(cred.user, { displayName: cleanChannelName }).catch(() => {});
+
+        const handle = sanitizeHandle(cleanChannelName);
+        await Promise.all([
+          setDoc(doc(db, 'users', uid), {
+            uid,
+            displayName: cleanChannelName,
+            photoURL: '',
+            role: 'user',
+            language: lang,
+            theme,
+            historyPaused: false,
+            suspended: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {}),
+          setDoc(doc(db, 'channels', uid), {
+            uid,
+            name: cleanChannelName,
+            handle,
+            description: '',
+            avatarUrl: '',
+            bannerUrl: '',
+            subscribersCount: 0,
+            videosCount: 0,
+            verified: false,
+            suspended: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {}),
+        ]);
+
+        setProfile({
+          uid,
+          displayName: cleanChannelName,
+          photoURL: '',
+          role: 'user',
+          language: lang,
+          theme,
+          historyPaused: false,
+          suspended: false,
+        });
+        setMyChannel({
+          uid,
+          name: cleanChannelName,
+          handle,
+          description: '',
+          avatarUrl: '',
+          bannerUrl: '',
+          subscribersCount: 0,
+          videosCount: 0,
+          verified: false,
+          suspended: false,
+        });
+        setPhoneVerified(false);
+        setMaskedPhone(bindData.maskedPhone || null);
+        void syncCurrentUserToDirectory({
+          displayName: cleanChannelName,
+          language: lang,
+          theme,
+          channelName: cleanChannelName,
+          channelHandle: handle,
+          channelDescription: '',
+          subscribersCount: 0,
+          videosCount: 0,
+        });
+
+        await sendEmailVerification(cred.user).catch(() => {});
+        notify(
+          lang === 'bn'
+            ? `"${cleanChannelName}" চ্যানেল তৈরি হয়েছে! এখন মোবাইল ওটিপি ও ইমেইল ভেরিফাই করুন।`
+            : `Channel "${cleanChannelName}" created! Please verify your mobile OTP and email.`,
+          'success'
+        );
+
+        return {
+          maskedPhone: bindData.maskedPhone || cleanPhone,
+          otpSent: Boolean(bindData.otpSent),
+          otpWarning: bindData.otpWarning,
+          phone: cleanPhone,
+        };
+      } finally {
+        pendingRegistrationRef.current = null;
+      }
+    },
+    [lang, notify, theme]
   );
 
   const resetPassword = useCallback(
@@ -768,11 +1160,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await auth.currentUser.reload();
     setUser(auth.currentUser);
     if (auth.currentUser.emailVerified) {
+      void syncCurrentUserToDirectory({
+        displayName: profile?.displayName || auth.currentUser.displayName || undefined,
+        channelName: myChannel?.name,
+        channelHandle: myChannel?.handle,
+        subscribersCount: myChannel?.subscribersCount,
+        videosCount: myChannel?.videosCount,
+      });
       notify(lang === 'bn' ? 'ইমেইল ভেরিফায়েড!' : 'Email verified!', 'success');
     } else {
       notify(lang === 'bn' ? 'এখনো ভেরিফাই হয়নি।' : 'Email is not verified yet.', 'info');
     }
-  }, [lang, notify]);
+  }, [lang, myChannel?.handle, myChannel?.name, myChannel?.subscribersCount, myChannel?.videosCount, notify, profile?.displayName]);
 
   const refreshPhoneStatus = useCallback(async () => {
     if (!auth.currentUser) {
@@ -860,13 +1259,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       setPhoneVerified(true);
       setMaskedPhone(data.maskedPhone || null);
+      void syncCurrentUserToDirectory({
+        displayName: profile?.displayName || auth.currentUser?.displayName || undefined,
+        channelName: myChannel?.name,
+        channelHandle: myChannel?.handle,
+        subscribersCount: myChannel?.subscribersCount,
+        videosCount: myChannel?.videosCount,
+      });
       notify(
         lang === 'bn' ? 'মোবাইল নাম্বার ভেরিফাই সম্পন্ন!' : 'Mobile number verified!',
         'success'
       );
       return { maskedPhone: data.maskedPhone || phone };
     },
-    [lang, notify, tr]
+    [lang, myChannel?.handle, myChannel?.name, myChannel?.subscribersCount, myChannel?.videosCount, notify, profile?.displayName, tr]
   );
 
   const signOutSuperAdmin = useCallback(async () => {
@@ -926,26 +1332,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           updatedAt: serverTimestamp(),
         });
         setMyChannel((prev) => (prev ? { ...prev, ...next } : null));
+        void syncCurrentUserToDirectory({
+          displayName: profile?.displayName || next.name,
+          channelName: next.name,
+          channelHandle: next.handle,
+          channelDescription: next.description,
+          channelAvatarUrl: next.avatarUrl,
+          channelBannerUrl: next.bannerUrl,
+          subscribersCount: myChannel.subscribersCount,
+          videosCount: myChannel.videosCount,
+        });
         notify(tr('savedSuccess'), 'success');
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `channels/${user.uid}`);
       }
     },
-    [myChannel, notify, tr, user]
+    [myChannel, notify, profile?.displayName, tr, user]
   );
 
   const updateSettings = useCallback(
     async (patch: Partial<SiteSettingsItem>) => {
       if (!isAdmin) return;
       const next: SiteSettingsItem = { ...settings, ...patch };
-      await setDoc(doc(db, 'settings', 'site'), {
+      const payload: Record<string, unknown> = {
         siteName: next.siteName.slice(0, 80),
         seoTitle: next.seoTitle.slice(0, 120),
         seoDescription: next.seoDescription.slice(0, 240),
         maintenanceMode: Boolean(next.maintenanceMode),
         platformCommissionPct: Math.min(90, Math.max(0, Number(next.platformCommissionPct ?? 15))),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (next.logoUrl !== undefined) payload.logoUrl = String(next.logoUrl).slice(0, 500);
+      if (next.faviconUrl !== undefined) payload.faviconUrl = String(next.faviconUrl).slice(0, 500);
+      if (next.homepageLayout) payload.homepageLayout = next.homepageLayout;
+      if (next.defaultTheme) payload.defaultTheme = next.defaultTheme;
+      if (next.defaultLanguage) payload.defaultLanguage = next.defaultLanguage;
+      if (next.uploadMaxMb !== undefined) payload.uploadMaxMb = Math.max(10, Math.min(4096, Number(next.uploadMaxMb)));
+      const boolKeys: (keyof SiteSettingsItem)[] = [
+        'registrationEnabled',
+        'uploadEnabled',
+        'shortsEnabled',
+        'liveEnabled',
+        'commentsEnabled',
+        'communityEnabled',
+        'adsEnabled',
+        'monetizationEnabled',
+        'newChannelsEnabled',
+        'publicSharingEnabled',
+        'temporaryShutdown',
+        'emergencyLockdown',
+      ];
+      for (const k of boolKeys) {
+        if (next[k] !== undefined) payload[k] = Boolean(next[k]);
+      }
+      await setDoc(doc(db, 'settings', 'site'), payload);
       setSettings(next);
       notify(tr('savedSuccess'), 'success');
     },
@@ -965,9 +1405,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setVideos((prev) =>
         prev.map((v) => (v.videoId === videoId ? { ...v, ...patch, updatedAtMs: Date.now() } : v))
       );
+      const cur = videos.find((v) => v.videoId === videoId);
+      if (cur) {
+        void syncVideoToDirectory({
+          ...cur,
+          ...patch,
+          videoId,
+          createdAt: undefined,
+          updatedAt: undefined,
+        });
+      }
       notify(tr('savedSuccess'), 'success');
     },
-    [notify, tr, user]
+    [notify, tr, user, videos]
   );
 
   const deleteVideoRecord = useCallback(
@@ -978,6 +1428,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (video.videoFileId) await deleteStoredFile('video', video.videoFileId).catch(() => {});
         if (video.thumbnailFileId) await deleteStoredFile('thumbnail', video.thumbnailFileId).catch(() => {});
         if (video.subtitleFileId) await deleteStoredFile('subtitle', video.subtitleFileId).catch(() => {});
+        void removeVideoFromDirectory(video.videoId);
         if (video.ownerUid === user.uid && myChannel) {
           await updateDoc(doc(db, 'channels', user.uid), {
             videosCount: Math.max(0, (myChannel.videosCount || 1) - 1),
@@ -1346,6 +1797,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         closeAuthModal,
         signInGoogle,
         signInWithEmail,
+        startLoginWithPassword,
+        sendLoginBindOtp,
+        resendLoginOtp,
+        completeLoginWithOtp,
         registerWithEmail,
         resetPassword,
         resendVerification,

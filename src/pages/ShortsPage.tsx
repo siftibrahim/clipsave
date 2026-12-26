@@ -30,6 +30,8 @@ import { useApp } from '../context/AppContext';
 import { db } from '../lib/firebase';
 import { formatViews } from '../lib/format';
 import { fetchServerComments, postServerComment } from '../lib/socialApi';
+import { fetchVideoTrustStats } from '../lib/trustApi';
+import { getVideoFilterClass } from '../lib/videoFilters';
 import type { VideoComment, VideoRecord } from '../types/media';
 
 interface ShortsPageProps {
@@ -56,9 +58,29 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
   const [comments, setComments] = useState<VideoComment[]>([]);
   const [commentText, setCommentText] = useState('');
   const [postingComment, setPostingComment] = useState(false);
+  const [metaMap, setMetaMap] = useState<Record<string, { filterPreset?: string; overlayText?: string }>>({});
   const videoRefs = useRef<(HTMLVideoElement | null)[]>([]);
 
   const current = shorts[activeIdx];
+
+  useEffect(() => {
+    const vid = current?.videoId;
+    if (!vid || metaMap[vid]) return;
+    let alive = true;
+    void fetchVideoTrustStats(vid).then((res) => {
+      if (!alive || !res) return;
+      setMetaMap((prev) => ({
+        ...prev,
+        [vid]: {
+          filterPreset: res.filterPreset || 'normal',
+          overlayText: res.overlayText || '',
+        },
+      }));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [current?.videoId, metaMap]);
 
   useEffect(() => {
     videoRefs.current.forEach((el, idx) => {
@@ -225,8 +247,18 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
               onError={() => setErrorMap((prev) => ({ ...prev, [current.videoId]: true }))}
               onCanPlay={() => setErrorMap((prev) => ({ ...prev, [current.videoId]: false }))}
               onClick={() => setPaused((p) => !p)}
-              className="w-full h-full object-cover cursor-pointer"
+              className={`w-full h-full object-cover cursor-pointer ${getVideoFilterClass(
+                metaMap[current.videoId]?.filterPreset || current.filterPreset
+              )}`}
             />
+
+            {(metaMap[current.videoId]?.overlayText || current.overlayText) && !errorMap[current.videoId] && (
+              <div className="pointer-events-none absolute top-14 inset-x-4 flex justify-center z-10">
+                <span className="px-3 py-1 rounded-lg bg-black/55 backdrop-blur-sm text-white text-sm font-bold drop-shadow text-center max-w-[85%]">
+                  {metaMap[current.videoId]?.overlayText || current.overlayText}
+                </span>
+              </div>
+            )}
 
             {errorMap[current.videoId] && (
               <div className="absolute inset-0 bg-neutral-950/90 flex flex-col items-center justify-center p-6 text-center gap-2 z-10">

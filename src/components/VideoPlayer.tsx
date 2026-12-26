@@ -16,6 +16,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { formatDuration } from '../lib/format';
+import { getVideoFilterClass } from '../lib/videoFilters';
 
 interface VideoPlayerProps {
   src: string;
@@ -26,6 +27,8 @@ interface VideoPlayerProps {
   isTheater?: boolean;
   lang?: 'bn' | 'en';
   canReupload?: boolean;
+  filterPreset?: string;
+  overlayText?: string;
   onReupload?: () => void;
   onToggleTheater?: () => void;
   onEnded?: () => void;
@@ -44,6 +47,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   isTheater = false,
   lang = 'bn',
   canReupload = false,
+  filterPreset,
+  overlayText,
   onReupload,
   onToggleTheater,
   onEnded,
@@ -351,13 +356,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           flushWatchDelta();
           onEnded?.();
         }}
-        className="w-full h-full object-contain cursor-pointer"
+        className={`w-full h-full object-contain cursor-pointer ${getVideoFilterClass(filterPreset)}`}
         aria-label={title}
       >
         {subtitleUrl && (
           <track kind="subtitles" src={subtitleUrl} srcLang="en" label="Captions" default={captionsOn} />
         )}
       </video>
+
+      {overlayText && !mediaError && (
+        <div className="pointer-events-none absolute top-4 inset-x-4 flex justify-center z-10">
+          <span className="px-3 py-1 rounded-lg bg-black/55 backdrop-blur-sm text-white text-sm sm:text-base font-bold drop-shadow text-center max-w-[85%]">
+            {overlayText}
+          </span>
+        </div>
+      )}
 
       {mediaError && (
         <div className="absolute inset-0 z-20 bg-neutral-950/95 text-white flex flex-col items-center justify-center p-5 text-center gap-3">

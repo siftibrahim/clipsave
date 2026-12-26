@@ -11,6 +11,7 @@ import {
   Pin,
   Send,
   Share2,
+  ShieldAlert,
   ThumbsDown,
   ThumbsUp,
   Trash2,
@@ -44,6 +45,7 @@ import {
   toggleServerCommentHeart,
   toggleServerCommentLike,
 } from '../lib/socialApi';
+import { fetchVideoTrustStats, reportViewProgress } from '../lib/trustApi';
 import type { Channel, NotifyMode, VideoComment, VideoRecord } from '../types/media';
 
 interface WatchPageProps {
@@ -92,6 +94,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   const viewCountedRef = useRef<string>('');
   const fsCommentsRef = useRef<VideoComment[]>([]);
   const srvCommentsRef = useRef<VideoComment[]>([]);
+  const [qualifiedViews, setQualifiedViews] = useState(0);
+  const [ageConfirmedForId, setAgeConfirmedForId] = useState<string>('');
 
   const mergeComments = () => {
     const map = new Map<string, VideoComment>();
@@ -137,26 +141,22 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
         setVideo(loaded);
         setLoading(false);
 
-        const [chSnap, subStats] = await Promise.all([
+        const [chSnap, subStats, trustStats] = await Promise.all([
           getDoc(doc(db, 'channels', loaded.ownerUid)).catch(() => null),
           fetchServerChannelSubStats(loaded.ownerUid),
+          fetchVideoTrustStats(videoId),
         ]);
         if (active) {
           if (chSnap?.exists()) {
             setChannel(mapChannelDoc(chSnap.id, chSnap.data() as Record<string, unknown>));
           }
           setServerSubCount(subStats.subscribersCount);
+          if (trustStats) {
+            setQualifiedViews(trustStats.qualifiedViews);
+          }
         }
 
-        if (viewCountedRef.current !== videoId && (loaded.visibility === 'public' || loaded.visibility === 'unlisted')) {
-          viewCountedRef.current = videoId;
-          updateDoc(doc(db, 'videos', videoId), {
-            views: increment(1),
-            updatedAt: serverTimestamp(),
-          }).catch(() => {});
-          setVideo((prev) => (prev ? { ...prev, views: prev.views + 1 } : prev));
-        }
-
+        // Views are NOT incremented on page load anymore — only after >= 30s real watch time
         void recordWatch(loaded, 0);
       })
       .catch(() => {
@@ -536,54 +536,165 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
 
       {isTheater && (
         <div className="w-full bg-black">
-          <VideoPlayer
-            src={video.videoUrl}
-            poster={video.thumbnailUrl}
-            title={video.title}
-            subtitleUrl={video.subtitleUrl}
-            startAtSec={resumeSec}
-            isTheater
-            lang={lang}
-            canReupload={isOwner || isAdmin}
-            onReupload={() => onNavigate('/upload')}
-            onToggleTheater={() => setIsTheater(false)}
-            onProgress={(sec) => void recordWatch(video, sec)}
-            onEnded={() => {
-              if (autoplay && upNext.length > 0) onNavigate(`/watch/${encodeURIComponent(upNext[0].videoId)}`);
-            }}
-          />
-        </div>
-      )}
-
-      <div className="max-w-[1480px] mx-auto px-0 md:px-6 py-0 md:py-5 grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 space-y-4">
-          {!isTheater && (
+          {video.ageRestricted && ageConfirmedForId !== video.videoId ? (
+            <div className="aspect-video max-h-[75vh] w-full flex flex-col items-center justify-center bg-neutral-950 text-white p-6 text-center gap-3">
+              <ShieldAlert className="w-11 h-11 text-amber-400" />
+              <h2 className="text-lg font-bold">
+                {lang === 'bn' ? '১৮+ / সংবেদনশীল দৃশ্য সতর্কতা' : '18+ / Content Advisory'}
+              </h2>
+              <p className="text-xs sm:text-sm text-neutral-300 max-w-md leading-relaxed">
+                {video.contentWarning ||
+                  (lang === 'bn'
+                    ? 'এই নাটক/সিনেমা/ভিডিওতে কিছুটা তীব্র, ভয়ের বা সংবেদনশীল দৃশ্য থাকতে পারে।'
+                    : 'This drama, movie, or video may contain intense, scary, or mature scenes.')}
+              </p>
+              <div className="flex flex-wrap gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setAgeConfirmedForId(video.videoId)}
+                  className="h-10 px-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs sm:text-sm font-semibold cursor-pointer"
+                >
+                  {lang === 'bn' ? 'আমি বুঝেছি, ভিডিওটি দেখুন (১৮+)' : 'I understand, watch video (18+)'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/')}
+                  className="h-10 px-5 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs sm:text-sm font-semibold cursor-pointer"
+                >
+                  {lang === 'bn' ? 'ফিরে যান' : 'Go back'}
+                </button>
+              </div>
+            </div>
+          ) : (
             <VideoPlayer
               src={video.videoUrl}
               poster={video.thumbnailUrl}
               title={video.title}
               subtitleUrl={video.subtitleUrl}
               startAtSec={resumeSec}
-              isTheater={false}
+              isTheater
               lang={lang}
               canReupload={isOwner || isAdmin}
               onReupload={() => onNavigate('/upload')}
-              onToggleTheater={() => setIsTheater(true)}
+              onToggleTheater={() => setIsTheater(false)}
               onProgress={(sec) => void recordWatch(video, sec)}
+              onWatchTimeDelta={(deltaSec, dur) => {
+                if (video.visibility !== 'public' && video.visibility !== 'unlisted') return;
+                void reportViewProgress({
+                  videoId: video.videoId,
+                  ownerUid: video.ownerUid,
+                  isShort: Boolean(video.isShort),
+                  durationSec: dur || video.durationSec || 0,
+                  deltaSec,
+                }).then((res) => {
+                  if (!res) return;
+                  setQualifiedViews(res.qualifiedViews);
+                  if (res.countedNow && viewCountedRef.current !== video.videoId) {
+                    viewCountedRef.current = video.videoId;
+                    updateDoc(doc(db, 'videos', video.videoId), {
+                      views: increment(1),
+                      updatedAt: serverTimestamp(),
+                    }).catch(() => {});
+                    setVideo((prev) => (prev ? { ...prev, views: prev.views + 1 } : prev));
+                  }
+                });
+              }}
               onEnded={() => {
                 if (autoplay && upNext.length > 0) onNavigate(`/watch/${encodeURIComponent(upNext[0].videoId)}`);
               }}
             />
           )}
+        </div>
+      )}
+
+      <div className="max-w-[1480px] mx-auto px-0 md:px-6 py-0 md:py-5 grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="lg:col-span-2 space-y-4">
+          {!isTheater && (
+            video.ageRestricted && ageConfirmedForId !== video.videoId ? (
+              <div className="aspect-video md:rounded-2xl w-full flex flex-col items-center justify-center bg-neutral-950 text-white p-6 text-center gap-3">
+                <ShieldAlert className="w-11 h-11 text-amber-400" />
+                <h2 className="text-lg font-bold">
+                  {lang === 'bn' ? '১৮+ / সংবেদনশীল দৃশ্য সতর্কতা' : '18+ / Content Advisory'}
+                </h2>
+                <p className="text-xs sm:text-sm text-neutral-300 max-w-md leading-relaxed">
+                  {video.contentWarning ||
+                    (lang === 'bn'
+                      ? 'এই নাটক/সিনেমা/ভিডিওতে কিছুটা তীব্র, ভয়ের বা সংবেদনশীল দৃশ্য থাকতে পারে।'
+                      : 'This drama, movie, or video may contain intense, scary, or mature scenes.')}
+                </p>
+                <div className="flex flex-wrap gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setAgeConfirmedForId(video.videoId)}
+                    className="h-10 px-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs sm:text-sm font-semibold cursor-pointer"
+                  >
+                    {lang === 'bn' ? 'আমি বুঝেছি, ভিডিওটি দেখুন (১৮+)' : 'I understand, watch video (18+)'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/')}
+                    className="h-10 px-5 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs sm:text-sm font-semibold cursor-pointer"
+                  >
+                    {lang === 'bn' ? 'ফিরে যান' : 'Go back'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <VideoPlayer
+                src={video.videoUrl}
+                poster={video.thumbnailUrl}
+                title={video.title}
+                subtitleUrl={video.subtitleUrl}
+                startAtSec={resumeSec}
+                isTheater={false}
+                lang={lang}
+                canReupload={isOwner || isAdmin}
+                onReupload={() => onNavigate('/upload')}
+                onToggleTheater={() => setIsTheater(true)}
+                onProgress={(sec) => void recordWatch(video, sec)}
+                onWatchTimeDelta={(deltaSec, dur) => {
+                  if (video.visibility !== 'public' && video.visibility !== 'unlisted') return;
+                  void reportViewProgress({
+                    videoId: video.videoId,
+                    ownerUid: video.ownerUid,
+                    isShort: Boolean(video.isShort),
+                    durationSec: dur || video.durationSec || 0,
+                    deltaSec,
+                  }).then((res) => {
+                    if (!res) return;
+                    setQualifiedViews(res.qualifiedViews);
+                    if (res.countedNow && viewCountedRef.current !== video.videoId) {
+                      viewCountedRef.current = video.videoId;
+                      updateDoc(doc(db, 'videos', video.videoId), {
+                        views: increment(1),
+                        updatedAt: serverTimestamp(),
+                      }).catch(() => {});
+                      setVideo((prev) => (prev ? { ...prev, views: prev.views + 1 } : prev));
+                    }
+                  });
+                }}
+                onEnded={() => {
+                  if (autoplay && upNext.length > 0) onNavigate(`/watch/${encodeURIComponent(upNext[0].videoId)}`);
+                }}
+              />
+            )
+          )}
 
           <div className="px-3 md:px-0 space-y-4">
             <div className="flex items-start justify-between gap-2">
               <h1 className="text-lg sm:text-xl font-bold leading-snug">{video.title}</h1>
-              {video.visibility !== 'public' && (
-                <span className="shrink-0 rounded-md bg-neutral-200 dark:bg-neutral-800 px-2 py-0.5 text-[11px] font-semibold">
-                  {video.visibility === 'private' ? tr('privateBadge') : tr('unlistedBadge')}
-                </span>
-              )}
+              <div className="flex items-center gap-1.5 shrink-0">
+                {video.ageRestricted && (
+                  <span className="rounded-md bg-amber-500/20 text-amber-700 dark:text-amber-300 px-2 py-0.5 text-[11px] font-bold">
+                    18+
+                  </span>
+                )}
+                {video.visibility !== 'public' && (
+                  <span className="rounded-md bg-neutral-200 dark:bg-neutral-800 px-2 py-0.5 text-[11px] font-semibold">
+                    {video.visibility === 'private' ? tr('privateBadge') : tr('unlistedBadge')}
+                  </span>
+                )}
+              </div>
             </div>
 
             {/* Channel + Engagement Bar */}
@@ -764,7 +875,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
             {/* Description Box */}
             <div className="rounded-2xl bg-neutral-100 dark:bg-[#1a1a1a] p-4 space-y-2 text-sm">
               <p className="font-semibold text-xs text-neutral-700 dark:text-neutral-300 tabular-nums">
-                {formatViews(video.views, lang)} · {formatRelativeTime(video.createdAtMs, lang)} · {formatBytes(video.fileSizeBytes)}
+                {formatViews(Math.max(video.views, qualifiedViews), lang)} · {formatRelativeTime(video.createdAtMs, lang)} · {formatBytes(video.fileSizeBytes)}
               </p>
               <p className={`whitespace-pre-wrap leading-relaxed ${descExpanded ? '' : 'line-clamp-3'}`}>
                 {video.description || tr('descPlaceholder')}

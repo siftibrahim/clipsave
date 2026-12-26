@@ -127,6 +127,10 @@ export interface VideoRecord {
   pinnedCommentId?: string;
   softDeleted?: boolean;
   moderationNote?: string;
+  ageRestricted?: boolean;
+  contentWarning?: string;
+  safetyVerdict?: 'safe' | 'age_restricted' | 'review' | 'block';
+  safetyScore?: number;
   ownerVerified?: boolean;
   publishOrigin?: PublishOriginRecord;
   publishHistory?: PublishOriginRecord[];

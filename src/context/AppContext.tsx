@@ -250,6 +250,17 @@ export function mapVideoDoc(id: string, data: Record<string, unknown>): VideoRec
     dislikesCount: Number(data.dislikesCount || 0),
     commentsCount: Number(data.commentsCount || 0),
     pinnedCommentId: data.pinnedCommentId ? String(data.pinnedCommentId) : undefined,
+    ageRestricted: Boolean(data.ageRestricted),
+    contentWarning: data.contentWarning ? String(data.contentWarning) : undefined,
+    safetyVerdict:
+      data.safetyVerdict === 'age_restricted' ||
+      data.safetyVerdict === 'review' ||
+      data.safetyVerdict === 'block'
+        ? data.safetyVerdict
+        : data.safetyVerdict === 'safe'
+          ? 'safe'
+          : undefined,
+    safetyScore: Number.isFinite(Number(data.safetyScore)) ? Number(data.safetyScore) : undefined,
     createdAtMs: tsToMs(data.createdAt),
     updatedAtMs: tsToMs(data.updatedAt),
   };

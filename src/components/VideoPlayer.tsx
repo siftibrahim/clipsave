@@ -30,6 +30,7 @@ interface VideoPlayerProps {
   onToggleTheater?: () => void;
   onEnded?: () => void;
   onProgress?: (sec: number) => void;
+  onWatchTimeDelta?: (deltaSec: number, durationSec: number) => void;
 }
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -47,12 +48,25 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onToggleTheater,
   onEnded,
   onProgress,
+  onWatchTimeDelta,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const lastReportedRef = useRef<number>(0);
   const appliedStartRef = useRef<string>('');
+  const lastTickTimeRef = useRef<number | null>(null);
+  const pendingWatchDeltaRef = useRef<number>(0);
+  const durationRef = useRef<number>(0);
+
+  const flushWatchDelta = useCallback(() => {
+    if (!onWatchTimeDelta) return;
+    const delta = pendingWatchDeltaRef.current;
+    if (delta >= 0.5) {
+      pendingWatchDeltaRef.current = 0;
+      onWatchTimeDelta(Math.min(15, delta), durationRef.current);
+    }
+  }, [onWatchTimeDelta]);
 
   const [playing, setPlaying] = useState(false);
   const [buffering, setBuffering] = useState(false);
@@ -74,6 +88,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setCurrentTime(0);
     setDuration(0);
     setBufferedPct(0);
+    lastTickTimeRef.current = null;
+    pendingWatchDeltaRef.current = 0;
+    durationRef.current = 0;
   }, [src]);
 
   const diagnoseMediaFailure = useCallback(async (videoEl: HTMLVideoElement | null) => {
@@ -248,22 +265,37 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         onPlay={() => {
           setPlaying(true);
           setMediaError(null);
+          lastTickTimeRef.current = videoRef.current?.currentTime ?? 0;
           bumpControls();
         }}
         onPause={() => {
           setPlaying(false);
           setShowControls(true);
+          lastTickTimeRef.current = null;
+          flushWatchDelta();
         }}
-        onWaiting={() => setBuffering(true)}
+        onSeeking={() => {
+          lastTickTimeRef.current = null;
+        }}
+        onWaiting={() => {
+          setBuffering(true);
+          lastTickTimeRef.current = null;
+        }}
         onCanPlay={(e) => {
           setBuffering(false);
           setMediaError(null);
           const d = e.currentTarget.duration;
-          if (Number.isFinite(d) && d > 0) setDuration(d);
+          if (Number.isFinite(d) && d > 0) {
+            setDuration(d);
+            durationRef.current = d;
+          }
         }}
         onDurationChange={(e) => {
           const d = e.currentTarget.duration;
-          if (Number.isFinite(d) && d > 0) setDuration(d);
+          if (Number.isFinite(d) && d > 0) {
+            setDuration(d);
+            durationRef.current = d;
+          }
         }}
         onError={(e) => {
           void diagnoseMediaFailure(e.currentTarget);
@@ -272,6 +304,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           const v = e.currentTarget;
           const dur = Number.isFinite(v.duration) ? v.duration : 0;
           setDuration(dur);
+          durationRef.current = dur;
           setMediaError(null);
           v.playbackRate = speed;
           if (startAtSec > 5 && dur > startAtSec + 5 && appliedStartRef.current !== src) {
@@ -285,8 +318,26 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         onTimeUpdate={(e) => {
           const v = e.currentTarget;
           setCurrentTime(v.currentTime);
+          if (Number.isFinite(v.duration) && v.duration > 0) {
+            durationRef.current = v.duration;
+          }
           if (v.buffered.length > 0 && v.duration > 0) {
             setBufferedPct(Math.min(100, (v.buffered.end(v.buffered.length - 1) / v.duration) * 100));
+          }
+          if (!v.paused && !v.seeking && !v.ended) {
+            if (lastTickTimeRef.current !== null) {
+              const dt = v.currentTime - lastTickTimeRef.current;
+              // Count only natural forward playback (ignore seeks and negative jumps)
+              if (dt > 0 && dt <= 2.5 * Math.max(1, v.playbackRate)) {
+                pendingWatchDeltaRef.current += dt;
+                if (pendingWatchDeltaRef.current >= 5) {
+                  flushWatchDelta();
+                }
+              }
+            }
+            lastTickTimeRef.current = v.currentTime;
+          } else {
+            lastTickTimeRef.current = null;
           }
           if (onProgress && Math.abs(v.currentTime - lastReportedRef.current) >= 10) {
             lastReportedRef.current = v.currentTime;
@@ -296,6 +347,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         onEnded={() => {
           setPlaying(false);
           setShowControls(true);
+          lastTickTimeRef.current = null;
+          flushWatchDelta();
           onEnded?.();
         }}
         className="w-full h-full object-contain cursor-pointer"

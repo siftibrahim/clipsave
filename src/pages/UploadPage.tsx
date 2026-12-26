@@ -16,8 +16,16 @@ import { useApp } from '../context/AppContext';
 import { VIDEO_CATEGORIES } from '../lib/categories';
 import { db } from '../lib/firebase';
 import { formatBytes, formatDuration, makeSafeDocId } from '../lib/format';
-import { extractVideoMetaAndFrames, uploadMediaFile } from '../lib/storage';
+import { deleteStoredFile, extractVideoMetaAndFrames, uploadMediaFile } from '../lib/storage';
 import { syncVideoToDirectory } from '../lib/adminApi';
+import {
+  blobToCompactJpegDataUrl,
+  checkUploadCopyright,
+  computeFileSha256,
+  computeImageDHash,
+  registerVideoFingerprint,
+  runUploadSafetyScan,
+} from '../lib/trustApi';
 import type { VideoCategory, VideoMimeType, VideoVisibility } from '../types/media';
 
 interface UploadPageProps {
@@ -134,6 +142,84 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
     setTotalBytes(videoFile.size);
 
     try {
+      const channelName = (myChannel?.name || user.displayName || 'Creator').slice(0, 80);
+      const tags = tagsRaw
+        .split(',')
+        .map((t) => t.trim().slice(0, 30))
+        .filter(Boolean)
+        .slice(0, 10);
+
+      // Step 1: Automated Safety Algorithm (checks text + sample video frames BEFORE uploading)
+      setStage(lang === 'bn' ? 'নিরাপত্তা যাচাই চলছে…' : 'Running safety check…');
+      const sampleFrames = frameOptions.slice(0, 3);
+      const frameDataUrls = (
+        await Promise.all(sampleFrames.map((f) => blobToCompactJpegDataUrl(f.blob, 512)))
+      ).filter(Boolean);
+
+      const safetyRes = await runUploadSafetyScan({
+        title: cleanTitle,
+        description: description.trim(),
+        tags,
+        category,
+        filename: videoFile.name,
+        channelName,
+        frameDataUrls,
+      });
+
+      if (safetyRes.verdict === 'block') {
+        setErrorMsg(
+          lang === 'bn'
+            ? `আপলোড ব্লক করা হয়েছে (নিরাপত্তা নীতি): ${safetyRes.reason || 'অনুপযুক্ত বা ক্ষতিকর ভিডিও শনাক্ত হয়েছে।'}`
+            : `Upload blocked by ClipSave safety policy: ${safetyRes.reason || 'Harmful or unsafe content detected.'}`
+        );
+        return;
+      }
+
+      // Step 2: Cross-channel Copyright Fingerprint Check (SHA-256 + visual frame dHash)
+      setStage(lang === 'bn' ? 'কপিরাইট যাচাই চলছে…' : 'Checking copyright…');
+      const [sha256, frameHashesRaw] = await Promise.all([
+        computeFileSha256(videoFile),
+        Promise.all(frameOptions.slice(0, 4).map((f) => computeImageDHash(f.blob))),
+      ]);
+      const frameHashes = frameHashesRaw.filter(Boolean);
+
+      const copyrightRes = await checkUploadCopyright({
+        sha256,
+        frameHashes,
+        durationSec: Math.max(0, Math.round(durationSec || 0)),
+        fileSizeBytes: videoFile.size,
+        title: cleanTitle,
+        channelName,
+      });
+
+      if (copyrightRes.blocked && copyrightRes.claim) {
+        const origCh = copyrightRes.claim.originalChannelName;
+        const origTitle = copyrightRes.claim.originalTitle;
+        setErrorMsg(
+          lang === 'bn'
+            ? `কপিরাইট ক্লেইম! এই ভিডিওটি ইতিমধ্যেই "${origCh}" চ্যানেলে ("${origTitle}") আপলোড করা আছে। অন্য চ্যানেলের ভিডিও পুনরায় আপলোড করা যাবে না।`
+            : `Copyright claim! This video already exists on "${origCh}" ("${origTitle}"). Re-uploading another ClipSave channel's video is not allowed.`
+        );
+        return;
+      }
+
+      if (safetyRes.verdict === 'age_restricted') {
+        notify(
+          lang === 'bn'
+            ? `নাটক/সিনেমা প্রসঙ্গে ভিডিওটি অনুমোদিত হয়েছে — দর্শকদের জন্য ১৮+ সতর্কতা যুক্ত থাকবে।`
+            : `Approved in creative/drama context with an 18+ viewer advisory.`,
+          'info'
+        );
+      } else if (safetyRes.verdict === 'review') {
+        notify(
+          lang === 'bn'
+            ? 'ভিডিওটি রিভিউয়ের জন্য চিহ্নিত হয়েছে। সুপার এডমিন যাচাই করবেন।'
+            : 'Video flagged for admin safety review.',
+          'info'
+        );
+      }
+
+      // Step 3: Upload video, thumbnail, and optional subtitle
       setStage(tr('uploadingVideo'));
       const uploadedVideo = await uploadMediaFile(videoFile, 'video', videoFile.name, (p) => {
         setProgressPct(p.percent);
@@ -167,11 +253,25 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
 
       setStage(tr('savingDetails'));
       const videoId = makeSafeDocId('vid');
-      const tags = tagsRaw
-        .split(',')
-        .map((t) => t.trim().slice(0, 30))
-        .filter(Boolean)
-        .slice(0, 10);
+
+      // Race-safe final fingerprint registration before saving Firestore doc
+      try {
+        await registerVideoFingerprint({
+          videoId,
+          channelName,
+          title: cleanTitle,
+          sha256,
+          frameHashes,
+          durationSec: Math.max(0, Math.round(durationSec || 0)),
+          fileSizeBytes: uploadedVideo.sizeBytes,
+          isShort,
+        });
+      } catch (fpErr) {
+        await deleteStoredFile('video', uploadedVideo.fileId).catch(() => {});
+        if (thumbnailFileId) await deleteStoredFile('thumbnail', thumbnailFileId).catch(() => {});
+        if (subtitleFileId) await deleteStoredFile('subtitle', subtitleFileId).catch(() => {});
+        throw fpErr;
+      }
 
       const safeMime: VideoMimeType =
         uploadedVideo.mimeType === 'video/webm' ||
@@ -183,7 +283,7 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
       await setDoc(doc(db, 'videos', videoId), {
         videoId,
         ownerUid: user.uid,
-        channelName: (myChannel?.name || user.displayName || 'Creator').slice(0, 80),
+        channelName,
         channelHandle: (myChannel?.handle || '').slice(0, 40),
         channelAvatar: (myChannel?.avatarUrl || user.photoURL || '').slice(0, 500),
         title: cleanTitle.slice(0, 140),
@@ -203,6 +303,10 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
         mimeType: safeMime,
         visibility,
         allowDownload,
+        ageRestricted: Boolean(safetyRes.ageRestricted),
+        contentWarning: safetyRes.warningLabel || '',
+        safetyVerdict: safetyRes.verdict,
+        safetyScore: safetyRes.riskScore,
         views: 0,
         likesCount: 0,
         dislikesCount: 0,
@@ -219,7 +323,7 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
       void syncVideoToDirectory({
         videoId,
         ownerUid: user.uid,
-        channelName: (myChannel?.name || user.displayName || 'Creator').slice(0, 80),
+        channelName,
         channelHandle: (myChannel?.handle || '').slice(0, 40),
         channelAvatar: (myChannel?.avatarUrl || user.photoURL || '').slice(0, 500),
         title: cleanTitle.slice(0, 140),

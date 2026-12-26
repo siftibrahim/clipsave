@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { createAdminSubsystem } from './server-admin.ts';
 import { createSocialSubsystem } from './server-social.ts';
+import { createTrustSubsystem } from './server-trust.ts';
 import { createR2Storage } from './server-r2.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -693,6 +694,15 @@ async function startServer() {
     getVideoOwnerUid: adminSub.getVideoOwnerUid,
   });
   socialSub.registerRoutes(app);
+
+  const trustSub = createTrustSubsystem({
+    dataRoot: DATA_ROOT,
+    verifyFirebaseIdToken,
+    verifySuperAdminToken,
+    rateLimit,
+    appendAudit: adminSub.appendAudit,
+  });
+  trustSub.registerRoutes(app);
 
   app.get('/api/storage/stats', (_req, res) => {
     res.json(buildStorageStats());

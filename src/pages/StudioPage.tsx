@@ -24,6 +24,11 @@ import {
 import { mapVideoDoc, tsToMs, useApp } from '../context/AppContext';
 import { db } from '../lib/firebase';
 import { formatBytes, formatRelativeTime } from '../lib/format';
+import {
+  type ChannelMonetizationStatus,
+  DEFAULT_MONETIZATION_POLICY,
+  fetchChannelMonetizationStatus,
+} from '../lib/trustApi';
 import type { PayoutRequest, VideoRecord, VideoVisibility } from '../types/media';
 
 interface StudioPageProps {
@@ -43,9 +48,13 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
   const [method, setMethod] = useState('Bank transfer');
   const [accountNote, setAccountNote] = useState('');
   const [submittingPayout, setSubmittingPayout] = useState(false);
+  const [monoStatus, setMonoStatus] = useState<ChannelMonetizationStatus | null>(null);
 
   useEffect(() => {
     if (!user) return;
+    void fetchChannelMonetizationStatus(user.uid).then((st) => {
+      if (st) setMonoStatus(st);
+    });
     getDocs(query(collection(db, 'videos'), where('ownerUid', '==', user.uid), limit(100)))
       .then((snap) => {
         setMyVideos(
@@ -101,8 +110,89 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
     );
   }
 
+  const policy = monoStatus?.policy || DEFAULT_MONETIZATION_POLICY;
   const eligibleSubs = myChannel?.subscribersCount ?? 0;
-  const eligible = eligibleSubs >= 100 && stats.totalViews >= 1000;
+  const watchHours = monoStatus?.watchHours ?? 0;
+  const shortsViews = monoStatus?.shortsViews ?? 0;
+  const qualifiedViews = monoStatus?.qualifiedViews ?? stats.totalViews;
+  const publicVideosCount = myVideos.filter((v) => v.visibility === 'public').length;
+  const accountAgeDays = myChannel?.createdAt
+    ? Math.max(0, Math.floor((Date.now() - myChannel.createdAt) / 86_400_000))
+    : 0;
+  const totalStrikes = monoStatus?.strikes.total ?? 0;
+
+  const metricCurrent = (key: string): number => {
+    if (key === 'subscribers') return eligibleSubs;
+    if (key === 'watchHours') return watchHours;
+    if (key === 'videos') return publicVideosCount;
+    if (key === 'qualifiedViews') return qualifiedViews;
+    if (key === 'shortsViews') return shortsViews;
+    if (key === 'accountAgeDays') return accountAgeDays;
+    return 0;
+  };
+
+  const eligibilityChecks: { label: string; current: number; target: number; passed: boolean; unit?: string }[] = [
+    {
+      label: lang === 'bn' ? 'সাবস্ক্রাইবার' : 'Subscribers',
+      current: eligibleSubs,
+      target: policy.minSubscribers,
+      passed: eligibleSubs >= policy.minSubscribers,
+    },
+    {
+      label: lang === 'bn' ? 'ওয়াচ আওয়ার (ঘণ্টা)' : 'Public Watch Hours',
+      current: watchHours,
+      target: policy.minWatchHours,
+      passed: watchHours >= policy.minWatchHours,
+      unit: lang === 'bn' ? 'ঘণ্টা' : 'hrs',
+    },
+    ...(policy.minVideos > 0
+      ? [
+          {
+            label: lang === 'bn' ? 'পাবলিক ভিডিও' : 'Public Videos',
+            current: publicVideosCount,
+            target: policy.minVideos,
+            passed: publicVideosCount >= policy.minVideos,
+          },
+        ]
+      : []),
+    ...(policy.minShortsViewsEnabled && policy.minShortsViews > 0
+      ? [
+          {
+            label: lang === 'bn' ? 'শর্টস ভিউ' : 'Shorts Views',
+            current: shortsViews,
+            target: policy.minShortsViews,
+            passed: shortsViews >= policy.minShortsViews,
+          },
+        ]
+      : []),
+    ...(policy.minAccountAgeDays > 0
+      ? [
+          {
+            label: lang === 'bn' ? 'চ্যানেলের বয়স (দিন)' : 'Channel Age (days)',
+            current: accountAgeDays,
+            target: policy.minAccountAgeDays,
+            passed: accountAgeDays >= policy.minAccountAgeDays,
+            unit: lang === 'bn' ? 'দিন' : 'days',
+          },
+        ]
+      : []),
+    ...policy.customRules
+      .filter((r) => r.enabled)
+      .map((r) => {
+        const cur = metricCurrent(r.metricKey);
+        return {
+          label: r.title,
+          current: cur,
+          target: r.targetValue,
+          passed: r.metricKey === 'custom_manual' ? false : cur >= r.targetValue,
+          unit: r.unitLabel,
+        };
+      }),
+  ];
+
+  const strikesOk = !policy.requireZeroStrikes || totalStrikes === 0;
+  const eligible =
+    policy.enabled && strikesOk && eligibilityChecks.every((c) => c.passed);
 
   const handleRequestPayout = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -307,32 +397,85 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
       {tab === 'monetization' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] p-5 space-y-4">
-            <h2 className="font-bold">Partner Eligibility</h2>
+            <h2 className="font-bold">
+              {lang === 'bn' ? 'মনিটাইজেশন যোগ্যতা (Partner Eligibility)' : 'Partner Eligibility'}
+            </h2>
             <p className="text-xs text-neutral-500">
-              Platform commission rate: <strong>{settings.platformCommissionPct}%</strong>. Ad revenue tracking activates when an ad network (`ADSENSE_CLIENT_ID`) is configured on the server.
+              {lang === 'bn'
+                ? `প্ল্যাটফর্ম কমিশন: ${policy.platformCommissionPct}% · প্রতি ভিউ কাউন্ট হতে কমপক্ষে ${policy.minViewSeconds} সেকেন্ড ভিডিও দেখতে হবে।`
+                : `Platform commission: ${policy.platformCommissionPct}% · Minimum ${policy.minViewSeconds}s real watch time required per view.`}
             </p>
+
+            {!policy.enabled && (
+              <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 p-3 text-xs font-medium">
+                {lang === 'bn'
+                  ? 'সুপার এডমিন বর্তমানে মনিটাইজেশন প্রোগ্রাম সাময়িকভাবে বন্ধ রেখেছেন।'
+                  : 'Monetization program is currently paused by Super Admin.'}
+              </div>
+            )}
+
+            {policy.requireZeroStrikes && totalStrikes > 0 && (
+              <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 p-3 text-xs font-medium">
+                {lang === 'bn'
+                  ? `সতর্কতা: আপনার চ্যানেলে ${totalStrikes}টি স্ট্রাইক রয়েছে (কপিরাইট: ${monoStatus?.strikes.copyrightStrikes ?? 0}, নিরাপত্তা: ${monoStatus?.strikes.safetyStrikes ?? 0})। স্ট্রাইক মুক্ত না হলে মনিটাইজেশন চালু হবে না।`
+                  : `Warning: Your channel has ${totalStrikes} active strike(s) (Copyright: ${monoStatus?.strikes.copyrightStrikes ?? 0}, Safety: ${monoStatus?.strikes.safetyStrikes ?? 0}).`}
+              </div>
+            )}
+
             <div className="space-y-3 text-sm">
-              <div>
-                <div className="flex justify-between text-xs mb-1">
-                  <span>Subscribers ({eligibleSubs} / 100)</span>
-                  <span className="font-mono">{Math.min(100, eligibleSubs)}%</span>
+              {eligibilityChecks.map((check) => {
+                const pct =
+                  check.target > 0
+                    ? Math.min(100, Math.round((check.current / check.target) * 100))
+                    : 100;
+                return (
+                  <div key={check.label}>
+                    <div className="flex justify-between text-xs mb-1 gap-2">
+                      <span className="truncate font-medium">
+                        {check.label} ({check.current.toLocaleString()} / {check.target.toLocaleString()}
+                        {check.unit ? ` ${check.unit}` : ''})
+                      </span>
+                      <span className={`font-mono shrink-0 ${check.passed ? 'text-emerald-600 font-bold' : ''}`}>
+                        {pct}%
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-neutral-200 dark:bg-neutral-800 overflow-hidden">
+                      <div
+                        className={`h-full transition-all ${check.passed ? 'bg-emerald-500' : 'bg-rose-600'}`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+
+              {policy.requireZeroStrikes && (
+                <div className="flex items-center justify-between text-xs pt-1 border-t border-neutral-100 dark:border-neutral-800">
+                  <span className="font-medium">
+                    {lang === 'bn' ? 'কপিরাইট ও সেফটি স্ট্রাইক মুক্ত' : 'Zero Active Strikes'}
+                  </span>
+                  <span className={`font-semibold ${strikesOk ? 'text-emerald-600' : 'text-rose-600'}`}>
+                    {strikesOk
+                      ? lang === 'bn'
+                        ? 'সফল (০ স্ট্রাইক)'
+                        : 'Passed (0)'
+                      : `${totalStrikes} strike(s)`}
+                  </span>
                 </div>
-                <div className="h-2 rounded-full bg-neutral-200 dark:bg-neutral-800 overflow-hidden">
-                  <div className="h-full bg-rose-600" style={{ width: `${Math.min(100, eligibleSubs)}%` }} />
-                </div>
-              </div>
-              <div>
-                <div className="flex justify-between text-xs mb-1">
-                  <span>Total Views ({stats.totalViews} / 1,000)</span>
-                  <span className="font-mono">{Math.min(100, Math.round(stats.totalViews / 10))}%</span>
-                </div>
-                <div className="h-2 rounded-full bg-neutral-200 dark:bg-neutral-800 overflow-hidden">
-                  <div className="h-full bg-rose-600" style={{ width: `${Math.min(100, Math.round(stats.totalViews / 10))}%` }} />
-                </div>
-              </div>
+              )}
             </div>
+
             <p className={`text-xs font-semibold ${eligible ? 'text-emerald-600' : 'text-neutral-500'}`}>
-              {eligible ? 'Your channel meets the baseline creator threshold.' : 'Keep uploading to reach monetization eligibility.'}
+              {eligible
+                ? lang === 'bn'
+                  ? 'অভিনন্দন! আপনার চ্যানেল ClipSave মনিটাইজেশনের সব শর্ত পূরণ করেছে।'
+                  : 'Congratulations! Your channel meets all monetization requirements.'
+                : lang === 'bn'
+                  ? 'সব শর্ত পূরণ করতে নিয়মিত মৌলিক ভিডিও আপলোড করুন।'
+                  : 'Keep uploading original content to meet all monetization requirements.'}
+            </p>
+            <p className="text-[11px] text-neutral-400">
+              Commission rate ref: {settings.platformCommissionPct}% · Policy controlled dynamically by Super Admin.
             </p>
           </div>
 

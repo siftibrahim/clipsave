@@ -131,10 +131,6 @@ export interface VideoRecord {
   contentWarning?: string;
   safetyVerdict?: 'safe' | 'age_restricted' | 'review' | 'block';
   safetyScore?: number;
-  filterPreset?: string;
-  location?: string;
-  madeForKids?: boolean;
-  overlayText?: string;
   ownerVerified?: boolean;
   publishOrigin?: PublishOriginRecord;
   publishHistory?: PublishOriginRecord[];

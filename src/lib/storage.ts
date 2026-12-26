@@ -266,7 +266,7 @@ export async function extractVideoMetaAndFrames(file: File): Promise<CapturedVid
 
     const failSafeTimer = window.setTimeout(() => {
       finish();
-    }, 9_000);
+    }, 18_000);
 
     video.onerror = () => {
       finish();
@@ -283,15 +283,15 @@ export async function extractVideoMetaAndFrames(file: File): Promise<CapturedVid
     const captureCurrentFrame = async (width: number, height: number): Promise<boolean> => {
       try {
         const canvas = document.createElement('canvas');
-        const targetW = Math.min(720, width || 720);
-        const targetH = Math.max(180, Math.round((targetW * (height || 540)) / (width || 720)));
+        const targetW = Math.min(960, width || 960);
+        const targetH = Math.max(180, Math.round((targetW * (height || 540)) / (width || 960)));
         canvas.width = targetW;
         canvas.height = targetH;
         const ctx = canvas.getContext('2d');
         if (!ctx) return false;
         ctx.drawImage(video, 0, 0, targetW, targetH);
         const blob = await new Promise<Blob | null>((resBlob) =>
-          canvas.toBlob((b) => resBlob(b), 'image/jpeg', 0.82)
+          canvas.toBlob((b) => resBlob(b), 'image/jpeg', 0.85)
         );
         if (blob && blob.size > 512) {
           frames.push({ blob, previewUrl: URL.createObjectURL(blob) });
@@ -324,7 +324,7 @@ export async function extractVideoMetaAndFrames(file: File): Promise<CapturedVid
             window.clearTimeout(t);
             resSeek();
           };
-          const t = window.setTimeout(doneSeek, 1_500);
+          const t = window.setTimeout(doneSeek, 3000);
           video.addEventListener('seeked', doneSeek);
           try {
             video.currentTime = seekTime;

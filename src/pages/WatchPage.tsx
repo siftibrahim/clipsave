@@ -153,17 +153,6 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
           setServerSubCount(subStats.subscribersCount);
           if (trustStats) {
             setQualifiedViews(trustStats.qualifiedViews);
-            setVideo((prev) =>
-              prev && prev.videoId === videoId
-                ? {
-                    ...prev,
-                    filterPreset: trustStats.filterPreset || prev.filterPreset,
-                    overlayText: trustStats.overlayText || prev.overlayText,
-                    ageRestricted: Boolean(trustStats.ageRestricted || prev.ageRestricted),
-                    contentWarning: trustStats.contentWarning || prev.contentWarning,
-                  }
-                : prev
-            );
           }
         }
 
@@ -586,8 +575,6 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
               isTheater
               lang={lang}
               canReupload={isOwner || isAdmin}
-              filterPreset={video.filterPreset}
-              overlayText={video.overlayText}
               onReupload={() => onNavigate('/upload')}
               onToggleTheater={() => setIsTheater(false)}
               onProgress={(sec) => void recordWatch(video, sec)}
@@ -662,8 +649,6 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                 isTheater={false}
                 lang={lang}
                 canReupload={isOwner || isAdmin}
-                filterPreset={video.filterPreset}
-                overlayText={video.overlayText}
                 onReupload={() => onNavigate('/upload')}
                 onToggleTheater={() => setIsTheater(true)}
                 onProgress={(sec) => void recordWatch(video, sec)}

@@ -394,3 +394,112 @@ export function exportToCsv(filename: string, headers: string[], rows: (string |
   a.click();
   URL.revokeObjectURL(url);
 }
+
+export type ChannelApplicationDocType = 'nid' | 'passport' | 'driving_license';
+export type ChannelApplicationStatus = 'pending' | 'approved' | 'rejected';
+
+export interface ChannelApplicationItem {
+  uid: string;
+  emailMasked: string;
+  maskedPhone: string;
+  channelName: string;
+  channelHandle: string;
+  channelDescription: string;
+  legalName: string;
+  docType: ChannelApplicationDocType;
+  docNumber: string;
+  docFrontFile: string;
+  docBackFile: string;
+  status: ChannelApplicationStatus;
+  reviewNote: string;
+  reviewedBy: string;
+  reviewedAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MyChannelApplicationResponse {
+  ok: boolean;
+  emailVerified: boolean;
+  phoneVerified: boolean;
+  application: ChannelApplicationItem | null;
+}
+
+export interface AdminChannelApplicationsResponse {
+  ok: boolean;
+  applications: ChannelApplicationItem[];
+  summary: {
+    total: number;
+    pending: number;
+    approved: number;
+    rejected: number;
+  };
+}
+
+export async function fetchMyChannelApplication(): Promise<MyChannelApplicationResponse> {
+  return adminApi<MyChannelApplicationResponse>('/api/channel-applications/me');
+}
+
+export async function submitChannelApplication(payload: {
+  channelName: string;
+  channelHandle: string;
+  channelDescription?: string;
+  legalName: string;
+  docType: ChannelApplicationDocType;
+  docNumber: string;
+  docFrontDataUrl: string;
+  docBackDataUrl?: string;
+}): Promise<{ ok: boolean; application: ChannelApplicationItem }> {
+  return adminApi<{ ok: boolean; application: ChannelApplicationItem }>('/api/channel-applications', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export async function fetchAdminChannelApplications(
+  adminToken?: string
+): Promise<AdminChannelApplicationsResponse> {
+  return adminApi<AdminChannelApplicationsResponse>('/api/admin/channel-applications', {
+    token: adminToken,
+  });
+}
+
+export async function reviewChannelApplication(
+  uid: string,
+  status: 'approved' | 'rejected',
+  reviewNote: string,
+  adminToken?: string
+): Promise<{ ok: boolean; application: ChannelApplicationItem }> {
+  return adminApi<{ ok: boolean; application: ChannelApplicationItem }>(
+    `/api/admin/channel-applications/${encodeURIComponent(uid)}`,
+    {
+      method: 'PATCH',
+      token: adminToken,
+      body: { status, reviewNote },
+    }
+  );
+}
+
+export async function fetchChannelApplicationDocBlobUrl(
+  uid: string,
+  side: 'front' | 'back',
+  adminToken?: string
+): Promise<string> {
+  const headers: Record<string, string> = {};
+  if (adminToken) {
+    headers.Authorization = `Bearer ${adminToken}`;
+  } else if (auth.currentUser) {
+    const idToken = await auth.currentUser.getIdToken();
+    headers.Authorization = `Bearer ${idToken}`;
+  }
+  const resp = await fetch(`/api/channel-applications/doc/${encodeURIComponent(uid)}/${side}`, {
+    headers,
+    cache: 'no-store',
+  });
+  if (!resp.ok) {
+    throw new Error(`Failed to load document (${resp.status})`);
+  }
+  const blob = await resp.blob();
+  return URL.createObjectURL(blob);
+}
+

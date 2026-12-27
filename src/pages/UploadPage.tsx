@@ -73,7 +73,7 @@ type EditorTool = 'none' | 'filters' | 'text';
 const MAX_TITLE_LEN = 100;
 const MAX_DESC_LEN = 3000;
 
-export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, onUploaded }) => {
+export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, onNavigate, onUploaded }) => {
   const { lang, tr, user, isAdmin, phoneVerified, myChannel, openAuthModal, refreshVideos, notify } = useApp();
   const isBn = lang === 'bn';
 
@@ -726,6 +726,33 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
           <div className="aspect-video md:aspect-auto bg-neutral-200 dark:bg-neutral-800">
             <img src={uploadEmptyState} alt="Video editing suite" className="w-full h-full object-cover" />
           </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isAdmin && !myChannel) {
+    return (
+      <div className="max-w-lg mx-auto px-4 pt-12 pb-24">
+        <div className="rounded-3xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#171717] p-7 text-center space-y-4">
+          <div className="w-12 h-12 mx-auto rounded-2xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+            <UserCircle2 className="w-6 h-6" />
+          </div>
+          <h1 className="text-xl font-bold text-neutral-900 dark:text-white">
+            {isBn ? 'ভিডিও আপলোডের আগে চ্যানেল খুলুন' : 'Create an approved channel first'}
+          </h1>
+          <p className="text-sm text-neutral-600 dark:text-neutral-300 leading-relaxed">
+            {isBn
+              ? 'আপনি বর্তমানে দর্শক হিসেবে লগইন আছেন। ভিডিও আপলোড করতে জিমেইল ও মোবাইল নাম্বার (OTP) ভেরিফাই করে প্রয়োজনীয় ডকুমেন্ট জমা দিয়ে চ্যানেল অনুমোদন নিন।'
+              : 'You are currently signed in as a viewer. To upload videos, verify your Gmail and mobile number via OTP, submit your identity documents, and get your channel approved.'}
+          </p>
+          <button
+            type="button"
+            onClick={() => onNavigate(`/channel/${encodeURIComponent(user.uid)}`)}
+            className="inline-flex items-center justify-center h-11 px-6 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold cursor-pointer"
+          >
+            {isBn ? 'চ্যানেল আবেদনের পেজে যান' : 'Go to Channel Verification'}
+          </button>
         </div>
       </div>
     );

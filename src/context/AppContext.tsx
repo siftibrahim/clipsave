@@ -1,10 +1,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  browserLocalPersistence,
   createUserWithEmailAndPassword,
   getRedirectResult,
   onAuthStateChanged,
   sendEmailVerification,
   sendPasswordResetEmail,
+  setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
@@ -1005,6 +1007,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             : 'Google sign-in window was closed. Please try again.';
         notify(msg, 'info');
         throw new Error(msg);
+      }
+
+      if (code === 'auth/internal-error' || rawMsg.includes('DB_TIMEOUT')) {
+        try {
+          await setPersistence(auth, browserLocalPersistence);
+          await signInWithPopup(auth, googleProvider);
+          setAuthModalOpen(false);
+          notify(lang === 'bn' ? 'সফলভাবে সাইন ইন হয়েছে' : 'Signed in successfully', 'success');
+          return;
+        } catch {
+          const msg =
+            lang === 'bn'
+              ? 'ব্রাউজার স্টোরেজ (IndexedDB) ধীর হওয়ায় লগইন টাইমআউট হয়েছে। অতিরিক্ত ট্যাব বন্ধ করে পেজ রিফ্রেশ করুন অথবা ব্রাউজারের ক্যাশ/সাইট ডেটা ক্লিয়ার করে আবার চেষ্টা করুন।'
+              : 'Browser storage timed out (DB_TIMEOUT). Close extra tabs, refresh the page, or clear site data and try again.';
+          notify(msg, 'error');
+          throw new Error(msg);
+        }
       }
 
       const msg = rawMsg || (lang === 'bn' ? 'Google লগইন সম্পন্ন হয়নি।' : 'Google sign-in failed.');

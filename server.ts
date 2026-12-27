@@ -604,7 +604,14 @@ function resolveConfinedPath(kind: MediaKind, fileName: string): string | null {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  const defaultJsonParser = express.json({ limit: '1mb' });
+  const kycJsonParser = express.json({ limit: '10mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/channel-applications' && req.method === 'POST') {
+      return kycJsonParser(req, res, next);
+    }
+    return defaultJsonParser(req, res, next);
+  });
 
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');

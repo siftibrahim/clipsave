@@ -257,6 +257,26 @@ export interface PlatformDirectoryStore {
   videos: Record<string, DirectoryVideoRecord>;
 }
 
+export interface ChannelApplicationRecord {
+  uid: string;
+  emailMasked: string;
+  maskedPhone: string;
+  channelName: string;
+  channelHandle: string;
+  channelDescription: string;
+  legalName: string;
+  docType: 'nid' | 'passport' | 'driving_license';
+  docNumber: string;
+  docFrontFile: string;
+  docBackFile: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewNote: string;
+  reviewedBy: string;
+  reviewedAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 const VALID_ROLES = new Set<AdminRole>([
   'super_admin',
   'admin',
@@ -570,10 +590,13 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
   const SECURITY_PATH = path.resolve(deps.dataRoot, 'security_events.json');
   const SESSIONS_PATH = path.resolve(deps.dataRoot, 'active_sessions.json');
   const DIRECTORY_PATH = path.resolve(deps.dataRoot, 'platform_directory.json');
+  const CHANNEL_APPS_PATH = path.resolve(deps.dataRoot, 'channel_applications.json');
+  const KYC_DOCS_DIR = path.resolve(deps.dataRoot, 'kyc_docs');
   const BACKUPS_DIR = path.resolve(deps.dataRoot, 'backups');
   const BACKUPS_INDEX_PATH = path.resolve(BACKUPS_DIR, 'index.json');
 
   fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+  fs.mkdirSync(KYC_DOCS_DIR, { recursive: true });
 
   const defaultState = (): PlatformState => ({
     website: {
@@ -722,6 +745,48 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
 
   const saveDirectory = () => writeJsonAtomic(DIRECTORY_PATH, directory);
 
+  let channelApps: Record<string, ChannelApplicationRecord> = readJsonSafe<Record<string, ChannelApplicationRecord>>(
+    CHANNEL_APPS_PATH,
+    {}
+  );
+  const saveChannelApps = () => writeJsonAtomic(CHANNEL_APPS_PATH, channelApps);
+
+  const decodeAndSaveKycImage = (
+    uid: string,
+    side: 'front' | 'back',
+    dataUrl: string
+  ): { fileName: string } | { error: string } => {
+    const match = String(dataUrl || '').match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=\r\n]+)$/);
+    if (!match) {
+      return { error: 'Document must be a valid JPEG, PNG, or WebP image.' };
+    }
+    const mime = match[1];
+    const b64 = match[2].replace(/\s+/g, '');
+    const buf = Buffer.from(b64, 'base64');
+    if (buf.length < 128) {
+      return { error: 'Uploaded document image is empty or corrupted.' };
+    }
+    if (buf.length > 3 * 1024 * 1024) {
+      return { error: 'Each document image must be 3 MB or smaller.' };
+    }
+    // Validate actual file magic bytes
+    const isJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+    const isWebp = buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP';
+    if ((mime === 'image/jpeg' && !isJpeg) || (mime === 'image/png' && !isPng) || (mime === 'image/webp' && !isWebp)) {
+      return { error: 'Invalid image file signature.' };
+    }
+    const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
+    const safeUid = uid.replace(/[^a-zA-Z0-9_\-]/g, '');
+    const fileName = `${safeUid}-${side}-${Date.now()}.${ext}`;
+    const targetPath = path.resolve(KYC_DOCS_DIR, path.basename(fileName));
+    if (!targetPath.startsWith(KYC_DOCS_DIR + path.sep)) {
+      return { error: 'Invalid document file path.' };
+    }
+    fs.writeFileSync(targetPath, buf);
+    return { fileName };
+  };
+
   const isPlaceholderName = (name?: string, emailMasked?: string, uid?: string) => {
     const clean = String(name || '').trim();
     if (!clean) return true;
@@ -754,7 +819,8 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
     const phoneVerified = rec.verified !== false;
     const emailVerified = typeof rec.emailVerified === 'boolean' ? rec.emailVerified : Boolean(prevUser?.emailVerified);
     const adminVerified = Boolean(prevUser?.adminVerified || prevCh?.verified);
-    const isChannelOwner = Boolean(adminVerified || (phoneVerified && emailVerified));
+    const appRec = channelApps[rec.uid];
+    const isChannelOwner = Boolean(adminVerified || prevCh || appRec?.status === 'approved');
     const accountType: 'user' | 'channel_owner' = isChannelOwner ? 'channel_owner' : 'user';
     const emailMasked = rec.email ? maskEmailAddress(rec.email) : prevUser?.emailMasked || '';
 
@@ -798,31 +864,33 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
       updatedAt: now,
     };
 
-    directory.channels[rec.uid] = {
-      uid: rec.uid,
-      name: suppliedName || prevRealName || 'Name Pending Sync',
-      handle: finalHandle,
-      description: prevCh?.description || '',
-      avatarUrl: prevCh?.avatarUrl || '',
-      bannerUrl: prevCh?.bannerUrl || '',
-      subscribersCount: Number(prevCh?.subscribersCount || 0),
-      videosCount: Number(prevCh?.videosCount || 0),
-      verified: Boolean(prevCh?.verified || adminVerified),
-      ownerVerified: isChannelOwner,
-      emailVerified,
-      phoneVerified,
-      accountType,
-      suspended: Boolean(prevCh?.suspended || prevUser?.suspended || prevUser?.banned),
-      monetized: Boolean(prevCh?.monetized),
-      monetizationStatus: prevCh?.monetizationStatus || 'none',
-      shortsDisabled: Boolean(prevCh?.shortsDisabled || prevUser?.shortsDisabled),
-      liveDisabled: Boolean(prevCh?.liveDisabled || prevUser?.liveDisabled),
-      commentsDisabled: Boolean(prevCh?.commentsDisabled || prevUser?.commentsDisabled),
-      restrictionsNote: prevCh?.restrictionsNote || '',
-      namePendingSync,
-      createdAt: prevCh?.createdAt || rec.verifiedAt || now,
-      updatedAt: now,
-    };
+    if (prevCh || suppliedName) {
+      directory.channels[rec.uid] = {
+        uid: rec.uid,
+        name: suppliedName || prevRealName || 'Name Pending Sync',
+        handle: finalHandle,
+        description: prevCh?.description || '',
+        avatarUrl: prevCh?.avatarUrl || '',
+        bannerUrl: prevCh?.bannerUrl || '',
+        subscribersCount: Number(prevCh?.subscribersCount || 0),
+        videosCount: Number(prevCh?.videosCount || 0),
+        verified: Boolean(prevCh?.verified || adminVerified),
+        ownerVerified: isChannelOwner,
+        emailVerified,
+        phoneVerified,
+        accountType,
+        suspended: Boolean(prevCh?.suspended || prevUser?.suspended || prevUser?.banned),
+        monetized: Boolean(prevCh?.monetized),
+        monetizationStatus: prevCh?.monetizationStatus || 'none',
+        shortsDisabled: Boolean(prevCh?.shortsDisabled || prevUser?.shortsDisabled),
+        liveDisabled: Boolean(prevCh?.liveDisabled || prevUser?.liveDisabled),
+        commentsDisabled: Boolean(prevCh?.commentsDisabled || prevUser?.commentsDisabled),
+        restrictionsNote: prevCh?.restrictionsNote || '',
+        namePendingSync,
+        createdAt: prevCh?.createdAt || rec.verifiedAt || now,
+        updatedAt: now,
+      };
+    }
     saveDirectory();
   };
 
@@ -1769,7 +1837,8 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
       const prevUser = directory.users[callerUser.uid];
       const prevCh = directory.channels[callerUser.uid];
       const adminVerified = Boolean(prevUser?.adminVerified || prevCh?.verified || callerUser.isAdmin);
-      const isChannelOwner = Boolean(adminVerified || (callerUser.emailVerified && phoneVerified));
+      const appRec = channelApps[callerUser.uid];
+      const isChannelOwner = Boolean(adminVerified || prevCh || appRec?.status === 'approved');
       const accountType: 'user' | 'channel_owner' = isChannelOwner ? 'channel_owner' : 'user';
 
       const displayName = sanitizeText(body.displayName || prevUser?.displayName || callerUser.email.split('@')[0] || 'User', 80);
@@ -1802,8 +1871,9 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
 
       const shouldSyncChannel = Boolean(
         prevCh ||
-        isChannelOwner ||
-        (body.createChannel === true && requestedChannelName)
+        (body.createChannel === true &&
+          requestedChannelName &&
+          (callerUser.isAdmin || appRec?.status === 'approved'))
       );
 
       if (shouldSyncChannel) {
@@ -1848,7 +1918,283 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
         emailVerified: callerUser.emailVerified,
         phoneVerified,
         ownerVerified: isChannelOwner,
+        applicationStatus: appRec?.status || null,
       });
+    });
+
+    // ── Channel Creation Application (requires verified Gmail + mobile OTP + ID document) ──
+    app.get('/api/channel-applications/me', deps.rateLimit(40), async (req, res) => {
+      let callerUser: { uid: string; email: string; emailVerified: boolean; isAdmin: boolean };
+      try {
+        callerUser = await deps.verifyFirebaseIdToken(req.headers.authorization);
+      } catch (err) {
+        res.status(401).json({ error: err instanceof Error ? err.message : 'Unauthorized' });
+        return;
+      }
+      const phoneRec = deps.getVerifiedPhonesMap()[callerUser.uid];
+      const phoneVerified = Boolean(phoneRec && phoneRec.verified !== false);
+      const appRec = channelApps[callerUser.uid] || null;
+      res.json({
+        ok: true,
+        emailVerified: callerUser.emailVerified,
+        phoneVerified,
+        application: appRec,
+      });
+    });
+
+    app.post('/api/channel-applications', deps.rateLimit(10), async (req, res) => {
+      let callerUser: { uid: string; email: string; emailVerified: boolean; isAdmin: boolean };
+      try {
+        callerUser = await deps.verifyFirebaseIdToken(req.headers.authorization);
+      } catch (err) {
+        res.status(401).json({ error: err instanceof Error ? err.message : 'Unauthorized' });
+        return;
+      }
+      const phoneRec = deps.getVerifiedPhonesMap()[callerUser.uid];
+      const phoneVerified = Boolean(phoneRec && phoneRec.verified !== false);
+      if (!callerUser.emailVerified) {
+        res.status(403).json({ error: 'চ্যানেল আবেদনের আগে আপনার জিমেইল (ইমেইল) ভেরিফাই করুন।' });
+        return;
+      }
+      if (!phoneVerified) {
+        res.status(403).json({ error: 'চ্যানেল আবেদনের আগে আপনার মোবাইল নাম্বার OTP দিয়ে ভেরিফাই করুন।' });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        channelName?: string;
+        channelHandle?: string;
+        channelDescription?: string;
+        legalName?: string;
+        docType?: string;
+        docNumber?: string;
+        docFrontDataUrl?: string;
+        docBackDataUrl?: string;
+      };
+
+      const channelName = sanitizeText(body.channelName || '', 80);
+      const channelHandle = sanitizeText(body.channelHandle || '', 40)
+        .toLowerCase()
+        .replace(/[^a-z0-9_\-]/g, '');
+      const channelDescription = sanitizeText(body.channelDescription || '', 500);
+      const legalName = sanitizeText(body.legalName || '', 100);
+      const docType: ChannelApplicationRecord['docType'] =
+        body.docType === 'passport'
+          ? 'passport'
+          : body.docType === 'driving_license'
+            ? 'driving_license'
+            : 'nid';
+      const docNumber = sanitizeText(body.docNumber || '', 40);
+
+      if (channelName.length < 2) {
+        res.status(400).json({ error: 'চ্যানেলের নাম কমপক্ষে ২ অক্ষরের হতে হবে।' });
+        return;
+      }
+      if (!channelHandle || channelHandle.length < 2) {
+        res.status(400).json({ error: 'সঠিক চ্যানেল হ্যান্ডেল লিখুন (ইংরেজি অক্ষর/সংখ্যা)।' });
+        return;
+      }
+      if (legalName.length < 2) {
+        res.status(400).json({ error: 'ডকুমেন্ট অনুযায়ী আপনার পূর্ণ নাম লিখুন।' });
+        return;
+      }
+      if (docNumber.length < 4) {
+        res.status(400).json({ error: 'সঠিক ডকুমেন্ট/NID নাম্বার লিখুন।' });
+        return;
+      }
+      if (!body.docFrontDataUrl) {
+        res.status(400).json({ error: 'ডকুমেন্টের সামনের ছবি আপলোড করা বাধ্যতামূলক।' });
+        return;
+      }
+
+      const prev = channelApps[callerUser.uid];
+      if (prev && prev.status === 'approved') {
+        res.status(409).json({ error: 'আপনার চ্যানেল আবেদন ইতিমধ্যেই অনুমোদিত হয়েছে।' });
+        return;
+      }
+
+      const frontSaved = decodeAndSaveKycImage(callerUser.uid, 'front', body.docFrontDataUrl);
+      if ('error' in frontSaved) {
+        res.status(400).json({ error: frontSaved.error });
+        return;
+      }
+      let docBackFile = '';
+      if (body.docBackDataUrl) {
+        const backSaved = decodeAndSaveKycImage(callerUser.uid, 'back', body.docBackDataUrl);
+        if ('error' in backSaved) {
+          res.status(400).json({ error: backSaved.error });
+          return;
+        }
+        docBackFile = backSaved.fileName;
+      }
+
+      // Clean up previous document files if resubmitting after rejection
+      if (prev?.docFrontFile) {
+        const oldFront = path.resolve(KYC_DOCS_DIR, path.basename(prev.docFrontFile));
+        if (oldFront.startsWith(KYC_DOCS_DIR + path.sep) && fs.existsSync(oldFront)) {
+          fs.unlinkSync(oldFront);
+        }
+      }
+      if (prev?.docBackFile) {
+        const oldBack = path.resolve(KYC_DOCS_DIR, path.basename(prev.docBackFile));
+        if (oldBack.startsWith(KYC_DOCS_DIR + path.sep) && fs.existsSync(oldBack)) {
+          fs.unlinkSync(oldBack);
+        }
+      }
+
+      const now = new Date().toISOString();
+      const record: ChannelApplicationRecord = {
+        uid: callerUser.uid,
+        emailMasked: maskEmailAddress(callerUser.email),
+        maskedPhone: phoneRec?.maskedPhone || '',
+        channelName,
+        channelHandle,
+        channelDescription,
+        legalName,
+        docType,
+        docNumber,
+        docFrontFile: frontSaved.fileName,
+        docBackFile,
+        status: 'pending',
+        reviewNote: '',
+        reviewedBy: '',
+        reviewedAt: '',
+        createdAt: prev?.createdAt || now,
+        updatedAt: now,
+      };
+      channelApps[callerUser.uid] = record;
+      saveChannelApps();
+
+      res.status(201).json({ ok: true, application: record });
+    });
+
+    // Private document preview route — accessible ONLY to applicant themselves or authenticated admin
+    app.get('/api/channel-applications/doc/:uid/:side', deps.rateLimit(60), async (req, res) => {
+      const targetUid = String(req.params.uid || '').trim();
+      const side = req.params.side === 'back' ? 'back' : 'front';
+      if (!/^[a-zA-Z0-9_\-]{1,128}$/.test(targetUid)) {
+        res.status(400).json({ error: 'Invalid user ID.' });
+        return;
+      }
+      let authorized = false;
+      try {
+        const fbUser = await deps.verifyFirebaseIdToken(req.headers.authorization);
+        if (fbUser.uid === targetUid || fbUser.isAdmin) authorized = true;
+      } catch {
+        // fallback to admin token check
+      }
+      if (!authorized) {
+        const adminCaller = await requirePermission(req, res, 'channels', 'view');
+        if (!adminCaller) return;
+      }
+      const rec = channelApps[targetUid];
+      if (!rec) {
+        res.status(404).json({ error: 'Application not found.' });
+        return;
+      }
+      const fileName = side === 'back' ? rec.docBackFile : rec.docFrontFile;
+      if (!fileName) {
+        res.status(404).json({ error: 'Document not uploaded.' });
+        return;
+      }
+      const resolved = path.resolve(KYC_DOCS_DIR, path.basename(fileName));
+      if (!resolved.startsWith(KYC_DOCS_DIR + path.sep) || !fs.existsSync(resolved)) {
+        res.status(404).json({ error: 'Document file missing.' });
+        return;
+      }
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.sendFile(resolved);
+    });
+
+    app.get('/api/admin/channel-applications', deps.rateLimit(60), async (req, res) => {
+      const caller = await requirePermission(req, res, 'channels', 'view');
+      if (!caller) return;
+      const list = Object.values(channelApps).sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
+      res.json({
+        ok: true,
+        applications: list,
+        summary: {
+          total: list.length,
+          pending: list.filter((a) => a.status === 'pending').length,
+          approved: list.filter((a) => a.status === 'approved').length,
+          rejected: list.filter((a) => a.status === 'rejected').length,
+        },
+      });
+    });
+
+    app.patch('/api/admin/channel-applications/:uid', deps.rateLimit(30), async (req, res) => {
+      const caller = await requirePermission(req, res, 'channels', 'edit');
+      if (!caller) return;
+      const uid = String(req.params.uid || '').trim();
+      const rec = channelApps[uid];
+      if (!rec) {
+        res.status(404).json({ error: 'Channel application not found.' });
+        return;
+      }
+      const body = (req.body || {}) as { status?: string; reviewNote?: string };
+      if (body.status !== 'approved' && body.status !== 'rejected') {
+        res.status(400).json({ error: 'Status must be approved or rejected.' });
+        return;
+      }
+      const now = new Date().toISOString();
+      const prevStatus = rec.status;
+      rec.status = body.status;
+      rec.reviewNote = sanitizeText(body.reviewNote || '', 300);
+      rec.reviewedBy = caller.label;
+      rec.reviewedAt = now;
+      rec.updatedAt = now;
+      channelApps[uid] = rec;
+      saveChannelApps();
+
+      if (body.status === 'approved') {
+        const prevUser = directory.users[uid];
+        const prevCh = directory.channels[uid];
+        if (prevUser) {
+          prevUser.isChannelOwner = true;
+          prevUser.accountType = 'channel_owner';
+          prevUser.updatedAt = now;
+        }
+        directory.channels[uid] = {
+          uid,
+          name: prevCh?.name || rec.channelName,
+          handle: prevCh?.handle || rec.channelHandle,
+          description: prevCh?.description || rec.channelDescription,
+          avatarUrl: prevCh?.avatarUrl || prevUser?.photoURL || '',
+          bannerUrl: prevCh?.bannerUrl || '',
+          subscribersCount: Number(prevCh?.subscribersCount || 0),
+          videosCount: Number(prevCh?.videosCount || 0),
+          verified: Boolean(prevCh?.verified || prevUser?.adminVerified),
+          ownerVerified: true,
+          emailVerified: true,
+          phoneVerified: true,
+          accountType: 'channel_owner',
+          suspended: Boolean(prevCh?.suspended),
+          monetized: Boolean(prevCh?.monetized),
+          monetizationStatus: prevCh?.monetizationStatus || 'none',
+          shortsDisabled: Boolean(prevCh?.shortsDisabled),
+          liveDisabled: Boolean(prevCh?.liveDisabled),
+          commentsDisabled: Boolean(prevCh?.commentsDisabled),
+          restrictionsNote: prevCh?.restrictionsNote || '',
+          namePendingSync: false,
+          createdAt: prevCh?.createdAt || now,
+          updatedAt: now,
+        };
+        saveDirectory();
+      }
+
+      appendAudit({
+        actorId: caller.id,
+        actorRole: caller.role,
+        actorLabel: caller.label,
+        action: `channel_application.${body.status}`,
+        targetType: 'channel_application',
+        targetId: uid,
+        previousValue: prevStatus,
+        newValue: body.status,
+        ip: getClientIp(req),
+        status: 'success',
+      });
+      res.json({ ok: true, application: rec });
     });
 
     // Authenticated owner-only video summary sync for OTP-only Super Admin panel visibility

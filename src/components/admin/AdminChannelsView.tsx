@@ -1,8 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
-import { BadgeCheck, DollarSign, Eye, Pencil, Search, ShieldOff, Trash2 } from 'lucide-react';
+import { BadgeCheck, CheckCircle2, DollarSign, Eye, FileText, Loader2, Pencil, Search, ShieldOff, Trash2, XCircle } from 'lucide-react';
 import { db } from '../../lib/firebase';
-import { adminApi, exportToCsv } from '../../lib/adminApi';
+import {
+  adminApi,
+  exportToCsv,
+  fetchAdminChannelApplications,
+  fetchChannelApplicationDocBlobUrl,
+  reviewChannelApplication,
+  type ChannelApplicationItem,
+} from '../../lib/adminApi';
 import type { Channel, VideoRecord } from '../../types/media';
 import {
   type AdminCommonProps,
@@ -55,9 +62,99 @@ export const AdminChannelsView: React.FC<Props> = ({
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState<Channel | null>(null);
 
+  const [applications, setApplications] = useState<ChannelApplicationItem[]>([]);
+  const [appsLoading, setAppsLoading] = useState(false);
+  const [appFilter, setAppFilter] = useState<'pending' | 'all' | 'approved' | 'rejected'>('pending');
+  const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
+  const [reviewBusyUid, setReviewBusyUid] = useState<string | null>(null);
+  const [docPreview, setDocPreview] = useState<{ title: string; url: string } | null>(null);
+  const [docPreviewLoading, setDocPreviewLoading] = useState(false);
+
   const canVerify = can('channels', 'edit');
   const canEdit = can('channels', 'edit');
   const canDelete = can('channels', 'delete');
+
+  const loadApplications = useCallback(async () => {
+    setAppsLoading(true);
+    try {
+      const res = await fetchAdminChannelApplications(adminToken);
+      setApplications(res.applications || []);
+    } catch {
+      // non-blocking
+    } finally {
+      setAppsLoading(false);
+    }
+  }, [adminToken]);
+
+  useEffect(() => {
+    void loadApplications();
+  }, [loadApplications]);
+
+  useEffect(() => {
+    return () => {
+      if (docPreview?.url) URL.revokeObjectURL(docPreview.url);
+    };
+  }, [docPreview]);
+
+  const filteredApplications = useMemo(() => {
+    if (appFilter === 'all') return applications;
+    return applications.filter((a) => a.status === appFilter);
+  }, [applications, appFilter]);
+
+  const pendingAppsCount = useMemo(
+    () => applications.filter((a) => a.status === 'pending').length,
+    [applications]
+  );
+
+  const openDocPreview = async (app: ChannelApplicationItem, side: 'front' | 'back') => {
+    setDocPreviewLoading(true);
+    try {
+      if (docPreview?.url) URL.revokeObjectURL(docPreview.url);
+      const url = await fetchChannelApplicationDocBlobUrl(app.uid, side, adminToken);
+      const sideLabel = side === 'front' ? (lang === 'bn' ? 'সামনের দিক' : 'Front') : (lang === 'bn' ? 'পেছনের দিক' : 'Back');
+      setDocPreview({
+        title: `${app.legalName} · ${app.docType.toUpperCase()} (${sideLabel})`,
+        url,
+      });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to load document', 'error');
+    } finally {
+      setDocPreviewLoading(false);
+    }
+  };
+
+  const closeDocPreview = () => {
+    if (docPreview?.url) URL.revokeObjectURL(docPreview.url);
+    setDocPreview(null);
+  };
+
+  const handleReviewApp = async (app: ChannelApplicationItem, status: 'approved' | 'rejected') => {
+    if (!canVerify) return;
+    setReviewBusyUid(app.uid);
+    try {
+      const note = (reviewNotes[app.uid] || '').trim();
+      await reviewChannelApplication(app.uid, status, note, adminToken);
+      notify(
+        status === 'approved'
+          ? lang === 'bn' ? 'চ্যানেল আবেদন অনুমোদিত হয়েছে' : 'Channel application approved'
+          : lang === 'bn' ? 'চ্যানেল আবেদন বাতিল করা হয়েছে' : 'Channel application rejected',
+        'success'
+      );
+      await loadApplications();
+      onRefresh();
+      onAuditLogged?.();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Review failed', 'error');
+    } finally {
+      setReviewBusyUid(null);
+    }
+  };
+
+  const docTypeLabel = (dt: ChannelApplicationItem['docType']) => {
+    if (dt === 'passport') return lang === 'bn' ? 'পাসপোর্ট' : 'Passport';
+    if (dt === 'driving_license') return lang === 'bn' ? 'ড্রাইভিং লাইসেন্স' : 'Driving License';
+    return lang === 'bn' ? 'জাতীয় পরিচয়পত্র (NID)' : 'NID';
+  };
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -260,6 +357,139 @@ export const AdminChannelsView: React.FC<Props> = ({
           </button>
         }
       />
+
+      {(applications.length > 0 || appsLoading) && (
+        <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] overflow-hidden">
+          <div className="px-4 py-3 border-b border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <FileText className="w-4 h-4 text-rose-600" />
+              <h3 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">
+                {lang === 'bn' ? 'চ্যানেল আবেদন (ডকুমেন্ট ভেরিফিকেশন)' : 'Channel Applications'}
+              </h3>
+              {pendingAppsCount > 0 && (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                  {pendingAppsCount} {lang === 'bn' ? 'পেন্ডিং' : 'Pending'}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <select
+                value={appFilter}
+                onChange={(e) => setAppFilter(e.target.value as typeof appFilter)}
+                className="px-2.5 py-1 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-transparent"
+              >
+                <option value="pending">{lang === 'bn' ? 'পেন্ডিং' : 'Pending'}</option>
+                <option value="all">{lang === 'bn' ? 'সব আবেদন' : 'All'}</option>
+                <option value="approved">{lang === 'bn' ? 'অনুমোদিত' : 'Approved'}</option>
+                <option value="rejected">{lang === 'bn' ? 'বাতিল' : 'Rejected'}</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => void loadApplications()}
+                className="px-2.5 py-1 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              >
+                {lang === 'bn' ? 'রিফ্রেশ' : 'Refresh'}
+              </button>
+            </div>
+          </div>
+
+          {appsLoading && applications.length === 0 ? (
+            <div className="p-6 text-center text-xs text-neutral-500">Loading applications…</div>
+          ) : filteredApplications.length === 0 ? (
+            <div className="p-5 text-center text-xs text-neutral-500">
+              {lang === 'bn' ? 'এই ক্যাটাগরিতে কোনো আবেদন নেই।' : 'No applications in this filter.'}
+            </div>
+          ) : (
+            <div className="divide-y divide-neutral-200 dark:divide-neutral-800">
+              {filteredApplications.map((app) => (
+                <div key={app.uid} className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-sm text-neutral-900 dark:text-neutral-100">
+                        {app.channelName}
+                      </span>
+                      <span className="text-xs font-mono text-neutral-500">@{app.channelHandle}</span>
+                      <StatusText
+                        label={
+                          app.status === 'approved'
+                            ? lang === 'bn' ? 'অনুমোদিত' : 'Approved'
+                            : app.status === 'rejected'
+                              ? lang === 'bn' ? 'বাতিল' : 'Rejected'
+                              : lang === 'bn' ? 'পেন্ডিং' : 'Pending'
+                        }
+                        tone={app.status === 'approved' ? 'success' : app.status === 'rejected' ? 'danger' : 'warning'}
+                      />
+                    </div>
+                    <div className="text-xs text-neutral-600 dark:text-neutral-400">
+                      {lang === 'bn' ? 'আইনি নাম' : 'Legal Name'}: <strong className="text-neutral-800 dark:text-neutral-200">{app.legalName}</strong> · {docTypeLabel(app.docType)}: <span className="font-mono">{app.docNumber}</span>
+                    </div>
+                    <div className="text-[11px] font-mono text-neutral-500">
+                      {app.emailMasked} · {app.maskedPhone}
+                    </div>
+                    {app.reviewNote && (
+                      <div className="text-xs text-amber-700 dark:text-amber-300">
+                        {lang === 'bn' ? 'নোট' : 'Note'}: {app.reviewNote}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={docPreviewLoading}
+                        onClick={() => void openDocPreview(app, 'front')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-neutral-300 dark:border-neutral-700 text-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer disabled:opacity-50"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>{lang === 'bn' ? 'সামনের ছবি' : 'Front Doc'}</span>
+                      </button>
+                      {app.docBackFile && (
+                        <button
+                          type="button"
+                          disabled={docPreviewLoading}
+                          onClick={() => void openDocPreview(app, 'back')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-neutral-300 dark:border-neutral-700 text-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer disabled:opacity-50"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>{lang === 'bn' ? 'পেছনের ছবি' : 'Back Doc'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {canVerify && app.status !== 'approved' && (
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+                      <input
+                        type="text"
+                        value={reviewNotes[app.uid] || ''}
+                        onChange={(e) => setReviewNotes((prev) => ({ ...prev, [app.uid]: e.target.value }))}
+                        placeholder={lang === 'bn' ? 'রিভিউ নোট / বাতিলের কারণ (ঐচ্ছিক)' : 'Review note (optional)'}
+                        className="h-9 px-3 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-transparent text-xs sm:w-56"
+                      />
+                      <button
+                        type="button"
+                        disabled={reviewBusyUid === app.uid}
+                        onClick={() => void handleReviewApp(app, 'approved')}
+                        className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        {reviewBusyUid === app.uid ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                        <span>{lang === 'bn' ? 'অনুমোদন' : 'Approve'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={reviewBusyUid === app.uid}
+                        onClick={() => void handleReviewApp(app, 'rejected')}
+                        className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        <span>{lang === 'bn' ? 'বাতিল' : 'Reject'}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="flex flex-col sm:flex-row gap-2">
         <div className="relative flex-1">
@@ -543,6 +773,23 @@ export const AdminChannelsView: React.FC<Props> = ({
         onCancel={() => setDeleting(null)}
         onConfirm={() => void handleDelete()}
       />
+
+      <AdminModal
+        open={Boolean(docPreview)}
+        title={docPreview?.title || 'Document Preview'}
+        maxWidthClass="max-w-2xl"
+        onClose={closeDocPreview}
+      >
+        {docPreview && (
+          <div className="flex items-center justify-center bg-neutral-100 dark:bg-neutral-900 rounded-xl p-2">
+            <img
+              src={docPreview.url}
+              alt={docPreview.title}
+              className="max-h-[70vh] w-auto rounded-lg object-contain"
+            />
+          </div>
+        )}
+      </AdminModal>
     </div>
   );
 };

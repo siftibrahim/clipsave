@@ -7,6 +7,9 @@ import {
   Camera,
   ChevronDown,
   ChevronUp,
+  CheckCircle2,
+  Clock,
+  FileUp,
   Film,
   Globe,
   Heart,
@@ -48,6 +51,12 @@ import { db } from '../lib/firebase';
 import { formatCompactNumber, formatRelativeTime } from '../lib/format';
 import { uploadMediaFile } from '../lib/storage';
 import { fetchServerChannelSubStats } from '../lib/socialApi';
+import {
+  fetchMyChannelApplication,
+  submitChannelApplication,
+  type ChannelApplicationDocType,
+  type ChannelApplicationItem,
+} from '../lib/adminApi';
 import type { Channel, CommunityPost, NotifyMode, VideoRecord } from '../types/media';
 
 interface ChannelPageProps {
@@ -100,6 +109,15 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
   const [editHandle, setEditHandle] = useState('');
   const [editBio, setEditBio] = useState('');
   const [creatingChannel, setCreatingChannel] = useState(false);
+  const [channelApp, setChannelApp] = useState<ChannelApplicationItem | null>(null);
+  const [appLoading, setAppLoading] = useState(false);
+  const [appBusy, setAppBusy] = useState(false);
+  const [appError, setAppError] = useState('');
+  const [legalName, setLegalName] = useState('');
+  const [docType, setDocType] = useState<ChannelApplicationDocType>('nid');
+  const [docNumber, setDocNumber] = useState('');
+  const [docFrontDataUrl, setDocFrontDataUrl] = useState('');
+  const [docBackDataUrl, setDocBackDataUrl] = useState('');
   const [uploadingAsset, setUploadingAsset] = useState(false);
   const avatarRef = useRef<HTMLInputElement | null>(null);
   const bannerRef = useRef<HTMLInputElement | null>(null);
@@ -116,6 +134,55 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
   const subEntry = subscriptions.find((s) => s.channelUid === channelUid);
 
   const [privateBlocked, setPrivateBlocked] = useState(false);
+
+  useEffect(() => {
+    if (!isOwner || !user || channel) return;
+    let active = true;
+    setAppLoading(true);
+    fetchMyChannelApplication()
+      .then((res) => {
+        if (!active) return;
+        const app = res.application || null;
+        setChannelApp(app);
+        if (app) {
+          setEditName((prev) => prev || app.channelName);
+          setEditHandle((prev) => prev || app.channelHandle);
+          setEditBio((prev) => prev || app.channelDescription);
+          setLegalName((prev) => prev || app.legalName);
+          setDocType(app.docType);
+          setDocNumber((prev) => prev || app.docNumber);
+        }
+      })
+      .catch(() => {
+        // non-blocking
+      })
+      .finally(() => {
+        if (active) setAppLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOwner, user, channel, phoneVerified]);
+
+  const readDocImage = (file: File | undefined, side: 'front' | 'back') => {
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setAppError(lang === 'bn' ? 'শুধু JPG, PNG অথবা WebP ছবি আপলোড করুন।' : 'Only JPG, PNG, or WebP images are allowed.');
+      return;
+    }
+    if (file.size > 3 * 1024 * 1024) {
+      setAppError(lang === 'bn' ? 'ছবির সাইজ সর্বোচ্চ ৩ MB হতে হবে।' : 'Image size must be 3 MB or less.');
+      return;
+    }
+    setAppError('');
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      if (side === 'front') setDocFrontDataUrl(result);
+      else setDocBackDataUrl(result);
+    };
+    reader.readAsDataURL(file);
+  };
 
   useEffect(() => {
     let active = true;
@@ -429,27 +496,92 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
     if (isOwner && user) {
       const viewerName = profile?.displayName || user.displayName || user.email?.split('@')[0] || (lang === 'bn' ? 'দর্শক' : 'Viewer');
       const viewerAvatar = profile?.photoURL || user.photoURL || '';
-      const handleCreateChannel = async (e: React.FormEvent) => {
-        e.preventDefault();
-        const chName = editName.trim() || viewerName;
-        const chHandle = editHandle.trim() || `${viewerName}-${user.uid.slice(0, 4)}`;
+      const docTypeLabel = (dt: ChannelApplicationDocType) => {
+        if (dt === 'passport') return lang === 'bn' ? 'পাসপোর্ট' : 'Passport';
+        if (dt === 'driving_license') return lang === 'bn' ? 'ড্রাইভিং লাইসেন্স' : 'Driving License';
+        return lang === 'bn' ? 'জাতীয় পরিচয়পত্র (NID)' : 'National ID (NID)';
+      };
+
+      const handleActivateApprovedChannel = async () => {
+        if (!channelApp && !isAdmin) return;
+        const chName = (channelApp?.channelName || editName || viewerName).trim();
+        const chHandle = (channelApp?.channelHandle || editHandle || `${viewerName}-${user.uid.slice(0, 4)}`).trim();
+        const chDesc = (channelApp?.channelDescription || editBio || '').trim();
         setCreatingChannel(true);
         try {
-          await updateMyChannel({ name: chName, handle: chHandle, description: editBio.trim() });
+          await updateMyChannel({ name: chName, handle: chHandle, description: chDesc });
           setChannel({
             uid: user.uid,
             name: chName,
             handle: chHandle,
-            description: editBio.trim(),
+            description: chDesc,
             avatarUrl: viewerAvatar,
             bannerUrl: '',
             subscribersCount: 0,
             videosCount: 0,
             verified: false,
+            ownerVerified: true,
+            accountType: 'channel_owner',
             suspended: false,
           });
+          notify(lang === 'bn' ? 'আপনার চ্যানেল চালু হয়েছে!' : 'Your channel is now active!', 'success');
+        } catch (err) {
+          notify(err instanceof Error ? err.message : 'Failed to activate channel', 'error');
         } finally {
           setCreatingChannel(false);
+        }
+      };
+
+      const handleSubmitApplication = async (e: React.FormEvent) => {
+        e.preventDefault();
+        setAppError('');
+        const chName = editName.trim();
+        const chHandle = editHandle.trim().toLowerCase().replace(/[^a-z0-9_\-]/g, '');
+        if (chName.length < 2) {
+          setAppError(lang === 'bn' ? 'চ্যানেলের নাম কমপক্ষে ২ অক্ষরের লিখুন।' : 'Channel name must be at least 2 characters.');
+          return;
+        }
+        if (chHandle.length < 2) {
+          setAppError(lang === 'bn' ? 'সঠিক ইংরেজি হ্যান্ডেল লিখুন (যেমন: my_channel)।' : 'Enter a valid handle (letters/numbers).');
+          return;
+        }
+        if (legalName.trim().length < 2) {
+          setAppError(lang === 'bn' ? 'ডকুমেন্ট অনুযায়ী আপনার পূর্ণ নাম লিখুন।' : 'Enter your full legal name.');
+          return;
+        }
+        if (docNumber.trim().length < 4) {
+          setAppError(lang === 'bn' ? 'সঠিক ডকুমেন্ট / NID নাম্বার লিখুন।' : 'Enter a valid document number.');
+          return;
+        }
+        if (!docFrontDataUrl) {
+          setAppError(lang === 'bn' ? 'ডকুমেন্টের সামনের ছবি আপলোড করুন।' : 'Please upload the front photo of your document.');
+          return;
+        }
+        setAppBusy(true);
+        try {
+          const res = await submitChannelApplication({
+            channelName: chName,
+            channelHandle: chHandle,
+            channelDescription: editBio.trim(),
+            legalName: legalName.trim(),
+            docType,
+            docNumber: docNumber.trim(),
+            docFrontDataUrl,
+            docBackDataUrl: docBackDataUrl || undefined,
+          });
+          setChannelApp(res.application);
+          setDocFrontDataUrl('');
+          setDocBackDataUrl('');
+          notify(
+            lang === 'bn'
+              ? 'চ্যানেল আবেদন জমা হয়েছে! অ্যাডমিন যাচাই করে অনুমোদন দেবেন।'
+              : 'Channel application submitted for review.',
+            'success'
+          );
+        } catch (err) {
+          setAppError(err instanceof Error ? err.message : 'Failed to submit application');
+        } finally {
+          setAppBusy(false);
         }
       };
 
@@ -482,43 +614,249 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
             </button>
           </div>
 
-          {needsVerification && <VerificationGate />}
-
-          {!needsVerification && (
-            <form onSubmit={handleCreateChannel} className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] p-5 space-y-3">
-              <h2 className="text-base font-bold">
-                {lang === 'bn' ? 'নিজের চ্যানেল তৈরি করুন' : 'Create your channel'}
-              </h2>
-              <p className="text-xs text-neutral-500">
+          {needsVerification && (
+            <div className="space-y-3">
+              <div className="rounded-2xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/70 dark:bg-amber-950/20 p-4 text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
                 {lang === 'bn'
-                  ? 'আপনার অ্যাকাউন্ট ভেরিফাইড হয়েছে। ভিডিও আপলোড করতে চাইলে এখন চ্যানেল তৈরি করুন।'
-                  : 'Your account is verified. Create a channel to start publishing videos.'}
+                  ? 'আপনি বর্তমানে শুধুমাত্র দর্শক হিসেবে লগইন আছেন। নতুন চ্যানেল খুলতে হলে ধাপ ১: জিমেইল ভেরিফাই, ধাপ ২: মোবাইল নাম্বার OTP ভেরিফাই, এবং ধাপ ৩: প্রয়োজনীয় ডকুমেন্ট (NID/পাসপোর্ট/ড্রাইভিং লাইসেন্স) জমা দিয়ে অনুমোদন নিতে হবে।'
+                  : 'You are signed in as a viewer. To open a channel: (1) verify Gmail, (2) verify mobile number via OTP, and (3) submit identity documents for review.'}
+              </div>
+              <VerificationGate />
+            </div>
+          )}
+
+          {!needsVerification && appLoading && (
+            <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] p-6 text-center text-xs text-neutral-500">
+              {tr('loading')}
+            </div>
+          )}
+
+          {!needsVerification && !appLoading && isAdmin && (
+            <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/60 dark:bg-emerald-950/20 p-5 space-y-3">
+              <h2 className="text-base font-bold text-emerald-900 dark:text-emerald-200">
+                {lang === 'bn' ? 'অ্যাডমিন চ্যানেল চালু করুন' : 'Activate Admin Channel'}
+              </h2>
+              <button
+                type="button"
+                disabled={creatingChannel}
+                onClick={() => void handleActivateApprovedChannel()}
+                className="h-10 px-5 rounded-full bg-emerald-600 text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
+              >
+                {creatingChannel ? tr('loading') : lang === 'bn' ? 'চ্যানেল চালু করুন' : 'Activate Channel'}
+              </button>
+            </div>
+          )}
+
+          {!needsVerification && !appLoading && !isAdmin && channelApp?.status === 'pending' && (
+            <div className="rounded-2xl border border-amber-200 dark:border-amber-900/60 bg-white dark:bg-[#141414] p-5 space-y-3">
+              <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
+                <Clock className="w-5 h-5" />
+                <h2 className="text-base font-bold">
+                  {lang === 'bn' ? 'আপনার চ্যানেল আবেদন পর্যালোচনাধীন' : 'Application Under Review'}
+                </h2>
+              </div>
+              <p className="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed">
+                {lang === 'bn'
+                  ? 'আপনার জিমেইল, মোবাইল নাম্বার এবং ডকুমেন্ট সফলভাবে জমা হয়েছে। অ্যাডমিন যাচাই করে অনুমোদন দিলেই আপনার চ্যানেল চালু করতে পারবেন।'
+                  : 'Your Gmail, mobile number, and identity documents have been received. Once reviewed and approved by an admin, you can activate your channel.'}
               </p>
-              <input
-                value={editName}
-                onChange={(e) => setEditName(e.target.value)}
-                placeholder={viewerName}
-                className="w-full h-10 px-3 rounded-xl bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm outline-none focus:ring-2 focus:ring-rose-500"
-              />
-              <input
-                value={editHandle}
-                onChange={(e) => setEditHandle(e.target.value)}
-                placeholder={tr('channelHandle')}
-                className="w-full h-10 px-3 rounded-xl bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm outline-none focus:ring-2 focus:ring-rose-500"
-              />
-              <textarea
-                value={editBio}
-                onChange={(e) => setEditBio(e.target.value)}
-                rows={2}
-                placeholder={tr('channelBio')}
-                className="w-full p-3 rounded-xl bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm resize-none outline-none focus:ring-2 focus:ring-rose-500"
-              />
+              <div className="rounded-xl bg-neutral-50 dark:bg-neutral-900 p-3.5 text-xs space-y-1">
+                <div><span className="text-neutral-500">{lang === 'bn' ? 'চ্যানেল:' : 'Channel:'}</span> <strong>{channelApp.channelName}</strong> (@{channelApp.channelHandle})</div>
+                <div><span className="text-neutral-500">{lang === 'bn' ? 'আইনি নাম:' : 'Legal Name:'}</span> {channelApp.legalName}</div>
+                <div><span className="text-neutral-500">{docTypeLabel(channelApp.docType)}:</span> <span className="font-mono">{channelApp.docNumber}</span></div>
+              </div>
+            </div>
+          )}
+
+          {!needsVerification && !appLoading && !isAdmin && channelApp?.status === 'approved' && (
+            <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/20 p-5 space-y-3">
+              <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
+                <CheckCircle2 className="w-5 h-5" />
+                <h2 className="text-base font-bold">
+                  {lang === 'bn' ? 'অভিনন্দন! আপনার চ্যানেল অনুমোদিত হয়েছে' : 'Your Channel Is Approved!'}
+                </h2>
+              </div>
+              <p className="text-xs text-emerald-900/80 dark:text-emerald-200/80">
+                {lang === 'bn'
+                  ? `এখন "${channelApp.channelName}" (@${channelApp.channelHandle}) চালু করে ভিডিও আপলোড শুরু করুন।`
+                  : `Activate "${channelApp.channelName}" (@${channelApp.channelHandle}) to start uploading videos.`}
+              </p>
+              <button
+                type="button"
+                disabled={creatingChannel}
+                onClick={() => void handleActivateApprovedChannel()}
+                className="h-10 px-6 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
+              >
+                {creatingChannel ? tr('loading') : lang === 'bn' ? 'চ্যানেল চালু করুন' : 'Activate Channel'}
+              </button>
+            </div>
+          )}
+
+          {!needsVerification && !appLoading && !isAdmin && (!channelApp || channelApp.status === 'rejected') && (
+            <form onSubmit={handleSubmitApplication} className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] p-5 space-y-4">
+              <div className="space-y-1">
+                <h2 className="text-base font-bold">
+                  {lang === 'bn' ? 'চ্যানেল খোলার আবেদন (ডকুমেন্ট ভেরিফিকেশন)' : 'Apply for a Channel'}
+                </h2>
+                <p className="text-xs text-neutral-500">
+                  {lang === 'bn'
+                    ? 'আপনার জিমেইল ও মোবাইল OTP ভেরিফাইড হয়েছে। এখন চ্যানেলের তথ্য ও পরিচয়পত্র জমা দিন—অ্যাডমিন যাচাই করে অনুমোদন দেবেন।'
+                    : 'Your Gmail and mobile OTP are verified. Submit your channel info and identity document for admin approval.'}
+                </p>
+              </div>
+
+              {channelApp?.status === 'rejected' && (
+                <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 p-3 text-xs text-rose-700 dark:text-rose-300">
+                  <strong>{lang === 'bn' ? 'আগের আবেদন বাতিল হয়েছে:' : 'Previous application rejected:'}</strong>{' '}
+                  {channelApp.reviewNote || (lang === 'bn' ? 'সঠিক তথ্য ও পরিষ্কার ডকুমেন্টের ছবি দিয়ে আবার জমা দিন।' : 'Please resubmit with clear documents.')}
+                </div>
+              )}
+
+              {appError && (
+                <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 p-3 text-xs text-rose-700 dark:text-rose-300">
+                  {appError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
+                    {lang === 'bn' ? 'চ্যানেলের নাম *' : 'Channel Name *'}
+                  </label>
+                  <input
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    placeholder={lang === 'bn' ? 'যেমন: আমার ভ্লগ' : 'e.g. My Studio'}
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm outline-none focus:ring-2 focus:ring-rose-500"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
+                    {lang === 'bn' ? 'চ্যানেল হ্যান্ডেল *' : 'Channel Handle *'}
+                  </label>
+                  <input
+                    value={editHandle}
+                    onChange={(e) => setEditHandle(e.target.value)}
+                    placeholder="my_channel"
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm outline-none focus:ring-2 focus:ring-rose-500"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
+                  {lang === 'bn' ? 'চ্যানেল বিবরণ (ঐচ্ছিক)' : 'Channel Description (optional)'}
+                </label>
+                <textarea
+                  value={editBio}
+                  onChange={(e) => setEditBio(e.target.value)}
+                  rows={2}
+                  placeholder={tr('channelBio')}
+                  className="w-full p-3 rounded-xl bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm resize-none outline-none focus:ring-2 focus:ring-rose-500"
+                />
+              </div>
+
+              <div className="pt-2 border-t border-neutral-200 dark:border-neutral-800 space-y-3">
+                <div className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+                  {lang === 'bn' ? 'পরিচয়পত্র (KYC ডকুমেন্ট)' : 'Identity Document'}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
+                      {lang === 'bn' ? 'ডকুমেন্ট অনুযায়ী পূর্ণ নাম *' : 'Full Legal Name *'}
+                    </label>
+                    <input
+                      value={legalName}
+                      onChange={(e) => setLegalName(e.target.value)}
+                      placeholder={lang === 'bn' ? 'আপনার আসল নাম' : 'Your full name'}
+                      className="w-full h-10 px-3 rounded-xl bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm outline-none focus:ring-2 focus:ring-rose-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
+                      {lang === 'bn' ? 'ডকুমেন্টের ধরন *' : 'Document Type *'}
+                    </label>
+                    <select
+                      value={docType}
+                      onChange={(e) => setDocType(e.target.value as ChannelApplicationDocType)}
+                      className="w-full h-10 px-3 rounded-xl bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm outline-none focus:ring-2 focus:ring-rose-500"
+                    >
+                      <option value="nid">{lang === 'bn' ? 'জাতীয় পরিচয়পত্র (NID)' : 'National ID (NID)'}</option>
+                      <option value="passport">{lang === 'bn' ? 'পাসপোর্ট' : 'Passport'}</option>
+                      <option value="driving_license">{lang === 'bn' ? 'ড্রাইভিং লাইসেন্স' : 'Driving License'}</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
+                    {lang === 'bn' ? 'ডকুমেন্ট নাম্বার *' : 'Document Number *'}
+                  </label>
+                  <input
+                    value={docNumber}
+                    onChange={(e) => setDocNumber(e.target.value)}
+                    placeholder={lang === 'bn' ? 'যেমন: 1995XXXXXXXXX' : 'Document number'}
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm font-mono outline-none focus:ring-2 focus:ring-rose-500"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="rounded-xl border border-dashed border-neutral-300 dark:border-neutral-700 p-3 flex flex-col items-center justify-center gap-2 text-center cursor-pointer hover:bg-neutral-50 dark:hover:bg-neutral-900/60">
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      onChange={(e) => readDocImage(e.target.files?.[0], 'front')}
+                    />
+                    {docFrontDataUrl ? (
+                      <img src={docFrontDataUrl} alt="Document front" className="max-h-28 rounded-lg object-contain" />
+                    ) : (
+                      <>
+                        <FileUp className="w-5 h-5 text-neutral-500" />
+                        <span className="text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                          {lang === 'bn' ? 'সামনের ছবি আপলোড করুন *' : 'Upload Front Photo *'}
+                        </span>
+                        <span className="text-[11px] text-neutral-400">JPG / PNG / WebP · Max 3MB</span>
+                      </>
+                    )}
+                  </label>
+
+                  <label className="rounded-xl border border-dashed border-neutral-300 dark:border-neutral-700 p-3 flex flex-col items-center justify-center gap-2 text-center cursor-pointer hover:bg-neutral-50 dark:hover:bg-neutral-900/60">
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      onChange={(e) => readDocImage(e.target.files?.[0], 'back')}
+                    />
+                    {docBackDataUrl ? (
+                      <img src={docBackDataUrl} alt="Document back" className="max-h-28 rounded-lg object-contain" />
+                    ) : (
+                      <>
+                        <FileUp className="w-5 h-5 text-neutral-500" />
+                        <span className="text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                          {lang === 'bn' ? 'পেছনের ছবি (ঐচ্ছিক)' : 'Upload Back Photo (optional)'}
+                        </span>
+                        <span className="text-[11px] text-neutral-400">JPG / PNG / WebP · Max 3MB</span>
+                      </>
+                    )}
+                  </label>
+                </div>
+
+                <p className="text-[11px] text-neutral-500 leading-relaxed">
+                  {lang === 'bn'
+                    ? 'আপনার ডকুমেন্ট সম্পূর্ণ গোপন ও সুরক্ষিত রাখা হয় এবং শুধুমাত্র যাচাইয়ের কাজে ব্যবহৃত হয়।'
+                    : 'Your identity documents are stored privately and visible only to authorized reviewers.'}
+                </p>
+              </div>
+
               <button
                 type="submit"
-                disabled={creatingChannel}
-                className="h-10 px-5 rounded-full bg-rose-600 text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
+                disabled={appBusy}
+                className="h-10 px-6 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold cursor-pointer disabled:opacity-60 inline-flex items-center gap-2"
               >
-                {creatingChannel ? tr('loading') : lang === 'bn' ? 'চ্যানেল তৈরি করুন' : 'Create Channel'}
+                {appBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{appBusy ? tr('loading') : lang === 'bn' ? 'আবেদন জমা দিন' : 'Submit Application'}</span>
               </button>
             </form>
           )}

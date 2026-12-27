@@ -192,7 +192,7 @@ export const AdminChannelsView: React.FC<Props> = ({
 
   const toggleFlag = async (c: Channel, key: 'verified' | 'suspended' | 'monetized') => {
     if (!canVerify) return;
-    const next = key === 'verified' ? !Boolean(c.ownerVerified || c.verified) : !c[key];
+    const next = !Boolean(c[key]);
     try {
       await adminApi(`/api/admin/directory/channels/${encodeURIComponent(c.uid)}`, {
         method: 'PATCH',
@@ -223,7 +223,23 @@ export const AdminChannelsView: React.FC<Props> = ({
         previousValue: String(Boolean(c[key])),
         newValue: String(next),
       });
-      notify(`Channel ${key} updated`, 'success');
+      if (key === 'verified' && !isFirebaseAdmin) {
+        notify(
+          lang === 'bn'
+            ? 'ডিরেক্টরিতে আপডেট হয়েছে। Firestore সিঙ্ক করতে Google Admin দিয়ে সাইন ইন করে আবার Verify দিন।'
+            : 'Updated in directory. Sign in with Google Admin and toggle Verify to sync Firestore blue badge.',
+          'info'
+        );
+      } else {
+        notify(
+          key === 'verified'
+            ? next
+              ? lang === 'bn' ? 'চ্যানেল ভেরিফায়েড (ব্লু ব্যাজ + লাইভ সাপোর্ট চালু) হয়েছে!' : 'Channel verified (Blue Badge + Live Support enabled).'
+              : lang === 'bn' ? 'চ্যানেল ভেরিফিকেশন সরানো হয়েছে।' : 'Channel verification removed.'
+            : `Channel ${key} updated`,
+          'success'
+        );
+      }
       onRefresh();
       onAuditLogged?.();
     } catch (err) {
@@ -558,8 +574,14 @@ export const AdminChannelsView: React.FC<Props> = ({
                     </td>
                     <td className="px-4 py-3">
                       <StatusText
-                        label={c.ownerVerified || c.verified ? 'Verified Owner' : 'Pending Verification'}
-                        tone={c.ownerVerified || c.verified ? 'info' : 'warning'}
+                        label={
+                          c.verified
+                            ? 'Verified Badge'
+                            : c.ownerVerified
+                              ? 'Owner Only (No Badge)'
+                              : 'Pending Verification'
+                        }
+                        tone={c.verified ? 'info' : c.ownerVerified ? 'neutral' : 'warning'}
                       />
                       <div className="text-[11px] font-mono text-neutral-500 mt-0.5">
                         E:{c.emailVerified ? '✓' : '✗'} · P:{c.phoneVerified ? '✓' : '✗'}
@@ -592,8 +614,8 @@ export const AdminChannelsView: React.FC<Props> = ({
                             <button
                               type="button"
                               onClick={() => toggleFlag(c, 'verified')}
-                              title={c.ownerVerified || c.verified ? 'Remove verification' : 'Verify channel owner'}
-                              className={`p-1.5 rounded-lg hover:bg-neutral-200 dark:hover:bg-neutral-800 ${c.ownerVerified || c.verified ? 'text-sky-600' : ''}`}
+                              title={c.verified ? 'Remove verified badge' : 'Grant verified badge & Live Support'}
+                              className={`p-1.5 rounded-lg hover:bg-neutral-200 dark:hover:bg-neutral-800 ${c.verified ? 'text-sky-600' : 'text-neutral-400'}`}
                             >
                               <BadgeCheck className="w-4 h-4" />
                             </button>
@@ -659,8 +681,14 @@ export const AdminChannelsView: React.FC<Props> = ({
           <div className="space-y-4 text-sm">
             <div className="flex items-center gap-3 text-xs font-mono">
               <StatusText
-                label={inspect.ownerVerified || inspect.verified ? 'Verified Owner' : 'Pending Verification'}
-                tone={inspect.ownerVerified || inspect.verified ? 'info' : 'warning'}
+                label={
+                  inspect.verified
+                    ? 'Verified Badge'
+                    : inspect.ownerVerified
+                      ? 'Owner Only (No Badge)'
+                      : 'Pending Verification'
+                }
+                tone={inspect.verified ? 'info' : inspect.ownerVerified ? 'neutral' : 'warning'}
               />
               <span className="text-neutral-500">Email: {inspect.emailVerified ? 'Verified' : 'Pending'}</span>
               <span className="text-neutral-500">Phone: {inspect.phoneVerified ? 'Verified' : 'Pending'}</span>

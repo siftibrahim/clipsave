@@ -21,6 +21,7 @@ export type AdminSectionKey =
   | 'backups'
   | 'settings'
   | 'notifications'
+  | 'support'
   | 'reports'
   | 'security'
   | 'audit';

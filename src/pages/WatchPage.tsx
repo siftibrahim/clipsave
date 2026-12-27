@@ -35,6 +35,7 @@ import { SaveToPlaylistModal } from '../components/SaveToPlaylistModal';
 import { VideoCard } from '../components/VideoCard';
 import { VideoPlayer } from '../components/VideoPlayer';
 import { mapChannelDoc, mapVideoDoc, tsToMs, useApp } from '../context/AppContext';
+import { formatChapterTime, parseTimestampSec, parseVideoChapters } from '../lib/chapters';
 import { db } from '../lib/firebase';
 import { formatBytes, formatRelativeTime, formatViews } from '../lib/format';
 import {
@@ -74,6 +75,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     isChannelVerified,
     updateVideoMetadata,
     pushNotification,
+    openMiniPlayer,
     openAuthModal,
     notify,
   } = useApp();
@@ -98,6 +100,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   const srvCommentsRef = useRef<VideoComment[]>([]);
   const [qualifiedViews, setQualifiedViews] = useState(0);
   const [ageConfirmedForId, setAgeConfirmedForId] = useState<string>('');
+  const [seekRequest, setSeekRequest] = useState<{ sec: number; nonce: number } | null>(null);
 
   const mergeComments = () => {
     const map = new Map<string, VideoComment>();
@@ -119,10 +122,61 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   };
 
   const resumeSec = useMemo(() => {
+    try {
+      const tParam = Number(new URLSearchParams(window.location.search).get('t'));
+      if (Number.isFinite(tParam) && tParam > 0) return tParam;
+    } catch {
+      // ignore
+    }
     const h = watchHistory.find((item) => item.videoId === videoId);
     if (!h || h.durationSec <= 10 || h.progressSec >= h.durationSec * 0.95) return 0;
     return h.progressSec;
   }, [videoId, watchHistory]);
+
+  const chapters = useMemo(
+    () => parseVideoChapters(video?.description, video?.durationSec),
+    [video?.description, video?.durationSec]
+  );
+
+  const jumpToSec = (sec: number) => {
+    setSeekRequest({ sec, nonce: Date.now() });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const renderDescriptionText = (raw: string) => {
+    const tokenRe = /(\b\d{1,2}:[0-5]\d(?::[0-5]\d)?\b|#[A-Za-z0-9_\u0980-\u09FF]+)/g;
+    const parts = raw.split(tokenRe);
+    return parts.map((part, idx) => {
+      if (/^\d{1,2}:[0-5]\d(?::[0-5]\d)?$/.test(part)) {
+        const sec = parseTimestampSec(part);
+        if (sec !== null && (!video?.durationSec || sec < video.durationSec)) {
+          return (
+            <button
+              key={`ts-${idx}`}
+              type="button"
+              onClick={() => jumpToSec(sec)}
+              className="font-mono font-semibold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+            >
+              {part}
+            </button>
+          );
+        }
+      }
+      if (/^#[A-Za-z0-9_\u0980-\u09FF]+$/.test(part)) {
+        return (
+          <button
+            key={`ht-${idx}`}
+            type="button"
+            onClick={() => onNavigate(`/search?q=${encodeURIComponent(part)}`)}
+            className="font-semibold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+          >
+            {part}
+          </button>
+        );
+      }
+      return <React.Fragment key={`tx-${idx}`}>{part}</React.Fragment>;
+    });
+  };
 
   useEffect(() => {
     let active = true;
@@ -347,48 +401,67 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     e.preventDefault();
     if (!video || postingComment) return;
     if (!user) { openAuthModal(); return; }
-    const text = commentText.trim();
+    if (!user.emailVerified) {
+      notify(lang === 'bn' ? 'কমেন্ট করার আগে ইমেইল ভেরিফাই করুন।' : 'Please verify your email before posting a comment.', 'info');
+      return;
+    }
+    const text = commentText.trim().slice(0, 1000);
     if (!text) return;
     setPostingComment(true);
     try {
       const commentId = `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       const parentId = replyTo?.parentId || replyTo?.commentId || '';
-      const authorName = (myChannel?.name || user.displayName || 'Creator').slice(0, 80);
-      const authorAvatar = (myChannel?.avatarUrl || user.photoURL || '').slice(0, 500);
+      const authorName = (myChannel?.name || user.displayName || 'Creator').trim().slice(0, 80) || 'Creator';
+      const rawAvatar = (myChannel?.avatarUrl || user.photoURL || '').trim().slice(0, 500);
+      const authorAvatar = /^(?:\/api\/media\/|https?:\/\/|\/src\/assets\/)/.test(rawAvatar) ? rawAvatar : '';
 
-      // Persist on server first so comments never disappear
-      const savedComment = await postServerComment(video.videoId, {
-        commentId,
-        parentId: parentId || undefined,
-        authorName,
-        authorAvatar,
-        text: text.slice(0, 1000),
-      });
-
-      srvCommentsRef.current = [savedComment, ...srvCommentsRef.current.filter((c) => c.commentId !== savedComment.commentId)];
-      mergeComments();
-      setVideo((prev) => (prev ? { ...prev, commentsCount: prev.commentsCount + 1 } : prev));
-      setCommentText('');
-      const prevReply = replyTo;
-      setReplyTo(null);
-
-      // Best-effort Firestore mirror (separate calls so one failure never rolls back the comment)
-      void setDoc(doc(db, 'videos', video.videoId, 'comments', commentId), {
+      // Persist permanently in Firebase Firestore first so comments never vanish on server restart
+      await setDoc(doc(db, 'videos', video.videoId, 'comments', commentId), {
         commentId,
         videoId: video.videoId,
         parentId,
         authorUid: user.uid,
         authorName,
         authorAvatar,
-        text: text.slice(0, 1000),
+        text,
         likesCount: 0,
         hearted: false,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      }).catch(() => {});
+      });
+
+      const savedComment: VideoComment = {
+        commentId,
+        videoId: video.videoId,
+        parentId: parentId || undefined,
+        authorUid: user.uid,
+        authorName,
+        authorAvatar: authorAvatar || undefined,
+        text,
+        likesCount: 0,
+        hearted: false,
+        createdAtMs: Date.now(),
+        updatedAtMs: Date.now(),
+      };
+
+      fsCommentsRef.current = [savedComment, ...fsCommentsRef.current.filter((c) => c.commentId !== commentId)];
+      mergeComments();
+      setVideo((prev) => (prev ? { ...prev, commentsCount: prev.commentsCount + 1 } : prev));
+      setCommentText('');
+      const prevReply = replyTo;
+      setReplyTo(null);
+
+      // Update comment counter and server mirror best-effort
       void updateDoc(doc(db, 'videos', video.videoId), {
         commentsCount: increment(1),
         updatedAt: serverTimestamp(),
+      }).catch(() => {});
+      void postServerComment(video.videoId, {
+        commentId,
+        parentId: parentId || undefined,
+        authorName,
+        authorAvatar,
+        text,
       }).catch(() => {});
 
       if (prevReply) {
@@ -415,17 +488,22 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   const handleLikeComment = async (comment: VideoComment) => {
     if (!user) { openAuthModal(); return; }
     try {
-      const res = await toggleServerCommentLike(videoId, comment.commentId);
+      const res = await toggleServerCommentLike(videoId, comment.commentId).catch(() => null);
+      const delta = res ? (res.liked ? 1 : -1) : 1;
+      const nextLikes = Math.max(0, (comment.likesCount || 0) + delta);
+      await updateDoc(doc(db, 'videos', videoId, 'comments', comment.commentId), {
+        likesCount: nextLikes,
+        updatedAt: serverTimestamp(),
+      });
+      fsCommentsRef.current = fsCommentsRef.current.map((c) =>
+        c.commentId === comment.commentId ? { ...c, likesCount: nextLikes } : c
+      );
       srvCommentsRef.current = srvCommentsRef.current.map((c) =>
-        c.commentId === comment.commentId ? { ...c, likesCount: res.likesCount } : c
+        c.commentId === comment.commentId ? { ...c, likesCount: nextLikes } : c
       );
       setComments((prev) =>
-        prev.map((c) => (c.commentId === comment.commentId ? { ...c, likesCount: res.likesCount } : c))
+        prev.map((c) => (c.commentId === comment.commentId ? { ...c, likesCount: nextLikes } : c))
       );
-      void updateDoc(doc(db, 'videos', videoId, 'comments', comment.commentId), {
-        likesCount: res.likesCount,
-        updatedAt: serverTimestamp(),
-      }).catch(() => {});
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not like comment.', 'error');
     }
@@ -434,17 +512,21 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   const handleHeartComment = async (comment: VideoComment) => {
     if (!isOwner) return;
     try {
-      const res = await toggleServerCommentHeart(videoId, comment.commentId);
+      const nextHeart = !comment.hearted;
+      await updateDoc(doc(db, 'videos', videoId, 'comments', comment.commentId), {
+        hearted: nextHeart,
+        updatedAt: serverTimestamp(),
+      });
+      fsCommentsRef.current = fsCommentsRef.current.map((c) =>
+        c.commentId === comment.commentId ? { ...c, hearted: nextHeart } : c
+      );
       srvCommentsRef.current = srvCommentsRef.current.map((c) =>
-        c.commentId === comment.commentId ? { ...c, hearted: res.hearted } : c
+        c.commentId === comment.commentId ? { ...c, hearted: nextHeart } : c
       );
       setComments((prev) =>
-        prev.map((c) => (c.commentId === comment.commentId ? { ...c, hearted: res.hearted } : c))
+        prev.map((c) => (c.commentId === comment.commentId ? { ...c, hearted: nextHeart } : c))
       );
-      void updateDoc(doc(db, 'videos', videoId, 'comments', comment.commentId), {
-        hearted: res.hearted,
-        updatedAt: serverTimestamp(),
-      }).catch(() => {});
+      void toggleServerCommentHeart(videoId, comment.commentId).catch(() => {});
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not update heart.', 'error');
     }
@@ -459,19 +541,19 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
 
   const handleDeleteComment = async (comment: VideoComment) => {
     try {
-      await deleteServerComment(videoId, comment.commentId);
-      srvCommentsRef.current = srvCommentsRef.current.filter(
-        (c) => c.commentId !== comment.commentId && c.parentId !== comment.commentId
-      );
+      await deleteDoc(doc(db, 'videos', videoId, 'comments', comment.commentId));
       fsCommentsRef.current = fsCommentsRef.current.filter(
         (c) => c.commentId !== comment.commentId && c.parentId !== comment.commentId
       );
+      srvCommentsRef.current = srvCommentsRef.current.filter(
+        (c) => c.commentId !== comment.commentId && c.parentId !== comment.commentId
+      );
       setComments((prev) => prev.filter((c) => c.commentId !== comment.commentId && c.parentId !== comment.commentId));
-      void deleteDoc(doc(db, 'videos', videoId, 'comments', comment.commentId)).catch(() => {});
       void updateDoc(doc(db, 'videos', videoId), {
         commentsCount: increment(-1),
         updatedAt: serverTimestamp(),
       }).catch(() => {});
+      void deleteServerComment(videoId, comment.commentId).catch(() => {});
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not delete comment.', 'error');
     }
@@ -613,8 +695,14 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
               canReupload={isOwner || isAdmin}
               filterPreset={video.filterPreset}
               overlayText={video.overlayText}
+              chapters={chapters}
+              seekRequest={seekRequest}
               onReupload={() => onNavigate('/upload')}
               onToggleTheater={() => setIsTheater(false)}
+              onMinimize={(sec) => {
+                openMiniPlayer(video, sec);
+                onNavigate('/');
+              }}
               onProgress={(sec) => void recordWatch(video, sec)}
               onWatchTimeDelta={(deltaSec, dur) => {
                 if (video.visibility !== 'public' && video.visibility !== 'unlisted') return;
@@ -692,8 +780,14 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                 canReupload={isOwner || isAdmin}
                 filterPreset={video.filterPreset}
                 overlayText={video.overlayText}
+                chapters={chapters}
+                seekRequest={seekRequest}
                 onReupload={() => onNavigate('/upload')}
                 onToggleTheater={() => setIsTheater(true)}
+                onMinimize={(sec) => {
+                  openMiniPlayer(video, sec);
+                  onNavigate('/');
+                }}
                 onProgress={(sec) => void recordWatch(video, sec)}
                 onWatchTimeDelta={(deltaSec, dur) => {
                   if (video.visibility !== 'public' && video.visibility !== 'unlisted') return;
@@ -783,6 +877,9 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                         });
                         if (res) {
                           setServerSubCount(res.subscribersCount);
+                          setChannel((prev) =>
+                            prev ? { ...prev, subscribersCount: res.subscribersCount } : prev
+                          );
                         } else {
                           const stats = await fetchServerChannelSubStats(video.ownerUid);
                           setServerSubCount(stats.subscribersCount);
@@ -917,12 +1014,41 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                 {formatViews(Math.max(video.views, qualifiedViews), lang)} · {formatRelativeTime(video.createdAtMs, lang)} · {formatBytes(video.fileSizeBytes)}
               </p>
               <p className={`whitespace-pre-wrap leading-relaxed ${descExpanded ? '' : 'line-clamp-3'}`}>
-                {video.description || tr('descPlaceholder')}
+                {video.description ? renderDescriptionText(video.description) : tr('descPlaceholder')}
               </p>
+              {chapters.length >= 2 && (
+                <div className="pt-2 space-y-1.5">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-neutral-500">
+                    {lang === 'bn' ? 'চ্যাপ্টার' : 'Chapters'}
+                  </p>
+                  <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
+                    {chapters.map((ch) => (
+                      <button
+                        key={ch.timeSec}
+                        type="button"
+                        onClick={() => jumpToSec(ch.timeSec)}
+                        className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 hover:border-rose-500 text-xs cursor-pointer transition-colors"
+                      >
+                        <span className="font-mono font-semibold text-sky-600 dark:text-sky-400">
+                          {formatChapterTime(ch.timeSec)}
+                        </span>
+                        <span className="max-w-[140px] truncate font-medium">{ch.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               {video.tags.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   {video.tags.map((tag) => (
-                    <span key={tag} className="text-xs font-medium text-rose-600 dark:text-rose-400">#{tag}</span>
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => onNavigate(`/search?q=${encodeURIComponent(`#${tag}`)}`)}
+                      className="text-xs font-medium text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                    >
+                      #{tag}
+                    </button>
                   ))}
                 </div>
               )}

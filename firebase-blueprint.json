@@ -435,6 +435,42 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["logId", "actorUid", "action", "status", "createdAt"]
+    },
+    "SupportThread": {
+      "title": "SupportThread",
+      "description": "Live Messenger-style support conversation between a verified channel and Super Admin",
+      "type": "object",
+      "properties": {
+        "channelUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channelName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "channelHandle": { "type": "string", "maxLength": 40 },
+        "channelAvatar": { "type": "string", "maxLength": 500 },
+        "lastMessageText": { "type": "string", "maxLength": 500 },
+        "lastSenderRole": { "type": "string", "enum": ["channel", "admin"] },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "unreadByAdmin": { "type": "number" },
+        "unreadByChannel": { "type": "number" },
+        "status": { "type": "string", "enum": ["open", "resolved"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channelUid", "channelName", "lastMessageText", "lastSenderRole", "lastMessageAt", "unreadByAdmin", "unreadByChannel", "status", "createdAt", "updatedAt"]
+    },
+    "SupportMessage": {
+      "title": "SupportMessage",
+      "description": "Individual message inside a verified channel support chat",
+      "type": "object",
+      "properties": {
+        "msgId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channelUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderRole": { "type": "string", "enum": ["channel", "admin"] },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "senderAvatar": { "type": "string", "maxLength": 500 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["msgId", "channelUid", "senderUid", "senderRole", "senderName", "text", "createdAt"]
     }
   },
   "firestore": {
@@ -460,6 +496,8 @@
     "/monetizationApps/{appId}": { "schema": { "$ref": "#/entities/MonetizationApp" }, "description": "Creator monetization applications" },
     "/transactions/{txId}": { "schema": { "$ref": "#/entities/Transaction" }, "description": "Immutable financial transaction ledger" },
     "/announcements/{announcementId}": { "schema": { "$ref": "#/entities/Announcement" }, "description": "Broadcast system announcements" },
-    "/auditLogs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Immutable administrative audit logs" }
+    "/auditLogs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Immutable administrative audit logs" },
+    "/supportChats/{channelUid}": { "schema": { "$ref": "#/entities/SupportThread" }, "description": "Live support chat threads for verified channels" },
+    "/supportChats/{channelUid}/messages/{msgId}": { "schema": { "$ref": "#/entities/SupportMessage" }, "description": "Real-time support chat messages" }
   }
 }

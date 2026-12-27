@@ -6,6 +6,7 @@ import {
   Maximize2,
   Minimize2,
   Pause,
+  PanelBottomClose,
   PictureInPicture2,
   Play,
   RectangleHorizontal,
@@ -15,6 +16,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { getActiveChapter, type VideoChapter } from '../lib/chapters';
 import { formatDuration } from '../lib/format';
 import { getVideoFilterClass } from '../lib/videoFilters';
 
@@ -29,8 +31,11 @@ interface VideoPlayerProps {
   canReupload?: boolean;
   filterPreset?: string;
   overlayText?: string;
+  chapters?: VideoChapter[];
+  seekRequest?: { sec: number; nonce: number } | null;
   onReupload?: () => void;
   onToggleTheater?: () => void;
+  onMinimize?: (currentSec: number) => void;
   onEnded?: () => void;
   onProgress?: (sec: number) => void;
   onWatchTimeDelta?: (deltaSec: number, durationSec: number) => void;
@@ -49,8 +54,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   canReupload = false,
   filterPreset,
   overlayText,
+  chapters = [],
+  seekRequest,
   onReupload,
   onToggleTheater,
+  onMinimize,
   onEnded,
   onProgress,
   onWatchTimeDelta,
@@ -97,6 +105,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     pendingWatchDeltaRef.current = 0;
     durationRef.current = 0;
   }, [src]);
+
+  useEffect(() => {
+    if (!seekRequest || !videoRef.current) return;
+    const target = Math.max(0, Math.min(durationRef.current || seekRequest.sec, seekRequest.sec));
+    videoRef.current.currentTime = target;
+    setCurrentTime(target);
+    void videoRef.current.play().catch(() => {});
+    setShowControls(true);
+  }, [seekRequest]);
 
   const diagnoseMediaFailure = useCallback(async (videoEl: HTMLVideoElement | null) => {
     setPlaying(false);
@@ -248,6 +265,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [onToggleTheater, seekBy, subtitleUrl, toggleFullscreen, toggleMute, togglePlay]);
 
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const activeChapter = getActiveChapter(chapters, currentTime);
 
   return (
     <div
@@ -456,6 +474,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           <div className="relative w-full h-1 group-hover/bar:h-1.5 rounded-full bg-white/25 transition-all overflow-hidden">
             <div className="absolute inset-y-0 left-0 bg-white/40" style={{ width: `${bufferedPct}%` }} />
             <div className="absolute inset-y-0 left-0 bg-rose-600" style={{ width: `${progressPct}%` }} />
+            {duration > 0 && chapters.length >= 2 && chapters.map((ch) => {
+              if (ch.timeSec <= 0 || ch.timeSec >= duration) return null;
+              const leftPct = (ch.timeSec / duration) * 100;
+              return (
+                <div
+                  key={ch.timeSec}
+                  className="absolute inset-y-0 w-[2px] bg-black/80 z-10 pointer-events-none"
+                  style={{ left: `${leftPct}%` }}
+                />
+              );
+            })}
           </div>
           <input
             type="range"
@@ -509,9 +538,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               />
             </div>
 
-            <span className="font-mono text-[11.5px] sm:text-xs tabular-nums text-white/90 pl-1">
+            <span className="font-mono text-[11.5px] sm:text-xs tabular-nums text-white/90 pl-1 whitespace-nowrap">
               {formatDuration(currentTime)} / {formatDuration(duration)}
             </span>
+            {activeChapter && (
+              <span className="hidden sm:inline-block max-w-[160px] md:max-w-[240px] truncate text-[11.5px] font-medium text-white/90 pl-2 border-l border-white/25">
+                {activeChapter.label}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-1">
@@ -542,6 +576,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 aria-label="Theater mode"
               >
                 <RectangleHorizontal className="w-4 h-4" />
+              </button>
+            )}
+            {onMinimize && (
+              <button
+                type="button"
+                onClick={() => onMinimize(videoRef.current?.currentTime || currentTime)}
+                className="w-8 h-8 rounded-full hover:bg-white/15 flex items-center justify-center cursor-pointer"
+                title={lang === 'bn' ? 'মিনি প্লেয়ার' : 'Mini player'}
+                aria-label="Mini player"
+              >
+                <PanelBottomClose className="w-4 h-4" />
               </button>
             )}
             <button type="button" onClick={() => void togglePiP()} className="hidden sm:flex w-8 h-8 rounded-full hover:bg-white/15 items-center justify-center cursor-pointer" title="Picture in Picture" aria-label="Picture in Picture">

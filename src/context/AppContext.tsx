@@ -177,10 +177,17 @@ interface AppContextValue {
   notifications: NotificationItem[];
   unreadNotifications: number;
   markAllNotificationsRead: () => Promise<void>;
+  browserNotifPermission: NotificationPermission | 'unsupported';
+  browserNotifEnabled: boolean;
+  requestBrowserNotifications: () => Promise<void>;
   pushNotification: (
     targetUid: string,
     item: Omit<NotificationItem, 'notifId' | 'read' | 'createdAtMs'>
   ) => Promise<void>;
+
+  miniPlayer: { video: VideoRecord; startAtSec: number } | null;
+  openMiniPlayer: (video: VideoRecord, startAtSec?: number) => void;
+  closeMiniPlayer: () => void;
 
   playlists: Playlist[];
   refreshPlaylists: () => Promise<void>;
@@ -420,6 +427,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [watchHistory, setWatchHistory] = useState<WatchHistoryItem[]>([]);
   const [subscriptions, setSubscriptions] = useState<SubscriptionEntry[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [miniPlayer, setMiniPlayer] = useState<{ video: VideoRecord; startAtSec: number } | null>(null);
+  const [browserNotifPermission, setBrowserNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
+  );
+  const [browserNotifEnabled, setBrowserNotifEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('cs_browser_notif') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const notifInitializedRef = useRef(false);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [liveStreams, setLiveStreams] = useState<LiveStream[]>([]);
   const [toasts, setToasts] = useState<ToastMsg[]>([]);
@@ -431,6 +451,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setToasts((prev) => prev.filter((item) => item.id !== id));
     }, 3400);
   }, []);
+
+  const openMiniPlayer = useCallback((video: VideoRecord, startAtSec = 0) => {
+    setMiniPlayer({ video, startAtSec: Math.max(0, Math.floor(startAtSec || 0)) });
+  }, []);
+
+  const closeMiniPlayer = useCallback(() => {
+    setMiniPlayer(null);
+  }, []);
+
+  const requestBrowserNotifications = useCallback(async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      notify(lang === 'bn' ? 'এই ব্রাউজারে পুশ নোটিফিকেশন সমর্থিত নয়।' : 'Browser notifications are not supported here.', 'error');
+      return;
+    }
+    if (Notification.permission === 'granted') {
+      const next = !browserNotifEnabled;
+      setBrowserNotifEnabled(next);
+      try { localStorage.setItem('cs_browser_notif', next ? '1' : '0'); } catch {}
+      notify(
+        next
+          ? lang === 'bn' ? 'ব্রাউজার নোটিফিকেশন চালু হয়েছে।' : 'Browser notifications enabled.'
+          : lang === 'bn' ? 'ব্রাউজার নোটিফিকেশন বন্ধ হয়েছে।' : 'Browser notifications muted.',
+        'success'
+      );
+      return;
+    }
+    const perm = await Notification.requestPermission().catch(() => 'denied' as NotificationPermission);
+    setBrowserNotifPermission(perm);
+    if (perm === 'granted') {
+      setBrowserNotifEnabled(true);
+      try { localStorage.setItem('cs_browser_notif', '1'); } catch {}
+      notify(lang === 'bn' ? 'ব্রাউজার নোটিফিকেশন চালু হয়েছে!' : 'Browser notifications enabled!', 'success');
+    } else {
+      setBrowserNotifEnabled(false);
+      notify(lang === 'bn' ? 'ব্রাউজার সেটিংস থেকে নোটিফিকেশন অনুমতি দিন।' : 'Allow notifications in browser settings.', 'error');
+    }
+  }, [browserNotifEnabled, lang, notify]);
 
   const tr = useCallback((k: TranslationKey) => t(lang, k), [lang]);
   const openAuthModal = useCallback(() => setAuthModalOpen(true), []);
@@ -662,36 +719,72 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [user]
   );
 
-  // Real-time notifications listener
+  // Real-time notifications listener + browser push alerts
   useEffect(() => {
     if (!user) {
       setNotifications([]);
+      seenNotifIdsRef.current.clear();
+      notifInitializedRef.current = false;
       return;
     }
+    notifInitializedRef.current = false;
+    seenNotifIdsRef.current.clear();
     const q = query(collection(db, 'users', user.uid, 'notifications'), orderBy('createdAt', 'desc'), limit(40));
     const unsub = onSnapshot(
       q,
       (snap) => {
-        setNotifications(
-          snap.docs.map((d) => {
-            const x = d.data() as Record<string, unknown>;
-            return {
-              notifId: String(x.notifId || d.id),
-              type: (String(x.type || 'system') as NotificationItem['type']),
-              title: String(x.title || ''),
-              link: String(x.link || '/'),
-              read: Boolean(x.read),
-              createdAtMs: tsToMs(x.createdAt),
+        const items: NotificationItem[] = snap.docs.map((d) => {
+          const x = d.data() as Record<string, unknown>;
+          return {
+            notifId: String(x.notifId || d.id),
+            type: (String(x.type || 'system') as NotificationItem['type']),
+            title: String(x.title || ''),
+            link: String(x.link || '/'),
+            read: Boolean(x.read),
+            createdAtMs: tsToMs(x.createdAt),
+          };
+        });
+        setNotifications(items);
+
+        if (!notifInitializedRef.current) {
+          items.forEach((n) => seenNotifIdsRef.current.add(n.notifId));
+          notifInitializedRef.current = true;
+          return;
+        }
+
+        const freshUnread = items.filter((n) => !n.read && !seenNotifIdsRef.current.has(n.notifId));
+        items.forEach((n) => seenNotifIdsRef.current.add(n.notifId));
+
+        if (
+          freshUnread.length > 0 &&
+          typeof window !== 'undefined' &&
+          'Notification' in window &&
+          Notification.permission === 'granted' &&
+          browserNotifEnabled
+        ) {
+          const latest = freshUnread[0];
+          try {
+            const notif = new Notification('ClipSave', {
+              body: latest.title,
+              icon: '/icon.svg',
+              tag: latest.notifId,
+            });
+            notif.onclick = () => {
+              window.focus();
+              window.dispatchEvent(new CustomEvent('clipsave:navigate', { detail: latest.link || '/' }));
+              notif.close();
             };
-          })
-        );
+          } catch {
+            // ignore unsupported Notification constructor on certain mobile webviews
+          }
+        }
       },
       () => {
         // ignore if index missing
       }
     );
     return unsub;
-  }, [user]);
+  }, [user, browserNotifEnabled]);
 
   const unreadNotifications = useMemo(
     () => notifications.filter((n) => !n.read).length,
@@ -1929,20 +2022,79 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         notify(lang === 'bn' ? 'নিজের চ্যানেল সাবস্ক্রাইব করা যাবে না' : 'You cannot subscribe to your own channel', 'info');
         return null;
       }
+      if (!user.emailVerified) {
+        notify(tr('verifyEmailBanner'), 'info');
+        return null;
+      }
+
+      const rawAvatar = (channel.avatarUrl || '').trim().slice(0, 500);
+      const safeAvatar = /^(?:\/api\/media\/|https?:\/\/|\/src\/assets\/)/.test(rawAvatar) ? rawAvatar : '';
+      const safeName = (channel.name || 'Creator').trim().slice(0, 80) || 'Creator';
 
       try {
-        // Persist reliably on the server first so legacy Firestore channel docs or timeouts never block Subscribe
-        const result = await toggleServerSubscription({
-          channelUid: channel.uid,
-          channelName: channel.name.slice(0, 80),
-          channelAvatar: (channel.avatarUrl || '').slice(0, 500),
-        });
+        const subDocRef = doc(db, 'channels', channel.uid, 'subscribers', user.uid);
+        const userSubRef = doc(db, 'users', user.uid, 'subscriptions', channel.uid);
+        const chRef = doc(db, 'channels', channel.uid);
 
-        if (result.subscribed) {
-          const entry: SubscriptionEntry = result.subscription || {
+        const [chSnap, subDocSnap, userSubSnap] = await Promise.all([
+          getDoc(chRef).catch(() => null),
+          getDoc(subDocRef).catch(() => null),
+          getDoc(userSubRef).catch(() => null),
+        ]);
+
+        const currentlySubscribed = Boolean(
+          subDocSnap?.exists() ||
+          userSubSnap?.exists() ||
+          subscriptions.some((s) => s.channelUid === channel.uid)
+        );
+        const nextSubscribed = !currentlySubscribed;
+        const baseCount = chSnap?.exists() ? Math.max(0, Number(chSnap.data().subscribersCount || 0)) : 0;
+
+        // Commit atomically so Firestore rules check existsAfter(subscribers/{uid}) passes 100% of the time
+        const batch = writeBatch(db);
+        if (nextSubscribed) {
+          if (!userSubSnap?.exists()) {
+            batch.set(userSubRef, {
+              channelUid: channel.uid,
+              channelName: safeName,
+              channelAvatar: safeAvatar,
+              notifyMode: 'all',
+              subscribedAt: serverTimestamp(),
+            });
+          }
+          if (!subDocSnap?.exists()) {
+            batch.set(subDocRef, { subUid: user.uid, subscribedAt: serverTimestamp() });
+            if (chSnap?.exists()) {
+              batch.update(chRef, {
+                subscribersCount: increment(1),
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+        } else {
+          if (userSubSnap?.exists()) batch.delete(userSubRef);
+          if (subDocSnap?.exists()) {
+            batch.delete(subDocRef);
+            if (chSnap?.exists() && baseCount > 0) {
+              batch.update(chRef, {
+                subscribersCount: increment(-1),
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+        }
+
+        await batch.commit();
+
+        const nextCount = nextSubscribed
+          ? (subDocSnap?.exists() ? baseCount : baseCount + 1)
+          : (subDocSnap?.exists() ? Math.max(0, baseCount - 1) : baseCount);
+
+        if (nextSubscribed) {
+          const entry: SubscriptionEntry = {
             channelUid: channel.uid,
-            channelName: channel.name,
-            channelAvatar: channel.avatarUrl,
+            channelName: safeName,
+            channelAvatar: safeAvatar || undefined,
             notifyMode: 'all',
             subscribedAtMs: Date.now(),
           };
@@ -1958,41 +2110,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           notify(lang === 'bn' ? 'আনসাবস্ক্রাইব করা হয়েছে' : 'Unsubscribed', 'info');
         }
 
-        // Best-effort Firestore mirror (subscriber records & channel count updated separately so schema gaps never revert)
-        const subDocRef = doc(db, 'channels', channel.uid, 'subscribers', user.uid);
-        const userSubRef = doc(db, 'users', user.uid, 'subscriptions', channel.uid);
-        const chRef = doc(db, 'channels', channel.uid);
-        if (result.subscribed) {
-          void setDoc(subDocRef, { subUid: user.uid, subscribedAt: serverTimestamp() }).catch(() => {});
-          void setDoc(userSubRef, {
-            channelUid: channel.uid,
-            channelName: channel.name.slice(0, 80),
-            channelAvatar: (channel.avatarUrl || '').slice(0, 500),
-            notifyMode: 'all',
-            subscribedAt: serverTimestamp(),
-          }).catch(() => {});
-          void updateDoc(chRef, {
-            subscribersCount: increment(1),
-            updatedAt: serverTimestamp(),
-          }).catch(() => {});
-        } else {
-          void deleteDoc(subDocRef).catch(() => {});
-          void deleteDoc(userSubRef).catch(() => {});
-          void updateDoc(chRef, {
-            subscribersCount: increment(-1),
-            updatedAt: serverTimestamp(),
-          }).catch(() => {});
-        }
+        // Best-effort mirror to server social store (for promotion stats & backup visibility)
+        void toggleServerSubscription({
+          channelUid: channel.uid,
+          channelName: safeName,
+          channelAvatar: safeAvatar,
+        }).catch(() => {});
+
         return {
-          subscribed: result.subscribed,
-          subscribersCount: result.subscribersCount,
+          subscribed: nextSubscribed,
+          subscribersCount: nextCount,
         };
       } catch (err) {
-        notify(err instanceof Error ? err.message : 'Subscription failed.', 'error');
+        notify(
+          err instanceof Error
+            ? err.message
+            : lang === 'bn'
+              ? 'সাবস্ক্রাইব সেভ করা যায়নি, আবার চেষ্টা করুন।'
+              : 'Could not save subscription. Please try again.',
+          'error'
+        );
         return null;
       }
     },
-    [lang, myChannel?.name, notify, pushNotification, user]
+    [lang, myChannel?.name, notify, pushNotification, subscriptions, tr, user]
   );
 
   const updateSubscriptionNotifyMode = useCallback(
@@ -2211,7 +2352,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         notifications,
         unreadNotifications,
         markAllNotificationsRead,
+        browserNotifPermission,
+        browserNotifEnabled,
+        requestBrowserNotifications,
         pushNotification,
+        miniPlayer,
+        openMiniPlayer,
+        closeMiniPlayer,
         playlists,
         refreshPlaylists,
         createPlaylist,

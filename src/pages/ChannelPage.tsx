@@ -16,6 +16,7 @@ import {
   ImagePlus,
   Loader2,
   LogOut,
+  MessageCircle,
   Moon,
   MoreVertical,
   Pencil,
@@ -37,6 +38,7 @@ import {
   getDoc,
   getDocs,
   increment,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -44,6 +46,7 @@ import {
   where,
 } from 'firebase/firestore';
 import defaultBanner from '../assets/images/channel_banner_art_1798189639962.jpg';
+import { ChannelSupportChatModal } from '../components/ChannelSupportChatModal';
 import { VerificationGate } from '../components/VerificationGate';
 import { VideoCard } from '../components/VideoCard';
 import { mapChannelDoc, mapVideoDoc, tsToMs, useApp } from '../context/AppContext';
@@ -130,10 +133,34 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
   const [posting, setPosting] = useState(false);
 
   const isOwner = Boolean(user && user.uid === channelUid);
+  const isVerifiedOwner = Boolean(isOwner && channel && channel.verified);
   const needsVerification = Boolean(isOwner && !isAdmin && user && (!user.emailVerified || !phoneVerified));
   const subEntry = subscriptions.find((s) => s.channelUid === channelUid);
 
   const [privateBlocked, setPrivateBlocked] = useState(false);
+  const [supportOpen, setSupportOpen] = useState(false);
+  const [unreadSupport, setUnreadSupport] = useState(0);
+
+  useEffect(() => {
+    if (!isVerifiedOwner || !channel?.uid || !user?.emailVerified) {
+      setUnreadSupport(0);
+      return;
+    }
+    const unsub = onSnapshot(
+      doc(db, 'supportChats', channel.uid),
+      (snap) => {
+        if (!snap.exists()) {
+          setUnreadSupport(0);
+          return;
+        }
+        setUnreadSupport(Number(snap.data().unreadByChannel || 0));
+      },
+      () => {
+        setUnreadSupport(0);
+      },
+    );
+    return () => unsub();
+  }, [isVerifiedOwner, channel?.uid, user?.emailVerified]);
 
   useEffect(() => {
     if (!isOwner || !user || channel) return;
@@ -961,6 +988,24 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
                       {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
                       <span>{theme === 'dark' ? tr('lightMode') : tr('darkMode')}</span>
                     </button>
+                    {isVerifiedOwner && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setSupportOpen(true);
+                        }}
+                        className="w-full px-4 py-2.5 flex items-center gap-3 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-left text-[#0084FF] font-medium cursor-pointer border-t border-neutral-100 dark:border-neutral-800"
+                      >
+                        <MessageCircle className="w-4 h-4 shrink-0" />
+                        <span className="flex-1 truncate">{lang === 'bn' ? 'সাপোর্ট' : 'Support'}</span>
+                        {unreadSupport > 0 && (
+                          <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                            {unreadSupport}
+                          </span>
+                        )}
+                      </button>
+                    )}
                     {isOwner && (
                       <button
                         type="button"
@@ -969,7 +1014,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
                           await signOutUser();
                           onNavigate('/');
                         }}
-                        className="w-full px-4 py-2.5 flex items-center gap-3 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-left text-rose-600 cursor-pointer border-t border-neutral-100 dark:border-neutral-800"
+                        className={`w-full px-4 py-2.5 flex items-center gap-3 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-left text-rose-600 cursor-pointer ${
+                          isVerifiedOwner ? '' : 'border-t border-neutral-100 dark:border-neutral-800'
+                        }`}
                       >
                         <LogOut className="w-4 h-4" />
                         <span>{tr('signOut')}</span>
@@ -1098,6 +1145,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
                   const res = await toggleSubscribe({ uid: channel.uid, name: channel.name, avatarUrl: channel.avatarUrl });
                   if (res) {
                     setServerSubCount(res.subscribersCount);
+                    setChannel((prev) =>
+                      prev ? { ...prev, subscribersCount: res.subscribersCount } : prev
+                    );
                   } else {
                     const stats = await fetchServerChannelSubStats(channel.uid);
                     setServerSubCount(stats.subscribersCount);
@@ -1485,6 +1535,15 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
           </div>
         )}
       </div>
+
+      {supportOpen && isVerifiedOwner && channel && user && (
+        <ChannelSupportChatModal
+          channel={channel}
+          userUid={user.uid}
+          lang={lang}
+          onClose={() => setSupportOpen(false)}
+        />
+      )}
     </div>
   );
 };

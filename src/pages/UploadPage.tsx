@@ -35,7 +35,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { doc, increment, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { collection, doc, getDocs, increment, limit, query, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import uploadEmptyState from '../assets/images/upload_empty_state_1798189640460.jpg';
 import { VerificationGate } from '../components/VerificationGate';
 import { useApp } from '../context/AppContext';
@@ -74,7 +74,7 @@ const MAX_TITLE_LEN = 100;
 const MAX_DESC_LEN = 3000;
 
 export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, onNavigate, onUploaded }) => {
-  const { lang, tr, user, isAdmin, phoneVerified, myChannel, openAuthModal, refreshVideos, notify } = useApp();
+  const { lang, tr, user, isAdmin, phoneVerified, myChannel, openAuthModal, refreshVideos, pushNotification, notify } = useApp();
   const isBn = lang === 'bn';
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -614,6 +614,25 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
             : 'Video flagged for admin safety review.',
           'info'
         );
+      }
+
+      if (finalVisibility === 'public' && !scheduledAt) {
+        void getDocs(query(collection(db, 'channels', user.uid, 'subscribers'), limit(50)))
+          .then((subSnap) => {
+            const link = isShort ? `/shorts?id=${videoId}` : `/watch/${videoId}`;
+            const notifTitle = `${channelName} uploaded: ${cleanTitle}`.slice(0, 140);
+            subSnap.docs.forEach((d) => {
+              const subUid = String(d.data().subUid || d.id);
+              if (subUid && subUid !== user.uid) {
+                void pushNotification(subUid, {
+                  type: 'upload',
+                  title: notifTitle,
+                  link,
+                });
+              }
+            });
+          })
+          .catch(() => {});
       }
 
       await refreshVideos();

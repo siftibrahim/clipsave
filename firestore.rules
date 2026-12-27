@@ -37,6 +37,13 @@ service cloud.firestore {
       );
     }
 
+    function isVerifiedChannelOwner(uid) {
+      return isVerified()
+        && isOwner(uid)
+        && exists(/databases/$(database)/documents/channels/$(uid))
+        && get(/databases/$(database)/documents/channels/$(uid)).data.verified == true;
+    }
+
     function isValidMediaUrl(val, maxLen) {
       return val is string && val.size() <= maxLen && (val == '' || val.matches('^/api/media/.*') || val.matches('^https?://.*') || val.matches('^/src/assets/.*'));
     }
@@ -402,6 +409,36 @@ service cloud.firestore {
         && (!('previousValue' in data) || (data.previousValue is string && data.previousValue.size() <= 500))
         && (!('newValue' in data) || (data.newValue is string && data.newValue.size() <= 500))
         && data.status in ['success', 'denied', 'failed']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSupportThread(data, channelUid) {
+      return data.keys().hasAll(['channelUid', 'channelName', 'lastMessageText', 'lastSenderRole', 'lastMessageAt', 'unreadByAdmin', 'unreadByChannel', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['channelUid', 'channelName', 'channelHandle', 'channelAvatar', 'lastMessageText', 'lastSenderRole', 'lastMessageAt', 'unreadByAdmin', 'unreadByChannel', 'status', 'createdAt', 'updatedAt'])
+        && data.channelUid is string && data.channelUid == channelUid && isValidId(data.channelUid)
+        && data.channelName is string && data.channelName.size() >= 1 && data.channelName.size() <= 80
+        && (!('channelHandle' in data) || (data.channelHandle is string && data.channelHandle.size() <= 40))
+        && (!('channelAvatar' in data) || isValidMediaUrl(data.channelAvatar, 500))
+        && data.lastMessageText is string && data.lastMessageText.size() <= 500
+        && data.lastSenderRole in ['channel', 'admin']
+        && data.lastMessageAt is timestamp
+        && data.unreadByAdmin is number && data.unreadByAdmin >= 0 && data.unreadByAdmin <= 10000
+        && data.unreadByChannel is number && data.unreadByChannel >= 0 && data.unreadByChannel <= 10000
+        && data.status in ['open', 'resolved']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupportMessage(data, msgId, channelUid) {
+      return data.keys().hasAll(['msgId', 'channelUid', 'senderUid', 'senderRole', 'senderName', 'text', 'createdAt'])
+        && data.keys().hasOnly(['msgId', 'channelUid', 'senderUid', 'senderRole', 'senderName', 'senderAvatar', 'text', 'createdAt'])
+        && data.msgId is string && data.msgId == msgId && isValidId(data.msgId)
+        && data.channelUid is string && data.channelUid == channelUid && isValidId(data.channelUid)
+        && data.senderUid is string && isValidId(data.senderUid)
+        && data.senderRole in ['channel', 'admin']
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80
+        && (!('senderAvatar' in data) || isValidMediaUrl(data.senderAvatar, 500))
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000
         && data.createdAt is timestamp;
     }
 
@@ -896,6 +933,61 @@ service cloud.firestore {
         && incoming().actorUid == request.auth.uid
         && incoming().createdAt == request.time;
       allow update, delete: if false;
+    }
+
+    // Verified Channel <-> Super Admin Live Support Chat
+    match /supportChats/{channelUid} {
+      allow get: if isValidId(channelUid) && (isAdmin() || isVerifiedChannelOwner(channelUid));
+      allow list: if isAdmin() || (
+        isVerified()
+        && resource.data.channelUid == request.auth.uid
+        && exists(/databases/$(database)/documents/channels/$(request.auth.uid))
+        && get(/databases/$(database)/documents/channels/$(request.auth.uid)).data.verified == true
+      );
+      allow create: if isValidId(channelUid)
+        && (isAdmin() || isVerifiedChannelOwner(channelUid))
+        && isValidSupportThread(incoming(), channelUid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().lastMessageAt == request.time
+        && (
+          (isVerifiedChannelOwner(channelUid) && incoming().lastSenderRole == 'channel' && incoming().unreadByChannel == 0 && incoming().unreadByAdmin == 1 && incoming().status == 'open') ||
+          (isAdmin() && incoming().lastSenderRole == 'admin' && incoming().unreadByAdmin == 0 && incoming().unreadByChannel == 1)
+        );
+      allow update: if isValidId(channelUid)
+        && (isAdmin() || isVerifiedChannelOwner(channelUid))
+        && isValidSupportThread(incoming(), channelUid)
+        && incoming().channelUid == existing().channelUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isVerifiedChannelOwner(channelUid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['channelName', 'channelHandle', 'channelAvatar', 'lastMessageText', 'lastSenderRole', 'lastMessageAt', 'unreadByAdmin', 'unreadByChannel', 'status', 'updatedAt'])
+            && incoming().unreadByChannel == 0
+            && (
+              (incoming().lastSenderRole == 'channel' && incoming().status == 'open' && incoming().lastMessageAt == request.time && incoming().unreadByAdmin >= existing().unreadByAdmin && incoming().unreadByAdmin <= existing().unreadByAdmin + 1) ||
+              (incoming().lastMessageAt == existing().lastMessageAt && incoming().lastMessageText == existing().lastMessageText && incoming().lastSenderRole == existing().lastSenderRole && incoming().unreadByAdmin == existing().unreadByAdmin && incoming().status == existing().status)
+            )
+          )
+        );
+      allow delete: if isValidId(channelUid) && isAdmin();
+
+      match /messages/{msgId} {
+        allow get: if isValidId(channelUid) && isValidId(msgId) && (isAdmin() || isVerifiedChannelOwner(channelUid));
+        allow list: if isValidId(channelUid) && (isAdmin() || isVerifiedChannelOwner(channelUid));
+        allow create: if isValidId(channelUid) && isValidId(msgId)
+          && isValidSupportMessage(incoming(), msgId, channelUid)
+          && incoming().senderUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && (
+            (isAdmin() && incoming().senderRole == 'admin') ||
+            (isVerifiedChannelOwner(channelUid) && incoming().senderRole == 'channel')
+          );
+        allow update: if false;
+        allow delete: if isValidId(channelUid) && isValidId(msgId) && isAdmin();
+      }
     }
   }
 }

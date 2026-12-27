@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { collection, getDocs, limit, orderBy, query } from 'firebase/firestore';
+import { collection, getDocs, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import {
   Activity,
   ArrowLeft,
@@ -16,6 +16,7 @@ import {
   LogOut,
   Megaphone,
   Menu,
+  MessageCircle,
   MessageSquare,
   Moon,
   Radio,
@@ -72,6 +73,7 @@ import { AdminMonetizationView } from '../components/admin/AdminMonetizationView
 import { AdminAdsView } from '../components/admin/AdminAdsView';
 import { AdminFinanceView } from '../components/admin/AdminFinanceView';
 import { AdminNotificationsView } from '../components/admin/AdminNotificationsView';
+import { AdminSupportView } from '../components/admin/AdminSupportView';
 import { AdminStaffView } from '../components/admin/AdminStaffView';
 import { AdminStorageServerView } from '../components/admin/AdminStorageServerView';
 import { AdminBackupsView } from '../components/admin/AdminBackupsView';
@@ -100,6 +102,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'ads', label: 'Advertisements', labelBn: 'বিজ্ঞাপন', icon: Megaphone, resource: 'advertisements', group: 'Revenue' },
   { key: 'finance', label: 'Finance & Payouts', labelBn: 'আর্থিক ও পেআউট', icon: Wallet, resource: 'payments', group: 'Revenue' },
   { key: 'notifications', label: 'Notifications', labelBn: 'নোটিফিকেশন', icon: Bell, resource: 'settings', group: 'Operations' },
+  { key: 'support', label: 'Support Chat', labelBn: 'সাপোর্ট চ্যাট', icon: MessageCircle, resource: 'dashboard', group: 'Operations' },
   { key: 'staff', label: 'Admins & RBAC', labelBn: 'অ্যাডমিন ও RBAC', icon: UserCog, resource: 'settings', group: 'System' },
   { key: 'storage', label: 'Storage & Server', labelBn: 'স্টোরেজ ও সার্ভার', icon: HardDrive, resource: 'settings', group: 'System' },
   { key: 'backups', label: 'Backups & Restore', labelBn: 'ব্যাকআপ ও রিস্টোর', icon: DatabaseBackup, resource: 'settings', group: 'System' },
@@ -153,8 +156,32 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
   const [monetizationApps, setMonetizationApps] = useState<MonetizationApp[]>([]);
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
   const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
+  const [supportUnread, setSupportUnread] = useState(0);
 
   const adminToken = superAdminSession?.token;
+
+  useEffect(() => {
+    if (!isFirebaseAdmin) {
+      setSupportUnread(0);
+      return;
+    }
+    const q = query(collection(db, 'supportChats'), limit(100));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        let total = 0;
+        for (const d of snap.docs) {
+          const u = Number(d.data().unreadByAdmin || 0);
+          if (u > 0) total += u;
+        }
+        setSupportUnread(total);
+      },
+      () => {
+        setSupportUnread(0);
+      },
+    );
+    return () => unsub();
+  }, [isFirebaseAdmin]);
 
   const loadServerData = useCallback(async () => {
     if (!isAdmin) return;
@@ -860,7 +887,12 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
                   >
                     <Icon className="w-4 h-4 shrink-0" />
                     {(!collapsed || isMobile) && (
-                      <span className="truncate">{lang === 'bn' ? item.labelBn : item.label}</span>
+                      <span className="truncate flex-1 text-left">{lang === 'bn' ? item.labelBn : item.label}</span>
+                    )}
+                    {item.key === 'support' && supportUnread > 0 && (
+                      <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                        {supportUnread}
+                      </span>
                     )}
                   </button>
                 );
@@ -1094,6 +1126,12 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
               channels={mergedChannels}
               announcements={announcements}
               onRefresh={() => void refreshAll()}
+            />
+          ) : section === 'support' ? (
+            <AdminSupportView
+              {...commonProps}
+              channels={mergedChannels}
+              onSignInGoogleAdmin={() => void signInGoogle()}
             />
           ) : section === 'staff' ? (
             <AdminStaffView {...commonProps} />

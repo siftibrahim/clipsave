@@ -18,16 +18,23 @@ const ROOT_DIR = path.basename(__dirname) === 'dist' ? path.resolve(__dirname, '
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-// Load Firebase projectId & public Web API key from firebase-applet-config.json
+// Load Firebase projectId, databaseId & public Web API key from firebase-applet-config.json
 let FIREBASE_PROJECT_ID = '';
+let FIREBASE_DATABASE_ID = '(default)';
 let FIREBASE_WEB_API_KEY = '';
 try {
   const cfgPath = path.resolve(ROOT_DIR, 'firebase-applet-config.json');
-  const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string; apiKey?: string };
+  const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+    projectId?: string;
+    firestoreDatabaseId?: string;
+    apiKey?: string;
+  };
   FIREBASE_PROJECT_ID = String(raw.projectId || '').trim();
+  FIREBASE_DATABASE_ID = String(raw.firestoreDatabaseId || '(default)').trim() || '(default)';
   FIREBASE_WEB_API_KEY = String(raw.apiKey || '').trim();
 } catch {
   FIREBASE_PROJECT_ID = String(process.env.FIREBASE_PROJECT_ID || '').trim();
+  FIREBASE_DATABASE_ID = String(process.env.FIREBASE_DATABASE_ID || '(default)').trim() || '(default)';
   FIREBASE_WEB_API_KEY = String(process.env.FIREBASE_WEB_API_KEY || '').trim();
 }
 
@@ -2140,9 +2147,127 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(ROOT_DIR, 'dist');
+    const indexPath = path.resolve(distDir, 'index.html');
+    const cachedIndexHtml = fs.existsSync(indexPath) ? fs.readFileSync(indexPath, 'utf8') : '';
+
+    const escapeHtml = (input: string) =>
+      input
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+    const toAbsImageUrl = (rawUrl: string, origin: string) => {
+      const clean = rawUrl.trim();
+      if (!clean) return '';
+      if (/^https?:\/\//i.test(clean)) return clean;
+      if (clean.startsWith('/api/media/') || clean.startsWith('/')) return `${origin}${clean}`;
+      return '';
+    };
+
+    const fetchPublicDocFields = async (col: 'videos' | 'channels', docId: string) => {
+      if (!FIREBASE_PROJECT_ID || !/^[a-zA-Z0-9_-]{1,128}$/.test(docId)) return null;
+      try {
+        const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIREBASE_PROJECT_ID)}/databases/${encodeURIComponent(FIREBASE_DATABASE_ID)}/documents/${col}/${encodeURIComponent(docId)}`;
+        const resp = await fetch(url, { signal: AbortSignal.timeout(2200) });
+        if (!resp.ok) return null;
+        const json = (await resp.json()) as { fields?: Record<string, { stringValue?: string; booleanValue?: boolean }> };
+        return json.fields || null;
+      } catch {
+        return null;
+      }
+    };
+
+    const injectMetaTags = (
+      html: string,
+      meta: { title: string; description: string; image?: string; url: string; type?: string }
+    ) => {
+      const safeTitle = escapeHtml(meta.title.slice(0, 140));
+      const safeDesc = escapeHtml(meta.description.slice(0, 260));
+      const safeUrl = escapeHtml(meta.url);
+      const safeType = escapeHtml(meta.type || 'website');
+      const safeImage = meta.image ? escapeHtml(meta.image) : '';
+
+      let out = html
+        .replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`)
+        .replace(/<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i, `<meta name="description" content="${safeDesc}" />`)
+        .replace(/<meta\s+property="og:type"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:type" content="${safeType}" />`)
+        .replace(/<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:title" content="${safeTitle}" />`)
+        .replace(/<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:description" content="${safeDesc}" />`)
+        .replace(/<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i, `<meta name="twitter:title" content="${safeTitle}" />`)
+        .replace(/<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i, `<meta name="twitter:description" content="${safeDesc}" />`);
+
+      const extraTags = [
+        `<meta property="og:url" content="${safeUrl}" />`,
+        safeImage ? `<meta property="og:image" content="${safeImage}" />` : '',
+        safeImage ? `<meta name="twitter:image" content="${safeImage}" />` : '',
+      ]
+        .filter(Boolean)
+        .join('\n    ');
+
+      return out.replace('</head>', `    ${extraTags}\n  </head>`);
+    };
+
     app.use(express.static(distDir, { index: false }));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.resolve(distDir, 'index.html'));
+    app.get('*', async (req, res) => {
+      if (!cachedIndexHtml) {
+        res.sendFile(indexPath);
+        return;
+      }
+
+      const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+      const host = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
+      const origin = host ? `${proto}://${host}` : '';
+      const pageUrl = `${origin}${req.originalUrl || req.path || '/'}`;
+
+      const watchMatch = /^\/watch\/([^/]+)/.exec(req.path || '');
+      const channelMatch = /^\/channel\/([^/]+)/.exec(req.path || '');
+      const shortId = req.path === '/shorts' && typeof req.query.id === 'string' ? req.query.id : '';
+      const targetVideoId = watchMatch ? decodeURIComponent(watchMatch[1]) : shortId;
+
+      if (targetVideoId && /^[a-zA-Z0-9_-]{1,128}$/.test(targetVideoId)) {
+        const fields = await fetchPublicDocFields('videos', targetVideoId);
+        const vis = fields?.visibility?.stringValue || '';
+        if (fields && (vis === 'public' || vis === 'unlisted')) {
+          const vTitle = fields.title?.stringValue || 'ClipSave Video';
+          const vChannel = fields.channelName?.stringValue || 'ClipSave';
+          const vDesc = (fields.description?.stringValue || `Watch ${vTitle} by ${vChannel} on ClipSave.`).replace(/\s+/g, ' ').trim();
+          const vThumb = toAbsImageUrl(fields.thumbnailUrl?.stringValue || '', origin);
+          res.type('html').send(
+            injectMetaTags(cachedIndexHtml, {
+              title: `${vTitle} – ${vChannel} | ClipSave`,
+              description: vDesc,
+              image: vThumb,
+              url: pageUrl,
+              type: 'video.other',
+            })
+          );
+          return;
+        }
+      } else if (channelMatch) {
+        const chUid = decodeURIComponent(channelMatch[1]);
+        if (/^[a-zA-Z0-9_-]{1,128}$/.test(chUid)) {
+          const fields = await fetchPublicDocFields('channels', chUid);
+          if (fields && fields.verified?.booleanValue === true) {
+            const cName = fields.name?.stringValue || 'ClipSave Channel';
+            const cDesc = (fields.description?.stringValue || `Watch videos from ${cName} on ClipSave.`).replace(/\s+/g, ' ').trim();
+            const cAvatar = toAbsImageUrl(fields.bannerUrl?.stringValue || fields.avatarUrl?.stringValue || '', origin);
+            res.type('html').send(
+              injectMetaTags(cachedIndexHtml, {
+                title: `${cName} – ClipSave`,
+                description: cDesc,
+                image: cAvatar,
+                url: pageUrl,
+                type: 'profile',
+              })
+            );
+            return;
+          }
+        }
+      }
+
+      res.sendFile(indexPath);
     });
   }
 

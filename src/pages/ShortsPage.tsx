@@ -27,12 +27,13 @@ import {
   collection,
   doc,
   getDoc,
-  getDocs,
   increment,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
   writeBatch,
 } from 'firebase/firestore';
 import { useApp } from '../context/AppContext';
@@ -104,7 +105,11 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
   const [comments, setComments] = useState<VideoComment[]>([]);
   const [commentText, setCommentText] = useState('');
   const [postingComment, setPostingComment] = useState(false);
+  const [commentDeltaMap, setCommentDeltaMap] = useState<Record<string, number>>({});
   const [metaMap, setMetaMap] = useState<Record<string, { filterPreset?: string; overlayText?: string }>>({});
+  const fsCommentsRef = useRef<VideoComment[]>([]);
+  const srvCommentsRef = useRef<VideoComment[]>([]);
+  const commentInputRef = useRef<HTMLInputElement | null>(null);
 
   const videoRefs = useRef<(HTMLVideoElement | null)[]>([]);
   const hideTimerRef = useRef<number | null>(null);
@@ -241,19 +246,36 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
     if (!commentsOpen || !current) return;
     let active = true;
     const vid = current.videoId;
-    Promise.all([
-      getDocs(query(collection(db, 'videos', vid, 'comments'), orderBy('createdAt', 'desc'))).catch(() => null),
-      fetchServerComments(vid),
-    ]).then(([snap, srvList]) => {
-      if (!active) return;
+    fsCommentsRef.current = [];
+    srvCommentsRef.current = [];
+    setComments([]);
+
+    const syncMerged = () => {
       const merged = new Map<string, VideoComment>();
-      if (snap) {
-        snap.docs.forEach((d) => {
+      fsCommentsRef.current.forEach((c) => merged.set(c.commentId, c));
+      srvCommentsRef.current.forEach((c) => {
+        if (!merged.has(c.commentId)) merged.set(c.commentId, c);
+      });
+      setComments(Array.from(merged.values()).sort((a, b) => b.createdAtMs - a.createdAtMs));
+    };
+
+    void fetchServerComments(vid).then((srvList) => {
+      if (!active) return;
+      srvCommentsRef.current = srvList;
+      syncMerged();
+    });
+
+    const unsub = onSnapshot(
+      query(collection(db, 'videos', vid, 'comments'), orderBy('createdAt', 'desc')),
+      (snap) => {
+        if (!active) return;
+        fsCommentsRef.current = snap.docs.map((d) => {
           const x = d.data() as Record<string, unknown>;
           const id = String(x.commentId || d.id);
-          merged.set(id, {
+          return {
             commentId: id,
             videoId: vid,
+            parentId: x.parentId ? String(x.parentId) : undefined,
             authorUid: String(x.authorUid || ''),
             authorName: String(x.authorName || 'User'),
             authorAvatar: x.authorAvatar ? String(x.authorAvatar) : undefined,
@@ -267,16 +289,20 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
                 ? (x.createdAt as { toMillis: () => number }).toMillis()
                 : Date.now(),
             updatedAtMs: Date.now(),
-          });
+          };
         });
+        syncMerged();
+      },
+      () => {
+        // Keep server comments visible if Firestore listener is offline
       }
-      srvList.forEach((c) => merged.set(c.commentId, c));
-      setComments(Array.from(merged.values()).sort((a, b) => b.createdAtMs - a.createdAtMs));
-    });
+    );
+
     return () => {
       active = false;
+      unsub();
     };
-  }, [commentsOpen, current]);
+  }, [commentsOpen, current?.videoId]);
 
   const handleReact = async (video: VideoRecord, kind: 'like' | 'dislike') => {
     if (!user) {
@@ -323,33 +349,65 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
       openAuthModal();
       return;
     }
-    const text = commentText.trim();
+    if (!user.emailVerified) {
+      notify(isBn ? 'কমেন্ট করার আগে ইমেইল ভেরিফাই করুন।' : 'Please verify your email before posting a comment.', 'info');
+      return;
+    }
+    const text = commentText.trim().slice(0, 1000);
     if (!text) return;
     setPostingComment(true);
     try {
       const commentId = `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-      const authorName = (myChannel?.name || user.displayName || 'Creator').slice(0, 80);
-      const authorAvatar = (myChannel?.avatarUrl || user.photoURL || '').slice(0, 500);
-      const saved = await postServerComment(current.videoId, {
-        commentId,
-        authorName,
-        authorAvatar,
-        text: text.slice(0, 1000),
-      });
-      setComments((prev) => [saved, ...prev.filter((c) => c.commentId !== saved.commentId)]);
-      setCommentText('');
-      void setDoc(doc(db, 'videos', current.videoId, 'comments', commentId), {
+      const authorName = (myChannel?.name || user.displayName || 'Creator').trim().slice(0, 80) || 'Creator';
+      const rawAvatar = (myChannel?.avatarUrl || user.photoURL || '').trim().slice(0, 500);
+      const authorAvatar = /^(?:\/api\/media\/|https?:\/\/|\/src\/assets\/)/.test(rawAvatar) ? rawAvatar : '';
+
+      // Persist permanently in Firebase Firestore first so Shorts comments always work & never disappear
+      await setDoc(doc(db, 'videos', current.videoId, 'comments', commentId), {
         commentId,
         videoId: current.videoId,
         authorUid: user.uid,
         authorName,
         authorAvatar,
-        text: text.slice(0, 1000),
+        text,
         likesCount: 0,
         hearted: false,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
+      });
+
+      const saved: VideoComment = {
+        commentId,
+        videoId: current.videoId,
+        authorUid: user.uid,
+        authorName,
+        authorAvatar: authorAvatar || undefined,
+        text,
+        likesCount: 0,
+        hearted: false,
+        createdAtMs: Date.now(),
+        updatedAtMs: Date.now(),
+      };
+      fsCommentsRef.current = [saved, ...fsCommentsRef.current.filter((c) => c.commentId !== commentId)];
+      setComments((prev) => [saved, ...prev.filter((c) => c.commentId !== commentId)]);
+      setCommentDeltaMap((prev) => ({
+        ...prev,
+        [current.videoId]: (prev[current.videoId] || 0) + 1,
+      }));
+      setCommentText('');
+
+      // Update comment count and server mirror best-effort
+      void updateDoc(doc(db, 'videos', current.videoId), {
+        commentsCount: increment(1),
+        updatedAt: serverTimestamp(),
       }).catch(() => {});
+      void postServerComment(current.videoId, {
+        commentId,
+        authorName,
+        authorAvatar,
+        text,
+      }).catch(() => {});
+
       notify(isBn ? 'কমেন্ট পোস্ট হয়েছে!' : 'Comment posted!', 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not post comment.', 'error');
@@ -431,9 +489,10 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
 
   const displayLikes = current ? Math.max(0, (current.likesCount || 0) + (likeDeltaMap[current.videoId] || 0)) : 0;
   const displayComments = current
-    ? commentsOpen
-      ? Math.max(current.commentsCount, comments.length)
-      : current.commentsCount
+    ? Math.max(
+        (current.commentsCount || 0) + (commentDeltaMap[current.videoId] || 0),
+        commentsOpen ? comments.length : 0
+      )
     : 0;
   const saved = current ? isSaved(current.videoId) : false;
   const liked = current ? reactionMap[current.videoId] === 'like' : false;
@@ -887,48 +946,85 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
 
         {/* Comments Drawer */}
         {commentsOpen && current && (
-          <div className="absolute inset-x-0 bottom-0 h-[62%] bg-[#161616] rounded-t-2xl flex flex-col z-40 border-t border-neutral-800">
-            <div className="flex items-center justify-between px-4 py-3 border-b border-neutral-800">
-              <span className="font-semibold text-sm">
-                {tr('comments')} {displayComments > 0 ? `(${formatCompactNumber(displayComments)})` : ''}
-              </span>
-              <button
-                type="button"
-                onClick={() => setCommentsOpen(false)}
-                className="w-8 h-8 rounded-full hover:bg-neutral-800 flex items-center justify-center cursor-pointer"
+          <>
+            <div
+              className="fixed inset-0 bg-black/50 z-50 md:absolute"
+              onClick={(e) => {
+                e.stopPropagation();
+                setCommentsOpen(false);
+              }}
+            />
+            <div
+              onClick={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              onTouchEnd={(e) => e.stopPropagation()}
+              onWheel={(e) => e.stopPropagation()}
+              className="fixed inset-x-0 bottom-0 h-[68dvh] max-h-[68dvh] md:absolute md:h-[62%] bg-[#161616] rounded-t-2xl flex flex-col z-50 border-t border-neutral-800 pb-safe"
+            >
+              <div className="flex items-center justify-between px-4 py-3 border-b border-neutral-800 shrink-0">
+                <span className="font-semibold text-sm text-white">
+                  {tr('comments')} {displayComments > 0 ? `(${formatCompactNumber(displayComments)})` : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCommentsOpen(false)}
+                  className="w-8 h-8 rounded-full hover:bg-neutral-800 flex items-center justify-center cursor-pointer text-white"
+                  aria-label="Close comments"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto p-4 space-y-3">
+                {comments.length === 0 ? (
+                  <p className="text-xs text-neutral-400 text-center py-6">{tr('noComments')}</p>
+                ) : (
+                  comments.map((c) => (
+                    <div key={c.commentId} className="flex items-start gap-2.5">
+                      <div className="w-7 h-7 rounded-full overflow-hidden bg-neutral-700 text-white text-xs font-bold flex items-center justify-center shrink-0">
+                        {c.authorAvatar ? (
+                          <img src={c.authorAvatar} alt={c.authorName} className="w-full h-full object-cover" />
+                        ) : (
+                          c.authorName.charAt(0).toUpperCase()
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <p className="text-xs font-semibold text-neutral-300 truncate">{c.authorName}</p>
+                        <p className="text-sm text-white whitespace-pre-wrap break-words">{c.text}</p>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+              <form
+                onSubmit={handlePostComment}
+                className="p-3 border-t border-neutral-800 flex items-center gap-2 shrink-0 bg-[#161616]"
               >
-                <X className="w-4 h-4" />
-              </button>
+                <input
+                  ref={commentInputRef}
+                  type="text"
+                  value={commentText}
+                  onChange={(e) => setCommentText(e.target.value)}
+                  onFocus={() => {
+                    if (!user) {
+                      commentInputRef.current?.blur();
+                      openAuthModal();
+                    }
+                  }}
+                  maxLength={1000}
+                  placeholder={user ? tr('addComment') : isBn ? 'কমেন্ট করতে লগইন করুন…' : 'Sign in to comment…'}
+                  className="flex-1 h-10 px-3.5 rounded-full bg-neutral-900 text-sm text-white placeholder:text-neutral-500 select-text focus:outline-none focus:ring-1 focus:ring-rose-500"
+                />
+                <button
+                  type="submit"
+                  disabled={postingComment || (Boolean(user) && !commentText.trim())}
+                  className="w-10 h-10 rounded-full bg-rose-600 hover:bg-rose-700 text-white flex items-center justify-center disabled:opacity-50 cursor-pointer shrink-0"
+                  aria-label="Post comment"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              </form>
             </div>
-            <div className="flex-1 overflow-y-auto p-4 space-y-3">
-              {comments.length === 0 ? (
-                <p className="text-xs text-neutral-400 text-center py-6">{tr('noComments')}</p>
-              ) : (
-                comments.map((c) => (
-                  <div key={c.commentId} className="space-y-0.5">
-                    <p className="text-xs font-semibold text-neutral-300">{c.authorName}</p>
-                    <p className="text-sm text-white">{c.text}</p>
-                  </div>
-                ))
-              )}
-            </div>
-            <form onSubmit={handlePostComment} className="p-3 border-t border-neutral-800 flex items-center gap-2">
-              <input
-                type="text"
-                value={commentText}
-                onChange={(e) => setCommentText(e.target.value)}
-                placeholder={tr('addComment')}
-                className="flex-1 h-10 px-3.5 rounded-full bg-neutral-900 text-sm text-white placeholder:text-neutral-500 focus:outline-none focus:ring-1 focus:ring-rose-500"
-              />
-              <button
-                type="submit"
-                disabled={postingComment}
-                className="w-10 h-10 rounded-full bg-rose-600 flex items-center justify-center disabled:opacity-60 cursor-pointer shrink-0"
-              >
-                <Send className="w-4 h-4" />
-              </button>
-            </form>
-          </div>
+          </>
         )}
       </div>
 

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Bell,
+  BellRing,
   Bookmark,
   CheckCheck,
   Clapperboard,
@@ -57,6 +58,9 @@ export const AppShell: React.FC<AppShellProps> = ({
     notifications,
     unreadNotifications,
     markAllNotificationsRead,
+    browserNotifPermission,
+    browserNotifEnabled,
+    requestBrowserNotifications,
   } = useApp();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [searchInput, setSearchInput] = useState('');
@@ -200,18 +204,43 @@ export const AppShell: React.FC<AppShellProps> = ({
                     <>
                       <div className="fixed inset-0 z-40" onClick={() => setNotifOpen(false)} />
                       <div className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-24px)] z-50 rounded-2xl bg-white dark:bg-[#181818] border border-neutral-200 dark:border-neutral-800 shadow-2xl overflow-hidden">
-                        <div className="flex items-center justify-between px-4 py-3 border-b border-neutral-200 dark:border-neutral-800">
+                        <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-neutral-200 dark:border-neutral-800">
                           <span className="font-semibold text-sm">{tr('notifications')}</span>
-                          {unreadNotifications > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => void markAllNotificationsRead()}
-                              className="inline-flex items-center gap-1 text-xs text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
-                            >
-                              <CheckCheck className="w-3.5 h-3.5" />
-                              {tr('markAllRead')}
-                            </button>
-                          )}
+                          <div className="flex items-center gap-2">
+                            {browserNotifPermission !== 'unsupported' && (
+                              <button
+                                type="button"
+                                onClick={() => void requestBrowserNotifications()}
+                                title={
+                                  browserNotifPermission === 'granted' && browserNotifEnabled
+                                    ? lang === 'bn' ? 'ব্রাউজার নোটিফিকেশন চালু আছে' : 'Push alerts on'
+                                    : lang === 'bn' ? 'ব্রাউজার নোটিফিকেশন চালু করুন' : 'Enable push alerts'
+                                }
+                                className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                                  browserNotifPermission === 'granted' && browserNotifEnabled
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-700'
+                                }`}
+                              >
+                                <BellRing className="w-3 h-3" />
+                                <span>
+                                  {browserNotifPermission === 'granted' && browserNotifEnabled
+                                    ? lang === 'bn' ? 'চালু' : 'On'
+                                    : lang === 'bn' ? 'পুশ' : 'Push'}
+                                </span>
+                              </button>
+                            )}
+                            {unreadNotifications > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => void markAllNotificationsRead()}
+                                className="inline-flex items-center gap-1 text-xs text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                              >
+                                <CheckCheck className="w-3.5 h-3.5" />
+                                {tr('markAllRead')}
+                              </button>
+                            )}
+                          </div>
                         </div>
                         <div className="max-h-80 overflow-y-auto divide-y divide-neutral-100 dark:divide-neutral-800/70">
                           {notifications.length === 0 ? (

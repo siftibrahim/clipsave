@@ -3,6 +3,7 @@ import { Wrench } from 'lucide-react';
 import { AnnouncementVideoModal } from './components/AnnouncementVideoModal';
 import { AppShell } from './components/AppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { MiniPlayer } from './components/MiniPlayer';
 import { AppProvider, useApp } from './context/AppContext';
 import { AdminPage } from './pages/AdminPage';
 import { ChannelPage } from './pages/ChannelPage';
@@ -26,7 +27,7 @@ function parseLocation() {
 }
 
 function ClipSaveRouter() {
-  const { settings, isAdmin, superAdminRedirectPending, consumeSuperAdminRedirect, tr } = useApp();
+  const { settings, isAdmin, superAdminRedirectPending, consumeSuperAdminRedirect, miniPlayer, closeMiniPlayer, tr } = useApp();
   const [loc, setLoc] = useState(parseLocation);
 
   useEffect(() => {
@@ -50,6 +51,17 @@ function ClipSaveRouter() {
       navigate('/admin');
     }
   }, [superAdminRedirectPending, consumeSuperAdminRedirect, navigate]);
+
+  useEffect(() => {
+    const onCustomNav = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      if (typeof detail === 'string' && detail.startsWith('/')) {
+        navigate(detail);
+      }
+    };
+    window.addEventListener('clipsave:navigate', onCustomNav);
+    return () => window.removeEventListener('clipsave:navigate', onCustomNav);
+  }, [navigate]);
 
   const isPublicProtectedRoute =
     !loc.pathname.startsWith('/admin') &&
@@ -209,6 +221,19 @@ function ClipSaveRouter() {
     >
       {content}
       <AnnouncementVideoModal currentPath={loc.pathname} onNavigate={navigate} />
+      {miniPlayer && (
+        <MiniPlayer
+          video={miniPlayer.video}
+          startAtSec={miniPlayer.startAtSec}
+          currentPath={loc.pathname}
+          onExpand={(videoId, sec) => {
+            closeMiniPlayer();
+            const qs = sec > 2 ? `?t=${Math.floor(sec)}` : '';
+            navigate(`/watch/${encodeURIComponent(videoId)}${qs}`);
+          }}
+          onClose={closeMiniPlayer}
+        />
+      )}
     </AppShell>
   );
 }

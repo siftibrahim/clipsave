@@ -86,9 +86,16 @@ export const SearchPage: React.FC<SearchPageProps> = ({ queryText, onNavigate, o
   }, [queryText]);
 
   const q = queryText.trim().replace(/\s+/g, ' ').toLowerCase();
+  const isHashtagQuery = q.startsWith('#') && q.length > 1;
+  const tagNeedle = isHashtagQuery ? q.slice(1) : q;
+  const activeFilterCount =
+    (typeFilter !== 'all' ? 1 : 0) +
+    (dateFilter !== 'any' ? 1 : 0) +
+    (durationFilter !== 'any' ? 1 : 0) +
+    (sortBy !== 'relevance' ? 1 : 0);
 
   const matchedChannels = useMemo(() => {
-    if (!q || (typeFilter !== 'all' && typeFilter !== 'channels')) return [];
+    if (!q || isHashtagQuery || (typeFilter !== 'all' && typeFilter !== 'channels')) return [];
     const scored = channels
       .map((c) => {
         const name = (c.name || '').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -104,7 +111,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({ queryText, onNavigate, o
       .filter((item) => item.score > 0)
       .sort((a, b) => b.score - a.score || b.channel.subscribersCount - a.channel.subscribersCount);
     return scored.map((item) => item.channel);
-  }, [channels, q, typeFilter]);
+  }, [channels, isHashtagQuery, q, typeFilter]);
 
   const matchedVideos = useMemo(() => {
     if (!q || typeFilter === 'channels') return [];
@@ -112,8 +119,15 @@ export const SearchPage: React.FC<SearchPageProps> = ({ queryText, onNavigate, o
     const list = videos.filter((v) => {
       if (typeFilter === 'shorts' && !v.isShort) return false;
       if (typeFilter === 'videos' && v.isShort) return false;
-      const hay = `${v.title} ${v.description} ${v.channelName} ${v.category} ${v.tags.join(' ')}`.toLowerCase();
-      if (!hay.includes(q)) return false;
+      if (isHashtagQuery) {
+        const tagsLower = v.tags.map((t) => t.trim().toLowerCase().replace(/^#/, ''));
+        const inTags = tagsLower.some((t) => t === tagNeedle || t.includes(tagNeedle));
+        const inText = `${v.title} ${v.description}`.toLowerCase().includes(q);
+        if (!inTags && !inText) return false;
+      } else {
+        const hay = `${v.title} ${v.description} ${v.channelName} ${v.category} ${v.tags.join(' ')}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
 
       if (dateFilter === 'day' && now - v.createdAtMs > 86_400_000) return false;
       if (dateFilter === 'week' && now - v.createdAtMs > 7 * 86_400_000) return false;
@@ -128,7 +142,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({ queryText, onNavigate, o
     if (sortBy === 'views') return [...list].sort((a, b) => b.views - a.views);
     if (sortBy === 'latest') return [...list].sort((a, b) => b.createdAtMs - a.createdAtMs);
     return list;
-  }, [dateFilter, durationFilter, q, sortBy, typeFilter, videos]);
+  }, [dateFilter, durationFilter, isHashtagQuery, q, sortBy, tagNeedle, typeFilter, videos]);
 
   const trendingTerms = useMemo(() => {
     const counts = new Map<string, number>();
@@ -151,14 +165,39 @@ export const SearchPage: React.FC<SearchPageProps> = ({ queryText, onNavigate, o
           <Search className="w-5 h-5 text-rose-600" />
           {queryText ? `${tr('searchTitle')}: "${queryText}"` : tr('searchTitle')}
         </h1>
-        <button
-          type="button"
-          onClick={() => setShowFilters((v) => !v)}
-          className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-xs font-semibold cursor-pointer"
-        >
-          <SlidersHorizontal className="w-3.5 h-3.5" />
-          Filters
-        </button>
+        <div className="flex items-center gap-2">
+          {activeFilterCount > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setTypeFilter('all');
+                setDateFilter('any');
+                setDurationFilter('any');
+                setSortBy('relevance');
+              }}
+              className="h-9 px-3 rounded-full text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+            >
+              {lang === 'bn' ? 'রিসেট' : 'Reset'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowFilters((v) => !v)}
+            className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-semibold cursor-pointer ${
+              activeFilterCount > 0
+                ? 'bg-neutral-900 dark:bg-white text-white dark:text-neutral-950'
+                : 'bg-neutral-100 dark:bg-neutral-800'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>{lang === 'bn' ? 'ফিল্টার' : 'Filters'}</span>
+            {activeFilterCount > 0 && (
+              <span className="min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">
+                {activeFilterCount}
+              </span>
+            )}
+          </button>
+        </div>
       </div>
 
       {showFilters && (
@@ -242,7 +281,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({ queryText, onNavigate, o
                   <button
                     key={term}
                     type="button"
-                    onClick={() => onSearchSubmit(term)}
+                    onClick={() => onSearchSubmit(`#${term}`)}
                     className="h-8 px-3 rounded-lg bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 text-xs font-semibold cursor-pointer"
                   >
                     #{term}

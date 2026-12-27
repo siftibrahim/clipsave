@@ -153,8 +153,10 @@ interface AppContextValue {
 
   subscriptions: SubscriptionEntry[];
   isSubscribed: (channelUid: string) => boolean;
-  toggleSubscribe: (channel: { uid: string; name: string; avatarUrl?: string }) => Promise<void>;
+  toggleSubscribe: (channel: { uid: string; name: string; avatarUrl?: string }) => Promise<{ subscribed: boolean; subscribersCount: number } | null>;
   updateSubscriptionNotifyMode: (channelUid: string, mode: NotifyMode) => Promise<void>;
+  verifiedChannelUids: Set<string>;
+  isChannelVerified: (uid: string) => boolean;
 
   notifications: NotificationItem[];
   unreadNotifications: number;
@@ -338,6 +340,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [maskedPhone, setMaskedPhone] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const pendingRegistrationRef = useRef<{ channelName: string } | null>(null);
+  const authSeqRef = useRef(0);
+  const [verifiedChannelUids, setVerifiedChannelUids] = useState<Set<string>>(() => new Set());
+  const isChannelVerified = useCallback(
+    (uid: string) => Boolean(uid && verifiedChannelUids.has(uid)),
+    [verifiedChannelUids]
+  );
 
   const isAdmin = useMemo(
     () => isFirebaseAdmin || Boolean(superAdminSession && superAdminSession.expiresAt > Date.now()),
@@ -466,6 +474,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }));
       })
       .catch(() => {});
+
+    fetch('/api/public/channels')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { channels?: { uid?: string; verified?: boolean }[] } | null) => {
+        if (!data || !Array.isArray(data.channels)) return;
+        const next = new Set<string>();
+        data.channels.forEach((c) => {
+          if (c.uid && c.verified === true) next.add(String(c.uid));
+        });
+        setVerifiedChannelUids(next);
+      })
+      .catch(() => {});
+  }, []);
+
+  const dedupeVideos = useCallback((list: VideoRecord[]): VideoRecord[] => {
+    const seenIds = new Set<string>();
+    const seenFileIds = new Set<string>();
+    const out: VideoRecord[] = [];
+    for (const v of list) {
+      if (!v.videoId || seenIds.has(v.videoId)) continue;
+      if (v.videoFileId && seenFileIds.has(v.videoFileId)) continue;
+      seenIds.add(v.videoId);
+      if (v.videoFileId) seenFileIds.add(v.videoFileId);
+      out.push(v);
+    }
+    return out;
   }, []);
 
   const refreshVideos = useCallback(async () => {
@@ -479,18 +513,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       const snap = await getDocs(q);
       setVideos(
-        snap.docs
-          .map((d) => mapVideoDoc(d.id, d.data() as Record<string, unknown>))
-          .filter((v) => v.visibility === 'public' && !v.softDeleted)
+        dedupeVideos(
+          snap.docs
+            .map((d) => mapVideoDoc(d.id, d.data() as Record<string, unknown>))
+            .filter((v) => v.visibility === 'public' && !v.softDeleted)
+        )
       );
     } catch {
       try {
         const q2 = query(collection(db, 'videos'), where('visibility', '==', 'public'), limit(80));
         const snap2 = await getDocs(q2);
-        const list = snap2.docs
-          .map((d) => mapVideoDoc(d.id, d.data() as Record<string, unknown>))
-          .filter((v) => v.visibility === 'public' && !v.softDeleted)
-          .sort((a, b) => b.createdAtMs - a.createdAtMs);
+        const list = dedupeVideos(
+          snap2.docs
+            .map((d) => mapVideoDoc(d.id, d.data() as Record<string, unknown>))
+            .filter((v) => v.visibility === 'public' && !v.softDeleted)
+            .sort((a, b) => b.createdAtMs - a.createdAtMs)
+        );
         setVideos(list);
       } catch (err) {
         console.error('Could not load videos:', err);
@@ -499,7 +537,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } finally {
       setVideosLoading(false);
     }
-  }, []);
+  }, [dedupeVideos]);
 
   const refreshLiveStreams = useCallback(async () => {
     try {
@@ -614,8 +652,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Auth listener + profile/channel hydration
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      const seq = ++authSeqRef.current;
       setUser(fbUser);
       if (!fbUser) {
+        lastDirSyncKeyRef.current = '';
         setProfile(null);
         setMyChannel(null);
         setIsFirebaseAdmin(false);
@@ -624,6 +664,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSavedVideos([]);
         setWatchHistory([]);
         setSubscriptions([]);
+        setNotifications([]);
         setAuthReady(true);
         void refreshPlaylists();
         return;
@@ -635,11 +676,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!allowAdmin && fbUser.emailVerified) {
         try {
           const adminSnap = await getDoc(doc(db, 'admins', fbUser.uid));
+          if (authSeqRef.current !== seq) return;
           if (adminSnap.exists()) allowAdmin = true;
         } catch {
           // ignore
         }
       }
+      if (authSeqRef.current !== seq) return;
       setIsFirebaseAdmin(allowAdmin);
 
       // Fetch server-verified mobile number status
@@ -650,10 +693,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         )
         .then((r) => (r.ok ? r.json() : null))
         .then((d: { phoneVerified?: boolean; maskedPhone?: string | null } | null) => {
+          if (authSeqRef.current !== seq) return;
           setPhoneVerified(Boolean(d?.phoneVerified));
           setMaskedPhone(d?.maskedPhone || null);
         })
         .catch(() => {
+          if (authSeqRef.current !== seq) return;
           setPhoneVerified(false);
           setMaskedPhone(null);
         });
@@ -665,8 +710,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         const userRef = doc(db, 'users', fbUser.uid);
         const userSnap = await getDoc(userRef);
-        const displayName = (fbUser.displayName || fbUser.email?.split('@')[0] || 'Creator').slice(0, 80);
+        if (authSeqRef.current !== seq) return;
+        const displayName = (fbUser.displayName || fbUser.email?.split('@')[0] || 'Viewer').slice(0, 80);
         const photoURL = (fbUser.photoURL || '').slice(0, 500);
+        const isGoogleProvider = fbUser.providerData.some((p) => p.providerId === 'google.com');
 
         if (!userSnap.exists()) {
           await setDoc(userRef, {
@@ -681,6 +728,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           }).catch(() => {});
+          if (authSeqRef.current !== seq) return;
           setProfile({
             uid: fbUser.uid,
             displayName,
@@ -707,42 +755,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         const chRef = doc(db, 'channels', fbUser.uid);
         const chSnap = await getDoc(chRef);
+        if (authSeqRef.current !== seq) return;
+        let resolvedMyChannel: Channel | null = null;
         if (!chSnap.exists()) {
-          const handle = sanitizeHandle(`${displayName}-${fbUser.uid.slice(0, 4)}`);
-          await setDoc(chRef, {
-            uid: fbUser.uid,
-            name: displayName,
-            handle,
-            description: '',
-            avatarUrl: photoURL,
-            bannerUrl: '',
-            subscribersCount: 0,
-            videosCount: 0,
-            verified: false,
-            suspended: false,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          }).catch(() => {});
-          setMyChannel({
-            uid: fbUser.uid,
-            name: displayName,
-            handle,
-            description: '',
-            avatarUrl: photoURL,
-            bannerUrl: '',
-            subscribersCount: 0,
-            videosCount: 0,
-            verified: false,
-            suspended: false,
-          });
+          if (isGoogleProvider) {
+            // Regular Google sign-ins stay viewers until they verify mobile & create a channel
+            setMyChannel(null);
+          } else {
+            const handle = sanitizeHandle(`${displayName}-${fbUser.uid.slice(0, 4)}`);
+            await setDoc(chRef, {
+              uid: fbUser.uid,
+              name: displayName,
+              handle,
+              description: '',
+              avatarUrl: photoURL,
+              bannerUrl: '',
+              subscribersCount: 0,
+              videosCount: 0,
+              verified: false,
+              suspended: false,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+            if (authSeqRef.current !== seq) return;
+            resolvedMyChannel = {
+              uid: fbUser.uid,
+              name: displayName,
+              handle,
+              description: '',
+              avatarUrl: photoURL,
+              bannerUrl: '',
+              subscribersCount: 0,
+              videosCount: 0,
+              verified: false,
+              suspended: false,
+            };
+            setMyChannel(resolvedMyChannel);
+          }
         } else {
-          setMyChannel(mapChannelDoc(chSnap.id, chSnap.data() as Record<string, unknown>));
+          resolvedMyChannel = mapChannelDoc(chSnap.id, chSnap.data() as Record<string, unknown>);
+          setMyChannel(resolvedMyChannel);
         }
 
         // Non-blocking sync to server directory so Super Admin always sees live users & channels
-        const syncedCh = chSnap.exists()
-          ? mapChannelDoc(chSnap.id, chSnap.data() as Record<string, unknown>)
-          : null;
         void syncCurrentUserToDirectory({
           displayName: userSnap.exists()
             ? String((userSnap.data() as Record<string, unknown>).displayName || displayName)
@@ -752,13 +807,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             : photoURL,
           language: lang,
           theme,
-          channelName: syncedCh?.name || displayName,
-          channelHandle: syncedCh?.handle || sanitizeHandle(`${displayName}-${fbUser.uid.slice(0, 4)}`),
-          channelDescription: syncedCh?.description || '',
-          channelAvatarUrl: syncedCh?.avatarUrl || photoURL,
-          channelBannerUrl: syncedCh?.bannerUrl || '',
-          subscribersCount: syncedCh?.subscribersCount || 0,
-          videosCount: syncedCh?.videosCount || 0,
+          ...(resolvedMyChannel
+            ? {
+                createChannel: true,
+                channelName: resolvedMyChannel.name,
+                channelHandle: resolvedMyChannel.handle,
+                channelDescription: resolvedMyChannel.description || '',
+                channelAvatarUrl: resolvedMyChannel.avatarUrl || photoURL,
+                channelBannerUrl: resolvedMyChannel.bannerUrl || '',
+                subscribersCount: resolvedMyChannel.subscribersCount || 0,
+                videosCount: resolvedMyChannel.videosCount || 0,
+              }
+            : { createChannel: false }),
         });
 
         const [savedSnap, histSnap, subSnap, serverSubs] = await Promise.all([
@@ -767,6 +827,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           getDocs(query(collection(db, 'users', fbUser.uid, 'subscriptions'), limit(100))).catch(() => null),
           fetchServerSubscriptions(),
         ]);
+        if (authSeqRef.current !== seq) return;
 
         if (savedSnap) {
           setSavedVideos(
@@ -834,32 +895,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } catch (err) {
         console.error('Auth hydration error:', err);
       } finally {
-        setAuthReady(true);
+        if (authSeqRef.current === seq) {
+          setAuthReady(true);
+        }
       }
     });
     return unsub;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Automatically push real Firestore channel name/handle/verification status into server directory once per change
+  // Automatically push real Firestore profile/channel & verification status into server directory once per change
   const lastDirSyncKeyRef = useRef<string>('');
   useEffect(() => {
-    if (!user || !myChannel) return;
-    const syncKey = `${user.uid}|${profile?.displayName || ''}|${myChannel.name}|${myChannel.handle}|${user.emailVerified}|${phoneVerified}|${myChannel.subscribersCount}|${myChannel.videosCount}`;
+    if (!user) return;
+    const syncKey = `${user.uid}|${profile?.displayName || ''}|${myChannel?.name || ''}|${myChannel?.handle || ''}|${user.emailVerified}|${phoneVerified}|${myChannel?.subscribersCount || 0}|${myChannel?.videosCount || 0}`;
     if (lastDirSyncKeyRef.current === syncKey) return;
     lastDirSyncKeyRef.current = syncKey;
     void syncCurrentUserToDirectory({
-      displayName: profile?.displayName || myChannel.name || user.displayName || undefined,
+      displayName: profile?.displayName || myChannel?.name || user.displayName || undefined,
       photoURL: profile?.photoURL || user.photoURL || undefined,
       language: lang,
       theme,
-      channelName: myChannel.name,
-      channelHandle: myChannel.handle,
-      channelDescription: myChannel.description || '',
-      channelAvatarUrl: myChannel.avatarUrl || '',
-      channelBannerUrl: myChannel.bannerUrl || '',
-      subscribersCount: myChannel.subscribersCount || 0,
-      videosCount: myChannel.videosCount || 0,
+      ...(myChannel
+        ? {
+            createChannel: true,
+            channelName: myChannel.name,
+            channelHandle: myChannel.handle,
+            channelDescription: myChannel.description || '',
+            channelAvatarUrl: myChannel.avatarUrl || '',
+            channelBannerUrl: myChannel.bannerUrl || '',
+            subscribersCount: myChannel.subscribersCount || 0,
+            videosCount: myChannel.videosCount || 0,
+          }
+        : { createChannel: false }),
     });
   }, [user, profile?.displayName, profile?.photoURL, myChannel, phoneVerified, lang, theme]);
 
@@ -1387,17 +1455,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [lang, notify, superAdminSession?.token]);
 
   const signOutUser = useCallback(async () => {
-    await signOut(auth);
-    if (superAdminSession) {
-      const token = superAdminSession.token;
-      setSuperAdminSession(null);
-      await fetch('/api/admin/logout', {
+    const adminToken = superAdminSession?.token || '';
+    // Synchronously invalidate any in-flight auth hydration & clear UI immediately
+    authSeqRef.current += 1;
+    lastDirSyncKeyRef.current = '';
+    pendingRegistrationRef.current = null;
+    setUser(null);
+    setProfile(null);
+    setMyChannel(null);
+    setIsFirebaseAdmin(false);
+    setPhoneVerified(false);
+    setMaskedPhone(null);
+    setSavedVideos([]);
+    setWatchHistory([]);
+    setSubscriptions([]);
+    setNotifications([]);
+    setAuthModalOpen(false);
+    setSuperAdminSession(null);
+
+    if (adminToken) {
+      void fetch('/api/admin/logout', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${adminToken}` },
       }).catch(() => {});
     }
+    await signOut(auth).catch(() => {});
+    void refreshPlaylists();
     notify(lang === 'bn' ? 'সাইন আউট সম্পন্ন' : 'Signed out', 'info');
-  }, [lang, notify, superAdminSession]);
+  }, [lang, notify, refreshPlaylists, superAdminSession?.token]);
 
   const toggleHistoryPaused = useCallback(async () => {
     if (!user || !profile) return;
@@ -1417,33 +1502,56 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const updateMyChannel = useCallback(
     async (patch: Partial<Pick<Channel, 'name' | 'handle' | 'description' | 'avatarUrl' | 'bannerUrl'>>) => {
-      if (!user || !myChannel) return;
+      if (!user) return;
+      const fallbackName = (profile?.displayName || user.displayName || user.email?.split('@')[0] || 'Creator').slice(0, 80);
       const next = {
-        name: (patch.name ?? myChannel.name).trim().slice(0, 80) || 'Creator',
-        handle: sanitizeHandle(patch.handle ?? myChannel.handle),
-        description: (patch.description ?? myChannel.description).trim().slice(0, 500),
-        avatarUrl: (patch.avatarUrl ?? myChannel.avatarUrl ?? '').slice(0, 500),
-        bannerUrl: (patch.bannerUrl ?? myChannel.bannerUrl ?? '').slice(0, 500),
+        name: (patch.name ?? myChannel?.name ?? fallbackName).trim().slice(0, 80) || 'Creator',
+        handle: sanitizeHandle(patch.handle ?? myChannel?.handle ?? `${fallbackName}-${user.uid.slice(0, 4)}`),
+        description: (patch.description ?? myChannel?.description ?? '').trim().slice(0, 500),
+        avatarUrl: (patch.avatarUrl ?? myChannel?.avatarUrl ?? user.photoURL ?? '').slice(0, 500),
+        bannerUrl: (patch.bannerUrl ?? myChannel?.bannerUrl ?? '').slice(0, 500),
       };
       try {
-        await updateDoc(doc(db, 'channels', user.uid), {
-          ...next,
-          updatedAt: serverTimestamp(),
-        });
-        setMyChannel((prev) => (prev ? { ...prev, ...next } : null));
+        if (myChannel) {
+          await updateDoc(doc(db, 'channels', user.uid), {
+            ...next,
+            updatedAt: serverTimestamp(),
+          });
+          setMyChannel((prev) => (prev ? { ...prev, ...next } : null));
+        } else {
+          await setDoc(doc(db, 'channels', user.uid), {
+            uid: user.uid,
+            ...next,
+            subscribersCount: 0,
+            videosCount: 0,
+            verified: false,
+            suspended: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          setMyChannel({
+            uid: user.uid,
+            ...next,
+            subscribersCount: 0,
+            videosCount: 0,
+            verified: false,
+            suspended: false,
+          });
+        }
         void syncCurrentUserToDirectory({
           displayName: profile?.displayName || next.name,
+          createChannel: true,
           channelName: next.name,
           channelHandle: next.handle,
           channelDescription: next.description,
           channelAvatarUrl: next.avatarUrl,
           channelBannerUrl: next.bannerUrl,
-          subscribersCount: myChannel.subscribersCount,
-          videosCount: myChannel.videosCount,
+          subscribersCount: myChannel?.subscribersCount || 0,
+          videosCount: myChannel?.videosCount || 0,
         });
         notify(tr('savedSuccess'), 'success');
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `channels/${user.uid}`);
+        handleFirestoreError(err, myChannel ? OperationType.UPDATE : OperationType.CREATE, `channels/${user.uid}`);
       }
     },
     [myChannel, notify, profile?.displayName, tr, user]
@@ -1651,14 +1759,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const toggleSubscribe = useCallback(
-    async (channel: { uid: string; name: string; avatarUrl?: string }) => {
+    async (channel: { uid: string; name: string; avatarUrl?: string }): Promise<{ subscribed: boolean; subscribersCount: number } | null> => {
       if (!user) {
         setAuthModalOpen(true);
-        return;
+        return null;
       }
       if (channel.uid === user.uid) {
         notify(lang === 'bn' ? 'নিজের চ্যানেল সাবস্ক্রাইব করা যাবে না' : 'You cannot subscribe to your own channel', 'info');
-        return;
+        return null;
       }
 
       try {
@@ -1714,8 +1822,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             updatedAt: serverTimestamp(),
           }).catch(() => {});
         }
+        return {
+          subscribed: result.subscribed,
+          subscribersCount: result.subscribersCount,
+        };
       } catch (err) {
         notify(err instanceof Error ? err.message : 'Subscription failed.', 'error');
+        return null;
       }
     },
     [lang, myChannel?.name, notify, pushNotification, user]
@@ -1926,6 +2039,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isSubscribed,
         toggleSubscribe,
         updateSubscriptionNotifyMode,
+        verifiedChannelUids,
+        isChannelVerified,
         notifications,
         unreadNotifications,
         markAllNotificationsRead,

@@ -69,6 +69,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     isSubscribed,
     toggleSubscribe,
     updateSubscriptionNotifyMode,
+    isChannelVerified,
     updateVideoMetadata,
     deleteVideoRecord,
     pushNotification,
@@ -149,6 +150,28 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
         if (active) {
           if (chSnap?.exists()) {
             setChannel(mapChannelDoc(chSnap.id, chSnap.data() as Record<string, unknown>));
+          } else {
+            fetch(`/api/public/channels/${encodeURIComponent(loaded.ownerUid)}`)
+              .then((r) => (r.ok ? r.json() : null))
+              .then((data: { channel?: Record<string, unknown> } | null) => {
+                if (!active || !data?.channel) return;
+                const c = data.channel;
+                setChannel({
+                  uid: String(c.uid || loaded.ownerUid),
+                  name: String(c.name || loaded.channelName),
+                  handle: String(c.handle || loaded.channelHandle || ''),
+                  description: String(c.description || ''),
+                  avatarUrl: c.avatarUrl ? String(c.avatarUrl) : loaded.channelAvatar,
+                  bannerUrl: c.bannerUrl ? String(c.bannerUrl) : undefined,
+                  subscribersCount: Number(c.subscribersCount || 0),
+                  videosCount: Number(c.videosCount || 0),
+                  verified: Boolean(c.verified),
+                  ownerVerified: Boolean(c.ownerVerified || c.verified),
+                  accountType: 'channel_owner',
+                  source: 'server_directory',
+                });
+              })
+              .catch(() => {});
           }
           setServerSubCount(subStats.subscribersCount);
           if (trustStats) {
@@ -733,25 +756,31 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                     className="font-semibold text-sm flex items-center gap-1 hover:underline truncate cursor-pointer"
                   >
                     {channel?.name || video.channelName}
-                    {channel?.verified && <BadgeCheck className="w-4 h-4 text-sky-500 shrink-0" />}
+                    {Boolean(channel?.verified || isChannelVerified(video.ownerUid)) && (
+                      <BadgeCheck className="w-4 h-4 text-sky-500 shrink-0" />
+                    )}
                   </button>
                   <p className="text-xs text-neutral-500">{Math.max(channel?.subscribersCount ?? 0, serverSubCount)} {tr('subscribers')}</p>
                 </div>
 
                 {!isOwner && (
-                  <div className="flex items-center gap-1.5 relative">
+                  <div className="flex items-center gap-1.5 relative shrink-0">
                     <button
                       type="button"
                       onClick={async () => {
-                        await toggleSubscribe({
+                        const res = await toggleSubscribe({
                           uid: video.ownerUid,
                           name: channel?.name || video.channelName,
                           avatarUrl: channel?.avatarUrl || video.channelAvatar,
                         });
-                        const stats = await fetchServerChannelSubStats(video.ownerUid);
-                        setServerSubCount(stats.subscribersCount);
+                        if (res) {
+                          setServerSubCount(res.subscribersCount);
+                        } else {
+                          const stats = await fetchServerChannelSubStats(video.ownerUid);
+                          setServerSubCount(stats.subscribersCount);
+                        }
                       }}
-                      className={`h-9 px-4 rounded-full text-xs sm:text-sm font-semibold cursor-pointer transition ${
+                      className={`shrink-0 whitespace-nowrap h-9 px-4 rounded-full text-xs sm:text-sm font-semibold cursor-pointer transition ${
                         subbed
                           ? 'bg-neutral-200 dark:bg-neutral-800 text-neutral-900 dark:text-white'
                           : 'bg-neutral-950 dark:bg-white text-white dark:text-neutral-950'

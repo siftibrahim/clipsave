@@ -12,44 +12,11 @@ interface HomePageProps {
 type FeedSort = 'latest' | 'trending' | 'popular';
 
 export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
-  const { lang, tr, videos, videosLoading, refreshVideos, watchHistory, liveStreams, subscriptions } = useApp();
+  const { lang, tr, videos, videosLoading, refreshVideos, watchHistory, liveStreams, subscriptions, isChannelVerified } = useApp();
   const [selectedTab, setSelectedTab] = useState<'all' | 'subs' | 'live' | VideoCategory>('all');
   const [sortBy, setSortBy] = useState<FeedSort>('latest');
 
   const subbedSet = useMemo(() => new Set(subscriptions.map((s) => s.channelUid)), [subscriptions]);
-
-  const regularVideos = useMemo(() => {
-    const base = videos.filter((v) => {
-      if (v.isShort) return false;
-      if (selectedTab === 'all') return true;
-      if (selectedTab === 'subs') return subbedSet.has(v.ownerUid);
-      if (selectedTab === 'live') return false;
-      return v.category === selectedTab;
-    });
-    if (sortBy === 'popular') return [...base].sort((a, b) => b.views - a.views);
-    if (sortBy === 'trending') {
-      return [...base].sort(
-        (a, b) => (b.views + b.likesCount * 5 + b.commentsCount * 8) - (a.views + a.likesCount * 5 + a.commentsCount * 8)
-      );
-    }
-    return [...base].sort((a, b) => b.createdAtMs - a.createdAtMs);
-  }, [selectedTab, sortBy, subbedSet, videos]);
-
-  const shortsVideos = useMemo(
-    () =>
-      videos
-        .filter((v) => {
-          if (!v.isShort) return false;
-          if (selectedTab === 'all') return true;
-          if (selectedTab === 'subs') return subbedSet.has(v.ownerUid);
-          if (selectedTab === 'live') return false;
-          return v.category === selectedTab;
-        })
-        .slice(0, 10),
-    [selectedTab, subbedSet, videos]
-  );
-
-  const activeLive = useMemo(() => liveStreams.filter((s) => s.status === 'live'), [liveStreams]);
 
   const continueWatching = useMemo(() => {
     const byId = new Map(videos.map((v) => [v.videoId, v]));
@@ -58,6 +25,49 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       .slice(0, 4)
       .map((h) => ({ video: byId.get(h.videoId)!, pct: Math.round((h.progressSec / h.durationSec) * 100) }));
   }, [videos, watchHistory]);
+
+  const continueWatchingIds = useMemo(
+    () => (selectedTab === 'all' ? new Set(continueWatching.map((item) => item.video.videoId)) : new Set<string>()),
+    [continueWatching, selectedTab]
+  );
+
+  const regularVideos = useMemo(() => {
+    const seen = new Set<string>();
+    const base = videos.filter((v) => {
+      if (v.isShort) return false;
+      if (seen.has(v.videoId)) return false;
+      if (selectedTab === 'all' && continueWatchingIds.has(v.videoId)) return false;
+      if (selectedTab === 'subs' && !subbedSet.has(v.ownerUid)) return false;
+      if (selectedTab === 'live') return false;
+      if (selectedTab !== 'all' && selectedTab !== 'subs' && v.category !== selectedTab) return false;
+      seen.add(v.videoId);
+      return true;
+    });
+    if (sortBy === 'popular') return [...base].sort((a, b) => b.views - a.views);
+    if (sortBy === 'trending') {
+      return [...base].sort(
+        (a, b) => (b.views + b.likesCount * 5 + b.commentsCount * 8) - (a.views + a.likesCount * 5 + a.commentsCount * 8)
+      );
+    }
+    return [...base].sort((a, b) => b.createdAtMs - a.createdAtMs);
+  }, [continueWatchingIds, selectedTab, sortBy, subbedSet, videos]);
+
+  const shortsVideos = useMemo(() => {
+    const seen = new Set<string>();
+    return videos
+      .filter((v) => {
+        if (!v.isShort) return false;
+        if (seen.has(v.videoId)) return false;
+        if (selectedTab === 'subs' && !subbedSet.has(v.ownerUid)) return false;
+        if (selectedTab === 'live') return false;
+        if (selectedTab !== 'all' && selectedTab !== 'subs' && v.category !== selectedTab) return false;
+        seen.add(v.videoId);
+        return true;
+      })
+      .slice(0, 10);
+  }, [selectedTab, subbedSet, videos]);
+
+  const activeLive = useMemo(() => liveStreams.filter((s) => s.status === 'live'), [liveStreams]);
 
   const handleOpenVideo = (video: VideoRecord) => {
     onNavigate(video.isShort ? `/shorts?id=${encodeURIComponent(video.videoId)}` : `/watch/${encodeURIComponent(video.videoId)}`);
@@ -222,6 +232,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                 <VideoCard
                   key={`cw-${video.videoId}`}
                   video={video}
+                  verified={isChannelVerified(video.ownerUid)}
                   progressPct={pct}
                   onOpen={handleOpenVideo}
                   onOpenChannel={handleOpenChannel}
@@ -238,6 +249,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
               <VideoCard
                 key={video.videoId}
                 video={video}
+                verified={isChannelVerified(video.ownerUid)}
                 onOpen={handleOpenVideo}
                 onOpenChannel={handleOpenChannel}
               />
@@ -262,6 +274,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                 <VideoCard
                   key={`sh-${short.videoId}`}
                   video={short}
+                  verified={isChannelVerified(short.ownerUid)}
                   variant="short"
                   onOpen={handleOpenVideo}
                 />

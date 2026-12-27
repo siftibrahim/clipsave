@@ -16,7 +16,7 @@ interface SearchPageProps {
 const HISTORY_KEY = 'cs_search_history';
 
 export const SearchPage: React.FC<SearchPageProps> = ({ queryText, onNavigate, onSearchSubmit }) => {
-  const { videos, tr, lang } = useApp();
+  const { videos, tr, lang, isChannelVerified } = useApp();
   const [channels, setChannels] = useState<Channel[]>([]);
   const [typeFilter, setTypeFilter] = useState<'all' | 'videos' | 'shorts' | 'channels'>('all');
   const [dateFilter, setDateFilter] = useState<'any' | 'day' | 'week' | 'month'>('any');
@@ -61,7 +61,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({ queryText, onNavigate, o
             bannerUrl: raw.bannerUrl ? String(raw.bannerUrl) : undefined,
             subscribersCount: Number(raw.subscribersCount || 0),
             videosCount: Number(raw.videosCount || 0),
-            verified: Boolean(raw.verified || raw.ownerVerified),
+            verified: Boolean(raw.verified),
             ownerVerified: Boolean(raw.ownerVerified || raw.verified),
             accountType: 'channel_owner',
             source: 'server_directory',
@@ -289,6 +289,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({ queryText, onNavigate, o
               <VideoCard
                 key={v.videoId}
                 video={v}
+                verified={isChannelVerified(v.ownerUid)}
                 onOpen={(vid) => onNavigate(vid.isShort ? `/shorts?id=${encodeURIComponent(vid.videoId)}` : `/watch/${encodeURIComponent(vid.videoId)}`)}
                 onOpenChannel={(uid) => onNavigate(`/channel/${encodeURIComponent(uid)}`)}
               />

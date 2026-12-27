@@ -13,7 +13,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
   onOpenVideo,
   onNavigate,
 }) => {
-  const { tr, user, subscriptions, videos, openAuthModal } = useApp();
+  const { tr, user, subscriptions, videos, openAuthModal, isChannelVerified } = useApp();
 
   const subbedUids = useMemo(
     () => new Set(subscriptions.map((s) => s.channelUid)),
@@ -99,6 +99,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
             <VideoCard
               key={v.videoId}
               video={v}
+              verified={isChannelVerified(v.ownerUid)}
               onOpen={onOpenVideo}
               onOpenChannel={(uid) => onNavigate(`/channel/${encodeURIComponent(uid)}`)}
             />

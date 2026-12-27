@@ -553,7 +553,7 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
       if (existing) {
         map.set(dc.uid, {
           ...existing,
-          verified: Boolean(existing.verified || dc.verified || dc.ownerVerified),
+          verified: Boolean(existing.verified || dc.verified),
           ownerVerified,
           emailVerified: Boolean(dc.emailVerified || existing.emailVerified || u?.emailVerified),
           phoneVerified: Boolean(dc.phoneVerified || existing.phoneVerified || u?.phoneVerified),
@@ -577,7 +577,7 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
           bannerUrl: dc.bannerUrl,
           subscribersCount: Number(dc.subscribersCount || 0),
           videosCount: Number(dc.videosCount || 0),
-          verified: Boolean(dc.verified || dc.ownerVerified),
+          verified: Boolean(dc.verified),
           ownerVerified,
           emailVerified: Boolean(dc.emailVerified || u?.emailVerified),
           phoneVerified: Boolean(dc.phoneVerified || u?.phoneVerified),
@@ -845,7 +845,10 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
         {superAdminSession && (
           <button
             type="button"
-            onClick={() => void signOutSuperAdmin()}
+            onClick={async () => {
+              await signOutSuperAdmin();
+              if (!isFirebaseAdmin) onNavigate('/');
+            }}
             className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
           >
             <LogOut className="w-4 h-4 shrink-0" />

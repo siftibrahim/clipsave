@@ -60,11 +60,13 @@ type ChannelTab = 'home' | 'videos' | 'shorts' | 'posts' | 'live' | 'playlists' 
 export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate }) => {
   const {
     user,
+    profile,
     isAdmin,
     phoneVerified,
     subscriptions,
     isSubscribed,
     toggleSubscribe,
+    isChannelVerified,
     updateSubscriptionNotifyMode,
     updateMyChannel,
     signOutUser,
@@ -90,13 +92,14 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [mobileSearchText, setMobileSearchText] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
-  const [verifyExpanded, setVerifyExpanded] = useState(false);
+  const [verifyExpanded, setVerifyExpanded] = useState(true);
 
-  // Edit channel state
+  // Edit / Create channel state
   const [editing, setEditing] = useState(false);
   const [editName, setEditName] = useState('');
   const [editHandle, setEditHandle] = useState('');
   const [editBio, setEditBio] = useState('');
+  const [creatingChannel, setCreatingChannel] = useState(false);
   const [uploadingAsset, setUploadingAsset] = useState(false);
   const avatarRef = useRef<HTMLInputElement | null>(null);
   const bannerRef = useRef<HTMLInputElement | null>(null);
@@ -144,7 +147,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
                 if (resolvedChannel) {
                   resolvedChannel = {
                     ...resolvedChannel,
-                    verified: Boolean(resolvedChannel.verified || c.verified || c.ownerVerified),
+                    verified: Boolean(resolvedChannel.verified || c.verified),
                     ownerVerified: Boolean(c.ownerVerified || c.verified || resolvedChannel.verified),
                     accountType: 'channel_owner',
                   };
@@ -158,7 +161,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
                     bannerUrl: c.bannerUrl ? String(c.bannerUrl) : undefined,
                     subscribersCount: Number(c.subscribersCount || 0),
                     videosCount: Number(c.videosCount || 0),
-                    verified: Boolean(c.verified || c.ownerVerified),
+                    verified: Boolean(c.verified),
                     ownerVerified: Boolean(c.ownerVerified || c.verified),
                     accountType: 'channel_owner',
                     source: 'server_directory',
@@ -173,18 +176,41 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
 
         if (!active) return;
 
-        // Enforce strict privacy: unverified/non-public channels cannot be viewed by other users
+        // If another user views a creator who has public videos, keep channel & Subscribe button accessible
         const isPublicVerified = Boolean(resolvedChannel && (resolvedChannel.verified || resolvedChannel.ownerVerified));
-        if (!isOwner && !isAdmin) {
-          if (!resolvedChannel) {
-            if (deniedByRules) setPrivateBlocked(true);
-            setChannel(null);
-            setChannelVideos([]);
-            setPosts([]);
-            return;
-          }
-          if (!isPublicVerified) {
-            setPrivateBlocked(true);
+        let prefetchedVSnap: Awaited<ReturnType<typeof getDocs>> | null = null;
+        if (!isOwner && !isAdmin && (!resolvedChannel || !isPublicVerified)) {
+          prefetchedVSnap = await getDocs(
+            query(collection(db, 'videos'), where('ownerUid', '==', channelUid), where('visibility', '==', 'public'))
+          ).catch(() => null);
+          if (!active) return;
+          const publicDocs = (prefetchedVSnap?.docs || [])
+            .map((d) => mapVideoDoc(d.id, d.data() as Record<string, unknown>))
+            .filter((v) => v.visibility === 'public' && !v.softDeleted)
+            .sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+          if (publicDocs.length > 0) {
+            const latest = publicDocs[0];
+            if (!resolvedChannel) {
+              resolvedChannel = {
+                uid: channelUid,
+                name: latest.channelName || 'Creator',
+                handle: latest.channelHandle || `creator-${channelUid.slice(0, 6).toLowerCase()}`,
+                description: '',
+                avatarUrl: latest.channelAvatar || undefined,
+                subscribersCount: 0,
+                videosCount: publicDocs.length,
+                verified: isChannelVerified(channelUid),
+                ownerVerified: false,
+                accountType: 'channel_owner',
+              };
+            }
+          } else {
+            if (!resolvedChannel) {
+              if (deniedByRules) setPrivateBlocked(true);
+            } else {
+              setPrivateBlocked(true);
+            }
             setChannel(null);
             setChannelVideos([]);
             setPosts([]);
@@ -202,11 +228,13 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
         }
 
         const [vSnap, pSnap, subStats] = await Promise.all([
-          getDocs(
-            isOwner || isAdmin
-              ? query(collection(db, 'videos'), where('ownerUid', '==', channelUid))
-              : query(collection(db, 'videos'), where('ownerUid', '==', channelUid), where('visibility', '==', 'public'))
-          ).catch(() => null),
+          prefetchedVSnap
+            ? Promise.resolve(prefetchedVSnap)
+            : getDocs(
+                isOwner || isAdmin
+                  ? query(collection(db, 'videos'), where('ownerUid', '==', channelUid))
+                  : query(collection(db, 'videos'), where('ownerUid', '==', channelUid), where('visibility', '==', 'public'))
+              ).catch(() => null),
           getDocs(query(collection(db, 'communityPosts'), where('ownerUid', '==', channelUid))).catch(() => null),
           fetchServerChannelSubStats(channelUid),
         ]);
@@ -245,7 +273,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
 
     void load();
     return () => { active = false; };
-  }, [channelUid, isAdmin, isOwner]);
+  }, [channelUid, isAdmin, isChannelVerified, isOwner]);
 
   const regularVideos = useMemo(() => channelVideos.filter((v) => !v.isShort), [channelVideos]);
   const shortVideos = useMemo(() => channelVideos.filter((v) => v.isShort), [channelVideos]);
@@ -398,6 +426,105 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
   }
 
   if (!channel) {
+    if (isOwner && user) {
+      const viewerName = profile?.displayName || user.displayName || user.email?.split('@')[0] || (lang === 'bn' ? 'দর্শক' : 'Viewer');
+      const viewerAvatar = profile?.photoURL || user.photoURL || '';
+      const handleCreateChannel = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const chName = editName.trim() || viewerName;
+        const chHandle = editHandle.trim() || `${viewerName}-${user.uid.slice(0, 4)}`;
+        setCreatingChannel(true);
+        try {
+          await updateMyChannel({ name: chName, handle: chHandle, description: editBio.trim() });
+          setChannel({
+            uid: user.uid,
+            name: chName,
+            handle: chHandle,
+            description: editBio.trim(),
+            avatarUrl: viewerAvatar,
+            bannerUrl: '',
+            subscribersCount: 0,
+            videosCount: 0,
+            verified: false,
+            suspended: false,
+          });
+        } finally {
+          setCreatingChannel(false);
+        }
+      };
+
+      return (
+        <div className="max-w-2xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+          <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] p-5 flex items-center gap-4">
+            <div className="w-16 h-16 rounded-full overflow-hidden bg-rose-600 text-white text-2xl font-bold flex items-center justify-center shrink-0">
+              {viewerAvatar ? (
+                <img src={viewerAvatar} alt={viewerName} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+              ) : (
+                viewerName.charAt(0).toUpperCase()
+              )}
+            </div>
+            <div className="min-w-0 flex-1 space-y-1">
+              <h1 className="text-xl font-bold truncate">{viewerName}</h1>
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300">
+                {lang === 'bn' ? 'দর্শক অ্যাকাউন্ট (Viewer)' : 'Viewer Account'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                await signOutUser();
+                onNavigate('/');
+              }}
+              className="shrink-0 h-9 px-3.5 rounded-full text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>{tr('signOut')}</span>
+            </button>
+          </div>
+
+          {needsVerification && <VerificationGate />}
+
+          {!needsVerification && (
+            <form onSubmit={handleCreateChannel} className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] p-5 space-y-3">
+              <h2 className="text-base font-bold">
+                {lang === 'bn' ? 'নিজের চ্যানেল তৈরি করুন' : 'Create your channel'}
+              </h2>
+              <p className="text-xs text-neutral-500">
+                {lang === 'bn'
+                  ? 'আপনার অ্যাকাউন্ট ভেরিফাইড হয়েছে। ভিডিও আপলোড করতে চাইলে এখন চ্যানেল তৈরি করুন।'
+                  : 'Your account is verified. Create a channel to start publishing videos.'}
+              </p>
+              <input
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                placeholder={viewerName}
+                className="w-full h-10 px-3 rounded-xl bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm outline-none focus:ring-2 focus:ring-rose-500"
+              />
+              <input
+                value={editHandle}
+                onChange={(e) => setEditHandle(e.target.value)}
+                placeholder={tr('channelHandle')}
+                className="w-full h-10 px-3 rounded-xl bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm outline-none focus:ring-2 focus:ring-rose-500"
+              />
+              <textarea
+                value={editBio}
+                onChange={(e) => setEditBio(e.target.value)}
+                rows={2}
+                placeholder={tr('channelBio')}
+                className="w-full p-3 rounded-xl bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm resize-none outline-none focus:ring-2 focus:ring-rose-500"
+              />
+              <button
+                type="submit"
+                disabled={creatingChannel}
+                className="h-10 px-5 rounded-full bg-rose-600 text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
+              >
+                {creatingChannel ? tr('loading') : lang === 'bn' ? 'চ্যানেল তৈরি করুন' : 'Create Channel'}
+              </button>
+            </form>
+          )}
+        </div>
+      );
+    }
     return <div className="p-16 text-center text-sm text-neutral-500">{tr('channelNotFound')}</div>;
   }
 
@@ -499,9 +626,10 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
                     {isOwner && (
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={async () => {
                           setMenuOpen(false);
-                          void signOutUser();
+                          await signOutUser();
+                          onNavigate('/');
                         }}
                         className="w-full px-4 py-2.5 flex items-center gap-3 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-left text-rose-600 cursor-pointer border-t border-neutral-100 dark:border-neutral-800"
                       >
@@ -629,11 +757,15 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
               <button
                 type="button"
                 onClick={async () => {
-                  await toggleSubscribe({ uid: channel.uid, name: channel.name, avatarUrl: channel.avatarUrl });
-                  const stats = await fetchServerChannelSubStats(channel.uid);
-                  setServerSubCount(stats.subscribersCount);
+                  const res = await toggleSubscribe({ uid: channel.uid, name: channel.name, avatarUrl: channel.avatarUrl });
+                  if (res) {
+                    setServerSubCount(res.subscribersCount);
+                  } else {
+                    const stats = await fetchServerChannelSubStats(channel.uid);
+                    setServerSubCount(stats.subscribersCount);
+                  }
                 }}
-                className={`flex-1 h-10 px-5 rounded-full text-[13.5px] font-semibold cursor-pointer transition-colors ${
+                className={`flex-1 shrink-0 whitespace-nowrap h-10 px-5 rounded-full text-[13.5px] font-semibold cursor-pointer transition-colors ${
                   isSubscribed(channel.uid)
                     ? 'bg-neutral-100 dark:bg-neutral-800 text-neutral-950 dark:text-white'
                     : 'bg-neutral-950 dark:bg-white text-white dark:text-neutral-950'
@@ -710,7 +842,10 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
             <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
-                onClick={() => void signOutUser()}
+                onClick={async () => {
+                  await signOutUser();
+                  onNavigate('/');
+                }}
                 className="h-9 px-3 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />

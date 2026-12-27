@@ -89,6 +89,7 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
   // Background pre-computed copyright fingerprint (started immediately on file selection)
   const sha256PromiseRef = useRef<Promise<string> | null>(null);
   const frameHashesPromiseRef = useRef<Promise<string[]> | null>(null);
+  const publishingLockRef = useRef(false);
 
   const [step, setStep] = useState<UploadStep>('select');
   const [dragActive, setDragActive] = useState(false);
@@ -263,7 +264,7 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
   };
 
   const publishVideo = async (overrideVisibility?: VideoVisibility) => {
-    if (!user || !videoFile || submitting) return;
+    if (!user || !videoFile || submitting || publishingLockRef.current) return;
     if (!isAdmin && !user.emailVerified) {
       setErrorMsg(tr('verifyEmailBanner'));
       return;
@@ -280,6 +281,7 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
 
     const finalVisibility: VideoVisibility = overrideVisibility || visibility;
 
+    publishingLockRef.current = true;
     setSubmitting(true);
     setErrorMsg(null);
     setProgressPct(0);
@@ -627,6 +629,7 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Upload failed.');
     } finally {
+      publishingLockRef.current = false;
       setSubmitting(false);
       setStage('');
     }
@@ -829,9 +832,7 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
               if (v.paused) void v.play().catch(() => {});
               else v.pause();
             }}
-            className={`max-h-full max-w-full ${
-              isPortrait ? 'h-full w-auto object-cover sm:object-contain' : 'w-full h-auto object-contain'
-            } ${activeFilterClass}`}
+            className={`w-full h-full object-contain ${activeFilterClass}`}
           />
 
           {/* Live Overlay Text */}
@@ -1121,14 +1122,14 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
               <img
                 src={activeThumbUrl}
                 alt="Video thumbnail"
-                className={`w-full h-full object-cover ${activeFilterClass}`}
+                className={`w-full h-full object-contain bg-black ${activeFilterClass}`}
               />
             ) : (
               <video
                 src={previewUrl}
                 muted
                 playsInline
-                className={`w-full h-full object-cover ${activeFilterClass}`}
+                className={`w-full h-full object-contain bg-black ${activeFilterClass}`}
               />
             )}
             <span className="absolute top-1.5 left-1.5 w-7 h-7 rounded-full bg-black/65 backdrop-blur-sm text-white flex items-center justify-center">

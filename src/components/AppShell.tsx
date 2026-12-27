@@ -106,7 +106,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Clean Sticky Top Bar */}
       <header
         className={`sticky top-0 z-40 h-14 px-3.5 sm:px-4 bg-white dark:bg-[#0F0F0F] md:border-b md:border-neutral-200/70 md:dark:border-neutral-800/70 items-center justify-between gap-3 ${
-          isChannelPage ? 'hidden md:flex' : 'flex'
+          isChannelPage || isShortsPage ? 'hidden md:flex' : 'flex'
         }`}
       >
         {mobileSearchOpen ? (
@@ -422,10 +422,16 @@ export const AppShell: React.FC<AppShellProps> = ({
         </main>
       </div>
 
-      {/* Ultra-Clean 4-Icon Mobile Bottom Bar (matching screenshot reference) */}
+      {/* Ultra-Clean 4-Icon Mobile Bottom Bar (dark translucent/solid style on Shorts) */}
       {!isWatchPage && (
         <div className="md:hidden fixed bottom-0 left-0 right-0 z-40">
-          <nav className="h-14 pb-safe bg-white dark:bg-[#0F0F0F] border-t border-neutral-200/80 dark:border-neutral-800 grid grid-cols-4 items-center">
+          <nav
+            className={`h-14 pb-safe border-t grid grid-cols-4 items-center transition-colors ${
+              isShortsPage
+                ? 'bg-[#0F0F0F] border-neutral-800/80 text-white'
+                : 'bg-white dark:bg-[#0F0F0F] border-neutral-200/80 dark:border-neutral-800'
+            }`}
+          >
             <button
               type="button"
               onClick={() => onNavigate('/')}
@@ -433,8 +439,14 @@ export const AppShell: React.FC<AppShellProps> = ({
               aria-label={tr('navHome')}
             >
               <Home
-                className={`w-6 h-6 ${isHomeActive ? 'text-neutral-950 dark:text-white' : 'text-neutral-700 dark:text-neutral-400'}`}
-                fill={isHomeActive ? 'currentColor' : 'none'}
+                className={`w-6 h-6 ${
+                  isShortsPage
+                    ? 'text-white/85'
+                    : isHomeActive
+                      ? 'text-neutral-950 dark:text-white'
+                      : 'text-neutral-700 dark:text-neutral-400'
+                }`}
+                fill={!isShortsPage && isHomeActive ? 'currentColor' : 'none'}
                 strokeWidth={isHomeActive ? 2.2 : 1.8}
               />
             </button>
@@ -446,8 +458,10 @@ export const AppShell: React.FC<AppShellProps> = ({
               aria-label={tr('navShorts')}
             >
               <Clapperboard
-                className={`w-6 h-6 ${isShortsPage ? 'text-neutral-950 dark:text-white' : 'text-neutral-700 dark:text-neutral-400'}`}
-                strokeWidth={isShortsPage ? 2.3 : 1.8}
+                className={`w-6 h-6 ${
+                  isShortsPage ? 'text-white' : 'text-neutral-700 dark:text-neutral-400'
+                }`}
+                strokeWidth={isShortsPage ? 2.4 : 1.8}
               />
             </button>
 
@@ -458,8 +472,14 @@ export const AppShell: React.FC<AppShellProps> = ({
               aria-label={tr('navUpload')}
             >
               <PlusCircle
-                className={`w-7 h-7 ${currentPath.startsWith('/upload') ? 'text-rose-600' : 'text-neutral-900 dark:text-neutral-200'}`}
-                strokeWidth={1.6}
+                className={`w-7 h-7 ${
+                  isShortsPage
+                    ? 'text-white'
+                    : currentPath.startsWith('/upload')
+                      ? 'text-rose-600'
+                      : 'text-neutral-900 dark:text-neutral-200'
+                }`}
+                strokeWidth={1.7}
               />
             </button>
 
@@ -475,19 +495,28 @@ export const AppShell: React.FC<AppShellProps> = ({
                   alt={myChannel?.name || 'Profile'}
                   referrerPolicy="no-referrer"
                   className={`w-7 h-7 rounded-full object-cover ${
-                    isProfileActive ? 'ring-2 ring-neutral-950 dark:ring-white' : 'ring-1 ring-neutral-300 dark:ring-neutral-700'
+                    isProfileActive
+                      ? isShortsPage
+                        ? 'ring-2 ring-white'
+                        : 'ring-2 ring-neutral-950 dark:ring-white'
+                      : isShortsPage
+                        ? 'ring-1 ring-white/40'
+                        : 'ring-1 ring-neutral-300 dark:ring-neutral-700'
                   }`}
                 />
               ) : user ? (
                 <div
                   className={`w-7 h-7 rounded-full bg-rose-600 text-white text-xs font-bold flex items-center justify-center ${
-                    isProfileActive ? 'ring-2 ring-neutral-950 dark:ring-white' : ''
+                    isProfileActive ? (isShortsPage ? 'ring-2 ring-white' : 'ring-2 ring-neutral-950 dark:ring-white') : ''
                   }`}
                 >
                   {(myChannel?.name || user.displayName || 'U').charAt(0).toUpperCase()}
                 </div>
               ) : (
-                <UserCircle2 className="w-6 h-6 text-neutral-700 dark:text-neutral-400" strokeWidth={1.8} />
+                <UserCircle2
+                  className={`w-6 h-6 ${isShortsPage ? 'text-white/85' : 'text-neutral-700 dark:text-neutral-400'}`}
+                  strokeWidth={1.8}
+                />
               )}
             </button>
           </nav>
@@ -497,7 +526,11 @@ export const AppShell: React.FC<AppShellProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('/admin')}
-              className="w-full py-1 bg-neutral-900 dark:bg-neutral-800 text-white text-[11px] font-medium text-center cursor-pointer"
+              className={`w-full py-1 text-[11px] font-medium text-center cursor-pointer ${
+                isShortsPage
+                  ? 'bg-[#0F0F0F] text-neutral-300 border-t border-neutral-800/70'
+                  : 'bg-neutral-900 dark:bg-neutral-800 text-white'
+              }`}
             >
               {superAdminSession
                 ? lang === 'bn'

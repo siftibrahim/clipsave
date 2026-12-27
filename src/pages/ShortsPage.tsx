@@ -1,15 +1,24 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BadgeCheck,
+  Bookmark,
   ChevronDown,
   ChevronUp,
   Clapperboard,
-  MessageCircle,
+  Download,
+  Forward,
+  Heart,
+  Link2,
+  MessageSquareText,
+  MoreHorizontal,
+  Pause,
   Play,
   PlusSquare,
+  RefreshCw,
+  Search,
   Send,
-  Share2,
   ThumbsDown,
-  ThumbsUp,
+  UserRound,
   Volume2,
   VolumeX,
   X,
@@ -28,7 +37,7 @@ import {
 } from 'firebase/firestore';
 import { useApp } from '../context/AppContext';
 import { db } from '../lib/firebase';
-import { formatViews } from '../lib/format';
+import { formatCompactNumber } from '../lib/format';
 import { fetchServerComments, postServerComment } from '../lib/socialApi';
 import { fetchVideoTrustStats } from '../lib/trustApi';
 import { getVideoFilterClass } from '../lib/videoFilters';
@@ -39,8 +48,37 @@ interface ShortsPageProps {
   initialId?: string;
 }
 
+const SkipPrevIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
+  <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+    <rect x="4" y="4" width="16" height="2.6" rx="1.2" />
+    <path d="M12 8.2L20 18.6H4L12 8.2Z" />
+  </svg>
+);
+
+const SkipNextIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
+  <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+    <path d="M12 15.8L4 5.4H20L12 15.8Z" />
+    <rect x="4" y="17.4" width="16" height="2.6" rx="1.2" />
+  </svg>
+);
+
 export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId }) => {
-  const { videos, user, myChannel, isSubscribed, toggleSubscribe, openAuthModal, notify, tr, lang } = useApp();
+  const {
+    videos,
+    user,
+    myChannel,
+    isAdmin,
+    isSubscribed,
+    toggleSubscribe,
+    isSaved,
+    toggleSave,
+    isChannelVerified,
+    openAuthModal,
+    notify,
+    tr,
+    lang,
+  } = useApp();
+
   const shorts = useMemo(() => {
     const list = videos.filter((v) => v.isShort);
     if (!initialId) return list;
@@ -52,16 +90,56 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
   const [activeIdx, setActiveIdx] = useState(0);
   const [muted, setMuted] = useState(false);
   const [paused, setPaused] = useState(false);
+  const [autoAdvance, setAutoAdvance] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [progressPct, setProgressPct] = useState(0);
   const [errorMap, setErrorMap] = useState<Record<string, boolean>>({});
   const [reactionMap, setReactionMap] = useState<Record<string, 'like' | 'dislike' | null>>({});
+  const [likeDeltaMap, setLikeDeltaMap] = useState<Record<string, number>>({});
   const [commentsOpen, setCommentsOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [comments, setComments] = useState<VideoComment[]>([]);
   const [commentText, setCommentText] = useState('');
   const [postingComment, setPostingComment] = useState(false);
   const [metaMap, setMetaMap] = useState<Record<string, { filterPreset?: string; overlayText?: string }>>({});
+
   const videoRefs = useRef<(HTMLVideoElement | null)[]>([]);
+  const hideTimerRef = useRef<number | null>(null);
+  const touchStartYRef = useRef<number | null>(null);
+  const wheelLockRef = useRef<number>(0);
 
   const current = shorts[activeIdx];
+  const isBn = lang === 'bn';
+
+  const clearHideTimer = useCallback(() => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  }, []);
+
+  const revealControls = useCallback(
+    (autoHide = true) => {
+      setControlsVisible(true);
+      clearHideTimer();
+      if (autoHide && !paused) {
+        hideTimerRef.current = window.setTimeout(() => {
+          setControlsVisible(false);
+        }, 2600);
+      }
+    },
+    [clearHideTimer, paused]
+  );
+
+  useEffect(() => {
+    if (paused) {
+      clearHideTimer();
+      setControlsVisible(true);
+    } else {
+      revealControls(true);
+    }
+    return clearHideTimer;
+  }, [activeIdx, clearHideTimer, paused, revealControls]);
 
   useEffect(() => {
     const vid = current?.videoId;
@@ -91,7 +169,43 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
         el.pause();
       }
     });
+    setProgressPct(0);
   }, [activeIdx, paused, shorts.length]);
+
+  const goPrev = useCallback(() => {
+    if (activeIdx <= 0) return;
+    setCommentsOpen(false);
+    setMoreOpen(false);
+    setPaused(false);
+    setActiveIdx((i) => Math.max(0, i - 1));
+  }, [activeIdx]);
+
+  const goNext = useCallback(() => {
+    if (activeIdx >= shorts.length - 1) return;
+    setCommentsOpen(false);
+    setMoreOpen(false);
+    setPaused(false);
+    setActiveIdx((i) => Math.min(shorts.length - 1, i + 1));
+  }, [activeIdx, shorts.length]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && ['INPUT', 'TEXTAREA'].includes(target.tagName)) return;
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        goPrev();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        goNext();
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        setPaused((p) => !p);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [goNext, goPrev]);
 
   useEffect(() => {
     if (!current || !user) return;
@@ -128,9 +242,12 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
             text: String(x.text || ''),
             likesCount: Number(x.likesCount || 0),
             hearted: Boolean(x.hearted),
-            createdAtMs: typeof x.createdAt === 'object' && x.createdAt && 'toMillis' in (x.createdAt as { toMillis?: () => number })
-              ? (x.createdAt as { toMillis: () => number }).toMillis()
-              : Date.now(),
+            createdAtMs:
+              typeof x.createdAt === 'object' &&
+              x.createdAt &&
+              'toMillis' in (x.createdAt as { toMillis?: () => number })
+                ? (x.createdAt as { toMillis: () => number }).toMillis()
+                : Date.now(),
             updatedAtMs: Date.now(),
           });
         });
@@ -158,8 +275,11 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
         [kind === 'like' ? 'likesCount' : 'dislikesCount']: increment(-1),
         updatedAt: serverTimestamp(),
       });
-      await batch.commit().catch(() => {});
       setReactionMap((p) => ({ ...p, [video.videoId]: null }));
+      if (kind === 'like') {
+        setLikeDeltaMap((p) => ({ ...p, [video.videoId]: (p[video.videoId] || 0) - 1 }));
+      }
+      await batch.commit().catch(() => {});
     } else {
       batch.set(ref, { uid: user.uid, reaction: kind, likedAt: serverTimestamp() });
       const patch: Record<string, unknown> = {
@@ -168,15 +288,23 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
       };
       if (prev) patch[prev === 'like' ? 'likesCount' : 'dislikesCount'] = increment(-1);
       batch.update(vRef, patch);
-      await batch.commit().catch(() => {});
       setReactionMap((p) => ({ ...p, [video.videoId]: kind }));
+      if (kind === 'like') {
+        setLikeDeltaMap((p) => ({ ...p, [video.videoId]: (p[video.videoId] || 0) + 1 }));
+      } else if (prev === 'like') {
+        setLikeDeltaMap((p) => ({ ...p, [video.videoId]: (p[video.videoId] || 0) - 1 }));
+      }
+      await batch.commit().catch(() => {});
     }
   };
 
   const handlePostComment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!current || postingComment) return;
-    if (!user) { openAuthModal(); return; }
+    if (!user) {
+      openAuthModal();
+      return;
+    }
     const text = commentText.trim();
     if (!text) return;
     setPostingComment(true);
@@ -204,12 +332,64 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       }).catch(() => {});
-      notify(lang === 'bn' ? 'কমেন্ট পোস্ট হয়েছে!' : 'Comment posted!', 'success');
+      notify(isBn ? 'কমেন্ট পোস্ট হয়েছে!' : 'Comment posted!', 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not post comment.', 'error');
     } finally {
       setPostingComment(false);
     }
+  };
+
+  const handleShare = async () => {
+    if (!current) return;
+    const url = `${window.location.origin}/shorts?id=${encodeURIComponent(current.videoId)}`;
+    await navigator.clipboard.writeText(url).catch(() => {});
+    notify(tr('copiedLink'), 'success');
+  };
+
+  const handleDownload = () => {
+    if (!current) return;
+    setMoreOpen(false);
+    const a = document.createElement('a');
+    a.href = `${current.videoUrl}?download=1&filename=${encodeURIComponent(current.title)}`;
+    a.download = `${current.title}.mp4`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
+
+  const handleSeek = (e: React.MouseEvent<HTMLDivElement>) => {
+    const el = videoRefs.current[activeIdx];
+    if (!el || !Number.isFinite(el.duration) || el.duration <= 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    el.currentTime = ratio * el.duration;
+    setProgressPct(ratio * 100);
+  };
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    touchStartYRef.current = e.touches[0]?.clientY ?? null;
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    const startY = touchStartYRef.current;
+    touchStartYRef.current = null;
+    if (startY === null || commentsOpen || moreOpen) return;
+    const endY = e.changedTouches[0]?.clientY ?? startY;
+    const delta = startY - endY;
+    if (Math.abs(delta) < 55) return;
+    if (delta > 0) goNext();
+    else goPrev();
+  };
+
+  const handleWheel = (e: React.WheelEvent) => {
+    if (commentsOpen || moreOpen) return;
+    const now = Date.now();
+    if (now - wheelLockRef.current < 450) return;
+    if (Math.abs(e.deltaY) < 40) return;
+    wheelLockRef.current = now;
+    if (e.deltaY > 0) goNext();
+    else goPrev();
   };
 
   if (shorts.length === 0) {
@@ -230,138 +410,353 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
     );
   }
 
+  const displayLikes = current ? Math.max(0, (current.likesCount || 0) + (likeDeltaMap[current.videoId] || 0)) : 0;
+  const displayComments = current
+    ? commentsOpen
+      ? Math.max(current.commentsCount, comments.length)
+      : current.commentsCount
+    : 0;
+  const saved = current ? isSaved(current.videoId) : false;
+  const liked = current ? reactionMap[current.videoId] === 'like' : false;
+  const disliked = current ? reactionMap[current.videoId] === 'dislike' : false;
+  const subbed = current ? isSubscribed(current.ownerUid) : false;
+  const iconShadow = 'drop-shadow-[0_1.5px_4px_rgba(0,0,0,0.75)]';
+
   return (
-    <div className="relative h-[calc(100vh-3.5rem)] bg-black text-white flex items-center justify-center overflow-hidden">
-      <div className="relative w-full max-w-[420px] h-full md:h-[calc(100%-24px)] md:rounded-2xl overflow-hidden bg-neutral-950">
+    <div
+      onWheel={handleWheel}
+      className={`relative bg-black text-white flex items-center justify-center overflow-hidden select-none ${
+        isAdmin
+          ? 'h-[calc(100dvh-5.15rem)] md:h-[calc(100vh-3.5rem)]'
+          : 'h-[calc(100dvh-3.5rem)] md:h-[calc(100vh-3.5rem)]'
+      }`}
+    >
+      {/* Full-bleed vertical player on mobile, centered 9:16 card on desktop */}
+      <div
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+        className="relative w-full h-full md:w-auto md:aspect-[9/16] md:h-[calc(100%-24px)] md:rounded-2xl overflow-hidden bg-neutral-950"
+      >
         {current && (
           <>
+            {current.thumbnailUrl && (
+              <img
+                src={current.thumbnailUrl}
+                alt=""
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 w-full h-full object-cover blur-2xl scale-110 opacity-35"
+              />
+            )}
+
             <video
               key={current.videoId}
-              ref={(el) => { videoRefs.current[activeIdx] = el; }}
+              ref={(el) => {
+                videoRefs.current[activeIdx] = el;
+              }}
               src={current.videoUrl}
               poster={current.thumbnailUrl || undefined}
-              loop
+              loop={!autoAdvance || activeIdx >= shorts.length - 1}
               muted={muted}
               playsInline
               autoPlay
+              onTimeUpdate={(e) => {
+                const v = e.currentTarget;
+                if (Number.isFinite(v.duration) && v.duration > 0) {
+                  setProgressPct((v.currentTime / v.duration) * 100);
+                }
+              }}
+              onEnded={() => {
+                if (autoAdvance && activeIdx < shorts.length - 1) {
+                  goNext();
+                }
+              }}
               onError={() => setErrorMap((prev) => ({ ...prev, [current.videoId]: true }))}
               onCanPlay={() => setErrorMap((prev) => ({ ...prev, [current.videoId]: false }))}
-              onClick={() => setPaused((p) => !p)}
-              className={`w-full h-full object-cover cursor-pointer ${getVideoFilterClass(
+              onClick={() => revealControls(true)}
+              className={`relative z-[1] w-full h-full object-contain cursor-pointer ${getVideoFilterClass(
                 metaMap[current.videoId]?.filterPreset || current.filterPreset
               )}`}
             />
 
+            {/* Top subtle scrim for crisp white icons */}
+            <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/55 via-black/15 to-transparent z-[5]" />
+
+            {/* Optional Creator Overlay Text */}
             {(metaMap[current.videoId]?.overlayText || current.overlayText) && !errorMap[current.videoId] && (
-              <div className="pointer-events-none absolute top-14 inset-x-4 flex justify-center z-10">
+              <div className="pointer-events-none absolute top-16 inset-x-4 flex justify-center z-10">
                 <span className="px-3 py-1 rounded-lg bg-black/55 backdrop-blur-sm text-white text-sm font-bold drop-shadow text-center max-w-[85%]">
                   {metaMap[current.videoId]?.overlayText || current.overlayText}
                 </span>
               </div>
             )}
 
+            {/* Playback error overlay */}
             {errorMap[current.videoId] && (
               <div className="absolute inset-0 bg-neutral-950/90 flex flex-col items-center justify-center p-6 text-center gap-2 z-10">
                 <Clapperboard className="w-9 h-9 text-rose-500" />
                 <p className="text-sm font-semibold">
-                  {lang === 'bn' ? 'শর্ট ভিডিও ফাইলটি সার্ভারে নেই' : 'Short video file is unavailable'}
+                  {isBn ? 'শর্ট ভিডিও ফাইলটি সার্ভারে নেই' : 'Short video file is unavailable'}
                 </p>
                 <p className="text-xs text-neutral-300 max-w-xs">
-                  {lang === 'bn'
+                  {isBn
                     ? 'সার্ভার রিসেট হওয়ায় লোকাল ফাইলটি মুছে গেছে। অনুগ্রহ করে আবার আপলোড করুন।'
                     : 'Please re-upload this short to restore playback.'}
                 </p>
               </div>
             )}
 
-            {paused && !errorMap[current.videoId] && (
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                <div className="w-16 h-16 rounded-full bg-black/60 flex items-center justify-center">
-                  <Play className="w-8 h-8 ml-1" fill="currentColor" />
-                </div>
+            {/* Center vertical playback stack (Prev · Pause/Play · Next) matching reference */}
+            {!errorMap[current.videoId] && (
+              <div
+                className={`pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-4 z-10 transition-opacity duration-200 ${
+                  controlsVisible || paused ? 'opacity-100' : 'opacity-0'
+                }`}
+              >
+                <button
+                  type="button"
+                  disabled={activeIdx === 0}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    goPrev();
+                  }}
+                  aria-label={isBn ? 'আগের শর্ট' : 'Previous short'}
+                  className={`pointer-events-auto w-11 h-11 rounded-full bg-black/45 backdrop-blur-sm flex items-center justify-center text-white transition active:scale-95 cursor-pointer disabled:opacity-30 disabled:cursor-default ${
+                    !controlsVisible && !paused ? 'pointer-events-none' : ''
+                  }`}
+                >
+                  <SkipPrevIcon className="w-5 h-5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setPaused((p) => !p);
+                  }}
+                  aria-label={paused ? (isBn ? 'চালু করুন' : 'Play') : isBn ? 'থামান' : 'Pause'}
+                  className={`pointer-events-auto w-14 h-14 rounded-full bg-black/50 backdrop-blur-sm flex items-center justify-center text-white transition active:scale-95 cursor-pointer ${
+                    !controlsVisible && !paused ? 'pointer-events-none' : ''
+                  }`}
+                >
+                  {paused ? (
+                    <Play className="w-7 h-7 ml-0.5" fill="currentColor" />
+                  ) : (
+                    <Pause className="w-7 h-7" fill="currentColor" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={activeIdx >= shorts.length - 1}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    goNext();
+                  }}
+                  aria-label={isBn ? 'পরের শর্ট' : 'Next short'}
+                  className={`pointer-events-auto w-11 h-11 rounded-full bg-black/45 backdrop-blur-sm flex items-center justify-center text-white transition active:scale-95 cursor-pointer disabled:opacity-30 disabled:cursor-default ${
+                    !controlsVisible && !paused ? 'pointer-events-none' : ''
+                  }`}
+                >
+                  <SkipNextIcon className="w-5 h-5" />
+                </button>
               </div>
             )}
 
-            {/* Top controls */}
-            <div className="absolute top-3 inset-x-3 flex items-center justify-between">
+            {/* Top-Right Minimal White Overlay Icons matching reference */}
+            <div className="absolute top-3 right-3 flex items-center gap-1 z-20">
               <button
                 type="button"
-                onClick={() => setMuted((m) => !m)}
-                className="w-10 h-10 rounded-full bg-black/50 backdrop-blur-sm flex items-center justify-center cursor-pointer"
-              >
-                {muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('/upload?short=1')}
-                className="h-9 px-3 rounded-full bg-black/50 backdrop-blur-sm text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <PlusSquare className="w-3.5 h-3.5" />
-                {tr('uploadShort')}
-              </button>
-            </div>
-
-            {/* Right Engagement Rail */}
-            <div className="absolute right-3 bottom-24 flex flex-col items-center gap-4">
-              <button
-                type="button"
-                onClick={() => void handleReact(current, 'like')}
-                className="flex flex-col items-center gap-1 cursor-pointer"
-              >
-                <span className={`w-11 h-11 rounded-full flex items-center justify-center ${reactionMap[current.videoId] === 'like' ? 'bg-rose-600' : 'bg-black/55 backdrop-blur-sm'}`}>
-                  <ThumbsUp className="w-5 h-5" />
-                </span>
-                <span className="text-[11px] font-semibold">{current.likesCount}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void handleReact(current, 'dislike')}
-                className="flex flex-col items-center gap-1 cursor-pointer"
-              >
-                <span className={`w-11 h-11 rounded-full flex items-center justify-center ${reactionMap[current.videoId] === 'dislike' ? 'bg-neutral-700' : 'bg-black/55 backdrop-blur-sm'}`}>
-                  <ThumbsDown className="w-5 h-5" />
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setCommentsOpen(true)}
-                className="flex flex-col items-center gap-1 cursor-pointer"
-              >
-                <span className="w-11 h-11 rounded-full bg-black/55 backdrop-blur-sm flex items-center justify-center">
-                  <MessageCircle className="w-5 h-5" />
-                </span>
-                <span className="text-[11px] font-semibold">
-                  {commentsOpen ? Math.max(current.commentsCount, comments.length) : current.commentsCount}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={async () => {
-                  const url = `${window.location.origin}/shorts?id=${encodeURIComponent(current.videoId)}`;
-                  await navigator.clipboard.writeText(url).catch(() => {});
-                  notify(tr('copiedLink'), 'success');
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMuted((m) => !m);
                 }}
-                className="flex flex-col items-center gap-1 cursor-pointer"
+                aria-label={muted ? (isBn ? 'সাউন্ড চালু' : 'Unmute') : isBn ? 'মিউট' : 'Mute'}
+                className="w-10 h-10 rounded-full flex items-center justify-center text-white hover:bg-black/25 active:scale-95 transition cursor-pointer"
               >
-                <span className="w-11 h-11 rounded-full bg-black/55 backdrop-blur-sm flex items-center justify-center">
-                  <Share2 className="w-5 h-5" />
-                </span>
+                {muted ? (
+                  <VolumeX className={`w-6 h-6 ${iconShadow}`} strokeWidth={2} />
+                ) : (
+                  <Volume2 className={`w-6 h-6 ${iconShadow}`} strokeWidth={2} />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onNavigate('/search');
+                }}
+                aria-label={tr('searchBtn')}
+                className="w-10 h-10 rounded-full flex items-center justify-center text-white hover:bg-black/25 active:scale-95 transition cursor-pointer"
+              >
+                <Search className={`w-6 h-6 ${iconShadow}`} strokeWidth={2.1} />
+              </button>
+
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMoreOpen(true);
+                }}
+                aria-label={isBn ? 'আরও অপশন' : 'More options'}
+                className="w-10 h-10 rounded-full flex items-center justify-center text-white hover:bg-black/25 active:scale-95 transition cursor-pointer"
+              >
+                <MoreHorizontal className={`w-6 h-6 ${iconShadow}`} strokeWidth={2.2} />
               </button>
             </div>
 
-            {/* Bottom Creator & Title */}
-            <div className="absolute inset-x-0 bottom-0 p-4 pr-20 bg-gradient-to-t from-black/85 via-black/40 to-transparent space-y-2">
-              <div className="flex items-center gap-2.5">
+            {/* Right Engagement Rail (clean borderless white icons + counts) */}
+            <div className="absolute right-2.5 bottom-4 flex flex-col items-center gap-4 z-20">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handleReact(current, 'like');
+                }}
+                className="flex flex-col items-center gap-1 active:scale-90 transition cursor-pointer"
+                aria-label={tr('like')}
+              >
+                <Heart
+                  className={`w-7 h-7 ${iconShadow} ${liked ? 'text-rose-500' : 'text-white'}`}
+                  fill={liked ? 'currentColor' : 'none'}
+                  strokeWidth={2}
+                />
+                <span className={`text-[11.5px] font-semibold leading-none text-white ${iconShadow}`}>
+                  {displayLikes > 0 ? formatCompactNumber(displayLikes) : isBn ? 'লাইক' : 'Like'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setCommentsOpen(true);
+                }}
+                className="flex flex-col items-center gap-1 active:scale-90 transition cursor-pointer"
+                aria-label={tr('comments')}
+              >
+                <MessageSquareText className={`w-7 h-7 text-white ${iconShadow}`} strokeWidth={1.9} />
+                <span className={`text-[11.5px] font-semibold leading-none text-white ${iconShadow}`}>
+                  {formatCompactNumber(displayComments)}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void toggleSave(current);
+                }}
+                className="flex flex-col items-center gap-1 active:scale-90 transition cursor-pointer"
+                aria-label={tr('save')}
+              >
+                <Bookmark
+                  className={`w-7 h-7 ${iconShadow} ${saved ? 'text-amber-300' : 'text-white'}`}
+                  fill={saved ? 'currentColor' : 'none'}
+                  strokeWidth={1.9}
+                />
+                <span className={`text-[11.5px] font-semibold leading-none text-white ${iconShadow}`}>
+                  {saved ? (isBn ? 'সেভড' : 'Saved') : isBn ? 'সেভ' : 'Save'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handleShare();
+                }}
+                className="flex flex-col items-center gap-1 active:scale-90 transition cursor-pointer"
+                aria-label={tr('share')}
+              >
+                <Forward className={`w-7 h-7 text-white ${iconShadow}`} strokeWidth={2} />
+                <span className={`text-[11.5px] font-semibold leading-none text-white ${iconShadow}`}>
+                  {isBn ? 'শেয়ার' : 'Share'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setAutoAdvance((prev) => {
+                    const next = !prev;
+                    notify(
+                      next
+                        ? isBn
+                          ? 'অটো নেক্সট চালু হয়েছে'
+                          : 'Auto-advance enabled'
+                        : isBn
+                          ? 'লুপ মোড চালু হয়েছে'
+                          : 'Loop mode enabled',
+                      'info'
+                    );
+                    return next;
+                  });
+                }}
+                className="flex flex-col items-center gap-1 active:scale-90 transition cursor-pointer"
+                aria-label={isBn ? 'অটো নেক্সট / লুপ' : 'Auto-advance / Loop'}
+              >
+                <RefreshCw
+                  className={`w-6 h-6 ${iconShadow} ${autoAdvance ? 'text-rose-400' : 'text-white'}`}
+                  strokeWidth={2}
+                />
+                <span className={`text-[11.5px] font-semibold leading-none text-white ${iconShadow}`}>
+                  {autoAdvance ? (isBn ? 'অটো' : 'Auto') : isBn ? 'লুপ' : 'Loop'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onNavigate(`/channel/${encodeURIComponent(current.ownerUid)}`);
+                }}
+                aria-label={current.channelName}
+                className="w-9 h-9 rounded-lg overflow-hidden border-[1.5px] border-white/85 shadow-lg bg-rose-600 text-white font-bold text-xs flex items-center justify-center active:scale-95 transition cursor-pointer"
+              >
+                {current.channelAvatar || current.thumbnailUrl ? (
+                  <img
+                    src={current.channelAvatar || current.thumbnailUrl}
+                    alt={current.channelName}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  current.channelName.charAt(0).toUpperCase()
+                )}
+              </button>
+            </div>
+
+            {/* Bottom Creator Info & Title Overlay */}
+            <div className="absolute inset-x-0 bottom-0 pt-20 pb-4 pl-3.5 pr-16 bg-gradient-to-t from-black/85 via-black/45 to-transparent space-y-2 z-10 pointer-events-none">
+              <div className="flex items-center gap-2.5 pointer-events-auto">
                 <button
                   type="button"
                   onClick={() => onNavigate(`/channel/${encodeURIComponent(current.ownerUid)}`)}
-                  className="font-semibold text-sm hover:underline cursor-pointer"
+                  className="w-9 h-9 rounded-full overflow-hidden ring-1 ring-white/40 bg-rose-600 text-white font-bold text-sm flex items-center justify-center shrink-0 cursor-pointer"
                 >
-                  @{current.channelName}
+                  {current.channelAvatar ? (
+                    <img
+                      src={current.channelAvatar}
+                      alt={current.channelName}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    current.channelName.charAt(0).toUpperCase()
+                  )}
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => onNavigate(`/channel/${encodeURIComponent(current.ownerUid)}`)}
+                  className={`font-bold text-[14px] text-white hover:underline cursor-pointer inline-flex items-center gap-1 min-w-0 truncate ${iconShadow}`}
+                >
+                  <span className="truncate">@{current.channelName}</span>
+                  {isChannelVerified(current.ownerUid) && <BadgeCheck className="w-4 h-4 text-sky-400 shrink-0" />}
+                </button>
+
                 {user?.uid !== current.ownerUid && (
                   <button
                     type="button"
@@ -372,26 +767,115 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
                         avatarUrl: current.channelAvatar,
                       })
                     }
-                    className={`h-7 px-3 rounded-full text-xs font-semibold cursor-pointer ${
-                      isSubscribed(current.ownerUid) ? 'bg-white/20 text-white' : 'bg-white text-black'
+                    className={`shrink-0 whitespace-nowrap h-8 px-3.5 rounded-full text-xs font-semibold cursor-pointer transition ${
+                      subbed
+                        ? 'bg-white/20 backdrop-blur-md text-white border border-white/30'
+                        : 'bg-white text-neutral-950 hover:bg-neutral-100'
                     }`}
                   >
-                    {isSubscribed(current.ownerUid) ? tr('subscribed') : tr('subscribe')}
+                    {subbed ? tr('subscribed') : tr('subscribe')}
                   </button>
                 )}
               </div>
-              <p className="text-sm leading-snug line-clamp-2">{current.title}</p>
-              <p className="text-[11px] text-white/75">{formatViews(current.views, lang)}</p>
+
+              <p className={`text-[13.5px] font-medium text-white leading-snug line-clamp-2 ${iconShadow}`}>
+                {current.title}
+              </p>
+            </div>
+
+            {/* Thin Bottom Red Progress Bar matching reference */}
+            <div
+              onClick={handleSeek}
+              className="absolute inset-x-0 bottom-0 h-[3px] bg-white/25 z-30 cursor-pointer"
+              aria-hidden="true"
+            >
+              <div
+                className="h-full bg-[#ff0033] transition-[width] duration-150"
+                style={{ width: `${Math.min(100, Math.max(0, progressPct))}%` }}
+              />
+            </div>
+          </>
+        )}
+
+        {/* More Options Bottom Sheet */}
+        {moreOpen && current && (
+          <>
+            <div
+              className="absolute inset-0 bg-black/50 z-30"
+              onClick={() => setMoreOpen(false)}
+            />
+            <div className="absolute inset-x-0 bottom-0 bg-[#1c1c1c] rounded-t-2xl z-40 border-t border-white/10 p-3 space-y-1 text-sm">
+              <div className="w-10 h-1 rounded-full bg-white/25 mx-auto mb-2" />
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  onNavigate('/upload?short=1');
+                }}
+                className="w-full px-3.5 py-2.5 rounded-xl hover:bg-white/10 flex items-center gap-3 text-left cursor-pointer"
+              >
+                <PlusSquare className="w-5 h-5 text-rose-400" />
+                <span>{tr('uploadShort')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  void handleReact(current, 'dislike');
+                }}
+                className="w-full px-3.5 py-2.5 rounded-xl hover:bg-white/10 flex items-center gap-3 text-left cursor-pointer"
+              >
+                <ThumbsDown className={`w-5 h-5 ${disliked ? 'text-rose-400' : 'text-white/80'}`} />
+                <span>{disliked ? (isBn ? 'ডিসলাইক সরান' : 'Remove dislike') : isBn ? 'ডিসলাইক' : 'Dislike'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  void handleShare();
+                }}
+                className="w-full px-3.5 py-2.5 rounded-xl hover:bg-white/10 flex items-center gap-3 text-left cursor-pointer"
+              >
+                <Link2 className="w-5 h-5 text-white/80" />
+                <span>{isBn ? 'লিংক কপি করুন' : 'Copy link'}</span>
+              </button>
+              {current.allowDownload && (
+                <button
+                  type="button"
+                  onClick={handleDownload}
+                  className="w-full px-3.5 py-2.5 rounded-xl hover:bg-white/10 flex items-center gap-3 text-left cursor-pointer"
+                >
+                  <Download className="w-5 h-5 text-white/80" />
+                  <span>{tr('download')}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  onNavigate(`/channel/${encodeURIComponent(current.ownerUid)}`);
+                }}
+                className="w-full px-3.5 py-2.5 rounded-xl hover:bg-white/10 flex items-center gap-3 text-left cursor-pointer"
+              >
+                <UserRound className="w-5 h-5 text-white/80" />
+                <span>{isBn ? 'চ্যানেল দেখুন' : 'View channel'}</span>
+              </button>
             </div>
           </>
         )}
 
         {/* Comments Drawer */}
         {commentsOpen && current && (
-          <div className="absolute inset-x-0 bottom-0 h-[62%] bg-[#161616] rounded-t-2xl flex flex-col z-20 border-t border-neutral-800">
+          <div className="absolute inset-x-0 bottom-0 h-[62%] bg-[#161616] rounded-t-2xl flex flex-col z-40 border-t border-neutral-800">
             <div className="flex items-center justify-between px-4 py-3 border-b border-neutral-800">
-              <span className="font-semibold text-sm">{tr('comments')}</span>
-              <button type="button" onClick={() => setCommentsOpen(false)} className="w-8 h-8 rounded-full hover:bg-neutral-800 flex items-center justify-center">
+              <span className="font-semibold text-sm">
+                {tr('comments')} {displayComments > 0 ? `(${formatCompactNumber(displayComments)})` : ''}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCommentsOpen(false)}
+                className="w-8 h-8 rounded-full hover:bg-neutral-800 flex items-center justify-center cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -413,9 +897,13 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
                 value={commentText}
                 onChange={(e) => setCommentText(e.target.value)}
                 placeholder={tr('addComment')}
-                className="flex-1 h-10 px-3 rounded-full bg-neutral-900 text-sm focus:outline-none"
+                className="flex-1 h-10 px-3.5 rounded-full bg-neutral-900 text-sm text-white placeholder:text-neutral-500 focus:outline-none focus:ring-1 focus:ring-rose-500"
               />
-              <button type="submit" disabled={postingComment} className="w-10 h-10 rounded-full bg-rose-600 flex items-center justify-center disabled:opacity-60 cursor-pointer">
+              <button
+                type="submit"
+                disabled={postingComment}
+                className="w-10 h-10 rounded-full bg-rose-600 flex items-center justify-center disabled:opacity-60 cursor-pointer shrink-0"
+              >
                 <Send className="w-4 h-4" />
               </button>
             </form>
@@ -428,7 +916,8 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
         <button
           type="button"
           disabled={activeIdx === 0}
-          onClick={() => { setCommentsOpen(false); setPaused(false); setActiveIdx((i) => Math.max(0, i - 1)); }}
+          onClick={goPrev}
+          aria-label={isBn ? 'আগের শর্ট' : 'Previous short'}
           className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-30 flex items-center justify-center cursor-pointer"
         >
           <ChevronUp className="w-5 h-5" />
@@ -436,7 +925,8 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
         <button
           type="button"
           disabled={activeIdx >= shorts.length - 1}
-          onClick={() => { setCommentsOpen(false); setPaused(false); setActiveIdx((i) => Math.min(shorts.length - 1, i + 1)); }}
+          onClick={goNext}
+          aria-label={isBn ? 'পরের শর্ট' : 'Next short'}
           className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-30 flex items-center justify-center cursor-pointer"
         >
           <ChevronDown className="w-5 h-5" />

@@ -311,6 +311,7 @@ export async function syncCurrentUserToDirectory(payload: {
   channelBannerUrl?: string;
   subscribersCount?: number;
   videosCount?: number;
+  createChannel?: boolean;
 }): Promise<void> {
   if (!auth.currentUser) return;
   try {

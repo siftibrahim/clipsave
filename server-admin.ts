@@ -1706,8 +1706,8 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
           bannerUrl: c.bannerUrl || '',
           subscribersCount: c.subscribersCount,
           videosCount: c.videosCount,
-          verified: Boolean(c.verified || c.ownerVerified),
-          ownerVerified: true,
+          verified: Boolean(c.verified),
+          ownerVerified: Boolean(c.ownerVerified || c.verified),
         }));
       res.json({ channels: publicChannels });
     });
@@ -1733,8 +1733,8 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
           bannerUrl: c.bannerUrl || '',
           subscribersCount: c.subscribersCount,
           videosCount: c.videosCount,
-          verified: Boolean(c.verified || c.ownerVerified),
-          ownerVerified: true,
+          verified: Boolean(c.verified),
+          ownerVerified: Boolean(c.ownerVerified || c.verified),
         },
       });
     });
@@ -1761,6 +1761,7 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
         channelBannerUrl?: string;
         subscribersCount?: number;
         videosCount?: number;
+        createChannel?: boolean;
       };
       const now = new Date().toISOString();
       const phoneRec = deps.getVerifiedPhonesMap()[callerUser.uid];
@@ -1772,10 +1773,7 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
       const accountType: 'user' | 'channel_owner' = isChannelOwner ? 'channel_owner' : 'user';
 
       const displayName = sanitizeText(body.displayName || prevUser?.displayName || callerUser.email.split('@')[0] || 'User', 80);
-      const channelName = sanitizeText(body.channelName || prevCh?.name || displayName, 80);
-      const channelHandle = sanitizeText(body.channelHandle || prevCh?.handle || `user-${callerUser.uid.slice(0, 6)}`, 40)
-        .toLowerCase()
-        .replace(/[^a-z0-9_\-]/g, '') || `user-${callerUser.uid.slice(0, 6).toLowerCase()}`;
+      const requestedChannelName = sanitizeText(body.channelName || '', 80);
 
       directory.users[callerUser.uid] = {
         uid: callerUser.uid,
@@ -1802,37 +1800,51 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
         updatedAt: now,
       };
 
-      directory.channels[callerUser.uid] = {
-        uid: callerUser.uid,
-        name: channelName,
-        handle: channelHandle,
-        description: sanitizeText(body.channelDescription ?? prevCh?.description ?? '', 500),
-        avatarUrl: sanitizeUrlOrEmpty(body.channelAvatarUrl ?? prevCh?.avatarUrl ?? ''),
-        bannerUrl: sanitizeUrlOrEmpty(body.channelBannerUrl ?? prevCh?.bannerUrl ?? ''),
-        subscribersCount: Math.max(0, Math.min(1_000_000_000, Math.round(Number(body.subscribersCount ?? prevCh?.subscribersCount ?? 0)))),
-        videosCount: Math.max(0, Math.min(1_000_000, Math.round(Number(body.videosCount ?? prevCh?.videosCount ?? 0)))),
-        verified: adminVerified,
-        ownerVerified: isChannelOwner,
-        emailVerified: callerUser.emailVerified,
-        phoneVerified,
-        accountType,
-        suspended: Boolean(prevCh?.suspended || prevUser?.suspended || prevUser?.banned),
-        monetized: Boolean(prevCh?.monetized),
-        monetizationStatus: prevCh?.monetizationStatus || 'none',
-        shortsDisabled: Boolean(prevCh?.shortsDisabled || prevUser?.shortsDisabled),
-        liveDisabled: Boolean(prevCh?.liveDisabled || prevUser?.liveDisabled),
-        commentsDisabled: Boolean(prevCh?.commentsDisabled || prevUser?.commentsDisabled),
-        restrictionsNote: prevCh?.restrictionsNote || '',
-        namePendingSync: false,
-        createdAt: prevCh?.createdAt || now,
-        updatedAt: now,
-      };
+      const shouldSyncChannel = Boolean(
+        prevCh ||
+        isChannelOwner ||
+        (body.createChannel === true && requestedChannelName)
+      );
+
+      if (shouldSyncChannel) {
+        const channelName = requestedChannelName || prevCh?.name || displayName;
+        const channelHandle = sanitizeText(body.channelHandle || prevCh?.handle || `user-${callerUser.uid.slice(0, 6)}`, 40)
+          .toLowerCase()
+          .replace(/[^a-z0-9_\-]/g, '') || `user-${callerUser.uid.slice(0, 6).toLowerCase()}`;
+
+        directory.channels[callerUser.uid] = {
+          uid: callerUser.uid,
+          name: channelName,
+          handle: channelHandle,
+          description: sanitizeText(body.channelDescription ?? prevCh?.description ?? '', 500),
+          avatarUrl: sanitizeUrlOrEmpty(body.channelAvatarUrl ?? prevCh?.avatarUrl ?? ''),
+          bannerUrl: sanitizeUrlOrEmpty(body.channelBannerUrl ?? prevCh?.bannerUrl ?? ''),
+          subscribersCount: Math.max(0, Math.min(1_000_000_000, Math.round(Number(body.subscribersCount ?? prevCh?.subscribersCount ?? 0)))),
+          videosCount: Math.max(0, Math.min(1_000_000, Math.round(Number(body.videosCount ?? prevCh?.videosCount ?? 0)))),
+          verified: adminVerified,
+          ownerVerified: isChannelOwner,
+          emailVerified: callerUser.emailVerified,
+          phoneVerified,
+          accountType,
+          suspended: Boolean(prevCh?.suspended || prevUser?.suspended || prevUser?.banned),
+          monetized: Boolean(prevCh?.monetized),
+          monetizationStatus: prevCh?.monetizationStatus || 'none',
+          shortsDisabled: Boolean(prevCh?.shortsDisabled || prevUser?.shortsDisabled),
+          liveDisabled: Boolean(prevCh?.liveDisabled || prevUser?.liveDisabled),
+          commentsDisabled: Boolean(prevCh?.commentsDisabled || prevUser?.commentsDisabled),
+          restrictionsNote: prevCh?.restrictionsNote || '',
+          namePendingSync: false,
+          createdAt: prevCh?.createdAt || now,
+          updatedAt: now,
+        };
+      }
 
       saveDirectory();
       res.json({
         ok: true,
         accountType,
         isChannelOwner,
+        adminVerified,
         emailVerified: callerUser.emailVerified,
         phoneVerified,
         ownerVerified: isChannelOwner,

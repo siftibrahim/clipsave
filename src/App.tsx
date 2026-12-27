@@ -1,10 +1,12 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Wrench } from 'lucide-react';
 import { AnnouncementVideoModal } from './components/AnnouncementVideoModal';
 import { AppShell } from './components/AppShell';
+import { BackgroundUploadBanner } from './components/BackgroundUploadBanner';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MiniPlayer } from './components/MiniPlayer';
 import { AppProvider, useApp } from './context/AppContext';
+import { UploadProvider } from './context/UploadContext';
 import { AdminPage } from './pages/AdminPage';
 import { ChannelPage } from './pages/ChannelPage';
 import { HomePage } from './pages/HomePage';
@@ -27,23 +29,64 @@ function parseLocation() {
 }
 
 function ClipSaveRouter() {
-  const { settings, isAdmin, superAdminRedirectPending, consumeSuperAdminRedirect, miniPlayer, closeMiniPlayer, tr } = useApp();
+  const {
+    settings,
+    isAdmin,
+    superAdminRedirectPending,
+    consumeSuperAdminRedirect,
+    miniPlayer,
+    openMiniPlayer,
+    closeMiniPlayer,
+    activeWatchRef,
+    tr,
+  } = useApp();
   const [loc, setLoc] = useState(parseLocation);
+  const prevPathRef = useRef(loc.pathname);
 
   useEffect(() => {
-    const onPop = () => setLoc(parseLocation());
+    prevPathRef.current = loc.pathname;
+  }, [loc.pathname]);
+
+  const maybeAutoDockMiniPlayer = useCallback(
+    (fromPath: string, toPath: string) => {
+      if (!fromPath.startsWith('/watch/')) return;
+      if (toPath.startsWith('/watch/') || toPath.startsWith('/shorts') || toPath.startsWith('/admin')) {
+        activeWatchRef.current = null;
+        return;
+      }
+      const snap = activeWatchRef.current;
+      activeWatchRef.current = null;
+      if (snap && snap.playing && snap.currentTime > 0.2) {
+        openMiniPlayer(snap.video, snap.currentTime);
+      }
+    },
+    [activeWatchRef, openMiniPlayer]
+  );
+
+  useEffect(() => {
+    const onPop = () => {
+      const next = parseLocation();
+      maybeAutoDockMiniPlayer(prevPathRef.current, next.pathname);
+      prevPathRef.current = next.pathname;
+      setLoc(next);
+    };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
-  }, []);
+  }, [maybeAutoDockMiniPlayer]);
 
-  const navigate = useCallback((to: string) => {
-    const url = new URL(to, window.location.origin);
-    if (url.pathname + url.search !== window.location.pathname + window.location.search) {
-      window.history.pushState({}, '', url.pathname + url.search);
-    }
-    setLoc({ pathname: url.pathname, search: url.search });
-    window.scrollTo({ top: 0, behavior: 'auto' });
-  }, []);
+  const navigate = useCallback(
+    (to: string) => {
+      const url = new URL(to, window.location.origin);
+      maybeAutoDockMiniPlayer(prevPathRef.current, url.pathname);
+      prevPathRef.current = url.pathname;
+      if (url.pathname + url.search !== window.location.pathname + window.location.search) {
+        window.history.pushState({}, '', url.pathname + url.search);
+      }
+      setLoc({ pathname: url.pathname, search: url.search });
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    },
+    [maybeAutoDockMiniPlayer]
+  );
 
   useEffect(() => {
     if (superAdminRedirectPending) {
@@ -220,6 +263,7 @@ function ClipSaveRouter() {
       onSearchSubmit={handleSearchSubmit}
     >
       {content}
+      <BackgroundUploadBanner currentPath={loc.pathname} onNavigate={navigate} />
       <AnnouncementVideoModal currentPath={loc.pathname} onNavigate={navigate} />
       {miniPlayer && (
         <MiniPlayer
@@ -242,7 +286,9 @@ export default function App() {
   return (
     <ErrorBoundary>
       <AppProvider>
-        <ClipSaveRouter />
+        <UploadProvider>
+          <ClipSaveRouter />
+        </UploadProvider>
       </AppProvider>
     </ErrorBoundary>
   );

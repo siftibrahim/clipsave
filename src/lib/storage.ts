@@ -32,7 +32,8 @@ async function uploadDirectToR2(
   kind: UploadKind,
   filename: string,
   idToken: string,
-  onProgress?: (p: UploadProgress) => void
+  onProgress?: (p: UploadProgress) => void,
+  signal?: AbortSignal
 ): Promise<UploadResult> {
   const presignResp = await fetch('/api/storage/r2/presign', {
     method: 'POST',
@@ -74,15 +75,30 @@ async function uploadDirectToR2(
       });
     };
 
+    if (signal?.aborted) {
+      reject(new Error('Upload cancelled.'));
+      return;
+    }
+    const onAbort = () => xhr.abort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const cleanupAbort = () => signal?.removeEventListener('abort', onAbort);
+
     xhr.onload = () => {
+      cleanupAbort();
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve();
       } else {
         reject(new Error(`Cloudflare R2 upload failed (HTTP ${xhr.status}). Check R2 CORS settings.`));
       }
     };
-    xhr.onerror = () => reject(new Error('Network or CORS error uploading directly to Cloudflare R2.'));
-    xhr.onabort = () => reject(new Error('Upload cancelled.'));
+    xhr.onerror = () => {
+      cleanupAbort();
+      reject(new Error('Network or CORS error uploading directly to Cloudflare R2.'));
+    };
+    xhr.onabort = () => {
+      cleanupAbort();
+      reject(new Error('Upload cancelled.'));
+    };
     xhr.send(file);
   });
 
@@ -106,8 +122,12 @@ export async function uploadMediaFile(
   file: Blob,
   kind: UploadKind,
   filename: string,
-  onProgress?: (p: UploadProgress) => void
+  onProgress?: (p: UploadProgress) => void,
+  signal?: AbortSignal
 ): Promise<UploadResult> {
+  if (signal?.aborted) {
+    throw new Error('Upload cancelled.');
+  }
   const user = auth.currentUser;
   if (!user) {
     throw new Error('Please sign in before uploading.');
@@ -116,7 +136,7 @@ export async function uploadMediaFile(
 
   // Use direct browser-to-Cloudflare R2 upload when R2 is configured (subtitles go through server for .srt -> .vtt conversion)
   if (kind !== 'subtitle' && (await isR2Enabled())) {
-    return uploadDirectToR2(file, kind, filename, idToken, onProgress);
+    return uploadDirectToR2(file, kind, filename, idToken, onProgress, signal);
   }
 
   return new Promise<UploadResult>((resolve, reject) => {
@@ -140,7 +160,16 @@ export async function uploadMediaFile(
       });
     };
 
+    if (signal?.aborted) {
+      reject(new Error('Upload cancelled.'));
+      return;
+    }
+    const onAbort = () => xhr.abort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const cleanupAbort = () => signal?.removeEventListener('abort', onAbort);
+
     xhr.onload = () => {
+      cleanupAbort();
       try {
         const data = JSON.parse(xhr.responseText || '{}') as UploadResult & { error?: string };
         if (xhr.status >= 200 && xhr.status < 300 && data.fileId && data.url) {
@@ -153,8 +182,14 @@ export async function uploadMediaFile(
       }
     };
 
-    xhr.onerror = () => reject(new Error('Network error during upload.'));
-    xhr.onabort = () => reject(new Error('Upload cancelled.'));
+    xhr.onerror = () => {
+      cleanupAbort();
+      reject(new Error('Network error during upload.'));
+    };
+    xhr.onabort = () => {
+      cleanupAbort();
+      reject(new Error('Upload cancelled.'));
+    };
     xhr.send(file);
   });
 }

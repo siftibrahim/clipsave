@@ -188,6 +188,7 @@ interface AppContextValue {
   miniPlayer: { video: VideoRecord; startAtSec: number } | null;
   openMiniPlayer: (video: VideoRecord, startAtSec?: number) => void;
   closeMiniPlayer: () => void;
+  activeWatchRef: React.MutableRefObject<{ video: VideoRecord; currentTime: number; playing: boolean } | null>;
 
   playlists: Playlist[];
   refreshPlaylists: () => Promise<void>;
@@ -428,6 +429,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [subscriptions, setSubscriptions] = useState<SubscriptionEntry[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [miniPlayer, setMiniPlayer] = useState<{ video: VideoRecord; startAtSec: number } | null>(null);
+  const activeWatchRef = useRef<{ video: VideoRecord; currentTime: number; playing: boolean } | null>(null);
   const [browserNotifPermission, setBrowserNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
   );
@@ -2359,6 +2361,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         miniPlayer,
         openMiniPlayer,
         closeMiniPlayer,
+        activeWatchRef,
         playlists,
         refreshPlaylists,
         createPlaylist,

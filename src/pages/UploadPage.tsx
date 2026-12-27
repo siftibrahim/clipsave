@@ -6,7 +6,6 @@ import {
   CalendarClock,
   Captions,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -23,8 +22,6 @@ import {
   MapPin,
   Music2,
   Pencil,
-  ShieldAlert,
-  ShieldCheck,
   Sparkles,
   Type,
   Upload,
@@ -33,32 +30,21 @@ import {
   Volume2,
   VolumeX,
   X,
-  XCircle,
 } from 'lucide-react';
-import { collection, doc, getDocs, increment, limit, query, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import uploadEmptyState from '../assets/images/upload_empty_state_1798189640460.jpg';
 import { VerificationGate } from '../components/VerificationGate';
 import { useApp } from '../context/AppContext';
+import { useUploadManager } from '../context/UploadContext';
 import { VIDEO_CATEGORIES } from '../lib/categories';
-import { db } from '../lib/firebase';
-import { formatBytes, formatDuration, makeSafeDocId } from '../lib/format';
-import { deleteStoredFile, extractVideoMetaAndFrames, uploadMediaFile } from '../lib/storage';
-import { syncVideoToDirectory } from '../lib/adminApi';
-import {
-  blobToCompactJpegDataUrl,
-  checkUploadCopyright,
-  computeFileSha256,
-  computeImageDHash,
-  registerVideoFingerprint,
-  runUploadSafetyScan,
-} from '../lib/trustApi';
+import { formatBytes, formatDuration } from '../lib/format';
+import { extractVideoMetaAndFrames } from '../lib/storage';
+import { computeFileSha256, computeImageDHash } from '../lib/trustApi';
 import {
   VIDEO_FILTER_PRESETS,
-  applyFilterToBlob,
   getVideoFilterClass,
   type VideoFilterId,
 } from '../lib/videoFilters';
-import type { VideoCategory, VideoMimeType, VideoVisibility } from '../types/media';
+import type { VideoCategory, VideoVisibility } from '../types/media';
 
 interface UploadPageProps {
   defaultShort?: boolean;
@@ -66,15 +52,15 @@ interface UploadPageProps {
   onUploaded: (videoId: string, isShort?: boolean) => void;
 }
 
-type CheckState = 'idle' | 'checking' | 'pass' | 'warn' | 'block';
 type UploadStep = 'select' | 'editor' | 'details';
 type EditorTool = 'none' | 'filters' | 'text';
 
 const MAX_TITLE_LEN = 100;
 const MAX_DESC_LEN = 3000;
 
-export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, onNavigate, onUploaded }) => {
-  const { lang, tr, user, isAdmin, phoneVerified, myChannel, openAuthModal, refreshVideos, pushNotification, notify } = useApp();
+export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, onNavigate }) => {
+  const { lang, tr, user, isAdmin, phoneVerified, myChannel, openAuthModal, notify } = useApp();
+  const { startBackgroundUpload } = useUploadManager();
   const isBn = lang === 'bn';
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -89,7 +75,6 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
   // Background pre-computed copyright fingerprint (started immediately on file selection)
   const sha256PromiseRef = useRef<Promise<string> | null>(null);
   const frameHashesPromiseRef = useRef<Promise<string[]> | null>(null);
-  const publishingLockRef = useRef(false);
 
   const [step, setStep] = useState<UploadStep>('select');
   const [dragActive, setDragActive] = useState(false);
@@ -131,20 +116,6 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
   const [scheduledAt, setScheduledAt] = useState('');
   const [allowDownload, setAllowDownload] = useState(true);
 
-  const [submitting, setSubmitting] = useState(false);
-  const [stage, setStage] = useState('');
-  const [progressPct, setProgressPct] = useState(0);
-  const [loadedBytes, setLoadedBytes] = useState(0);
-  const [totalBytes, setTotalBytes] = useState(0);
-  const [speedBps, setSpeedBps] = useState(0);
-  const [safetyCheck, setSafetyCheck] = useState<{ state: CheckState; note: string }>({
-    state: 'idle',
-    note: '',
-  });
-  const [copyrightCheck, setCopyrightCheck] = useState<{ state: CheckState; note: string }>({
-    state: 'idle',
-    note: '',
-  });
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const isPortrait = videoHeight >= videoWidth;
@@ -162,7 +133,6 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
   }, []);
 
   const resetFileSelection = () => {
-    if (submitting) return;
     if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
     previewUrlRef.current = '';
     frameUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
@@ -182,13 +152,7 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
     setSubtitleFile(null);
     setFilterPreset('normal');
     setOverlayText('');
-    setSafetyCheck({ state: 'idle', note: '' });
-    setCopyrightCheck({ state: 'idle', note: '' });
     setErrorMsg(null);
-    setProgressPct(0);
-    setLoadedBytes(0);
-    setTotalBytes(0);
-    setSpeedBps(0);
     setShowThumbPicker(false);
     setStep('select');
   };
@@ -222,9 +186,6 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
     setCustomThumb(null);
     setFrameOptions([]);
     setSelectedFrameIdx(0);
-    setSafetyCheck({ state: 'idle', note: '' });
-    setCopyrightCheck({ state: 'idle', note: '' });
-    setTotalBytes(file.size);
     setFilterPreset('normal');
     setOverlayText('');
     setActiveTool('filters');
@@ -263,8 +224,8 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
     }
   };
 
-  const publishVideo = async (overrideVisibility?: VideoVisibility) => {
-    if (!user || !videoFile || submitting || publishingLockRef.current) return;
+  const publishVideo = (overrideVisibility?: VideoVisibility) => {
+    if (!user || !videoFile) return;
     if (!isAdmin && !user.emailVerified) {
       setErrorMsg(tr('verifyEmailBanner'));
       return;
@@ -280,383 +241,51 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
     }
 
     const finalVisibility: VideoVisibility = overrideVisibility || visibility;
+    const tags = tagsRaw
+      .split(',')
+      .map((t) => t.trim().slice(0, 30))
+      .filter(Boolean)
+      .slice(0, 10);
 
-    publishingLockRef.current = true;
-    setSubmitting(true);
-    setErrorMsg(null);
-    setProgressPct(0);
-    setLoadedBytes(0);
-    setTotalBytes(videoFile.size);
-    setSpeedBps(0);
-    setSafetyCheck({ state: 'checking', note: isBn ? 'যাচাই চলছে…' : 'Scanning…' });
-    setCopyrightCheck({ state: 'checking', note: isBn ? 'যাচাই চলছে…' : 'Checking…' });
-    setStage(isBn ? 'আপলোড ও যাচাই চলছে…' : 'Uploading & checking…');
+    const baseThumb = customThumb
+      ? { blob: customThumb.blob, name: customThumb.name }
+      : frameOptions[selectedFrameIdx]
+        ? { blob: frameOptions[selectedFrameIdx].blob, name: 'thumb.jpg' }
+        : null;
 
-    let uploadedVideoId = '';
-    let uploadedThumbId = '';
-    let uploadedSubId = '';
+    const jobId = startBackgroundUpload({
+      videoFile,
+      title: cleanTitle,
+      description: description.trim(),
+      location: location.trim(),
+      category,
+      tags,
+      visibility: finalVisibility,
+      isDraft: overrideVisibility === 'private',
+      isShort,
+      scheduledAt,
+      allowDownload,
+      madeForKids,
+      durationSec,
+      filterPreset,
+      overlayText,
+      baseThumb,
+      safetyFrameBlobs: frameOptions.slice(0, 2).map((f) => f.blob),
+      copyrightFrameBlobs: frameOptions.slice(0, 4).map((f) => f.blob),
+      subtitleFile,
+      sha256Promise: sha256PromiseRef.current,
+      frameHashesPromise: frameHashesPromiseRef.current,
+    });
 
-    const cleanupOrphans = async () => {
-      const jobs: Promise<unknown>[] = [];
-      if (uploadedVideoId) jobs.push(deleteStoredFile('video', uploadedVideoId).catch(() => {}));
-      if (uploadedThumbId) jobs.push(deleteStoredFile('thumbnail', uploadedThumbId).catch(() => {}));
-      if (uploadedSubId) jobs.push(deleteStoredFile('subtitle', uploadedSubId).catch(() => {}));
-      await Promise.all(jobs);
-      uploadedVideoId = '';
-      uploadedThumbId = '';
-      uploadedSubId = '';
-    };
-
-    try {
-      const channelName = (myChannel?.name || user.displayName || 'Creator').slice(0, 80);
-      const tags = tagsRaw
-        .split(',')
-        .map((t) => t.trim().slice(0, 30))
-        .filter(Boolean)
-        .slice(0, 10);
-
-      const baseThumb = customThumb
-        ? { blob: customThumb.blob, name: customThumb.name }
-        : frameOptions[selectedFrameIdx]
-          ? { blob: frameOptions[selectedFrameIdx].blob, name: 'thumb.jpg' }
-          : null;
-
-      // Bake chosen filter directly into the thumbnail JPEG so feeds match the edited video!
-      const chosenThumbPromise = baseThumb
-        ? applyFilterToBlob(baseThumb.blob, filterPreset).then((blob) => ({
-            blob,
-            name: baseThumb.name,
-          }))
-        : Promise.resolve(null);
-
-      // Prepare ultra-compact 320px JPEG frames (max 2) for fast safety screening
-      const sampleFramesPromise = Promise.all(
-        frameOptions.slice(0, 2).map((f) => blobToCompactJpegDataUrl(f.blob, 320))
-      ).then((arr) => arr.filter(Boolean));
-
-      // Task 1: Video upload (starts immediately so progress moves right away!)
-      const videoUploadTask = uploadMediaFile(videoFile, 'video', videoFile.name, (p) => {
-        setProgressPct(p.percent);
-        setLoadedBytes(p.loaded);
-        setTotalBytes(p.total);
-        setSpeedBps(p.speedBps);
-      }).then((res) => {
-        uploadedVideoId = res.fileId;
-        return res;
-      });
-
-      // Task 2: Filtered thumbnail upload in parallel
-      const thumbUploadTask = chosenThumbPromise.then((thumb) => {
-        if (!thumb) return null;
-        return uploadMediaFile(thumb.blob, 'thumbnail', thumb.name).then((res) => {
-          uploadedThumbId = res.fileId;
-          return res;
-        });
-      });
-
-      // Task 3: Subtitle upload in parallel
-      const subUploadTask = subtitleFile
-        ? uploadMediaFile(subtitleFile, 'subtitle', subtitleFile.name).then((res) => {
-            uploadedSubId = res.fileId;
-            return res;
-          })
-        : Promise.resolve(null);
-
-      // Task 4: Automated Safety scan in parallel
-      const safetyTask = sampleFramesPromise
-        .then((frameDataUrls) =>
-          runUploadSafetyScan({
-            title: cleanTitle,
-            description: description.trim(),
-            tags,
-            category,
-            filename: videoFile.name,
-            channelName,
-            frameDataUrls,
-          })
-        )
-        .then((res) => {
-          if (res.verdict === 'block') {
-            setSafetyCheck({
-              state: 'block',
-              note: res.reason || (isBn ? 'নীতিমালা লঙ্ঘন' : 'Policy violation'),
-            });
-          } else if (res.verdict === 'age_restricted') {
-            setSafetyCheck({
-              state: 'warn',
-              note: isBn ? '১৮+ সতর্কতাসহ অনুমোদিত' : 'Approved (18+ advisory)',
-            });
-          } else if (res.verdict === 'review') {
-            setSafetyCheck({
-              state: 'warn',
-              note: isBn ? 'রিভিউয়ের জন্য চিহ্নিত' : 'Flagged for review',
-            });
-          } else {
-            setSafetyCheck({
-              state: 'pass',
-              note: isBn ? 'কোনো সমস্যা পাওয়া যায়নি' : 'No issues found',
-            });
-          }
-          return res;
-        });
-
-      // Task 5: Cross-channel Copyright check in parallel
-      const hashesPromise = Promise.all([
-        sha256PromiseRef.current ?? computeFileSha256(videoFile).catch(() => ''),
-        frameHashesPromiseRef.current ??
-          Promise.all(frameOptions.slice(0, 4).map((f) => computeImageDHash(f.blob)))
-            .then((a) => a.filter(Boolean))
-            .catch(() => []),
-      ]);
-
-      const copyrightTask = hashesPromise
-        .then(([sha256, frameHashes]) =>
-          checkUploadCopyright({
-            sha256,
-            frameHashes,
-            durationSec: Math.max(0, Math.round(durationSec || 0)),
-            fileSizeBytes: videoFile.size,
-            title: cleanTitle,
-            channelName,
-          }).then((res) => ({ res, sha256, frameHashes }))
-        )
-        .then((out) => {
-          if (out.res.blocked && out.res.claim) {
-            setCopyrightCheck({
-              state: 'block',
-              note: isBn
-                ? `"${out.res.claim.originalChannelName}" চ্যানেলের কপি`
-                : `Matches "${out.res.claim.originalChannelName}"`,
-            });
-          } else {
-            setCopyrightCheck({
-              state: 'pass',
-              note: isBn ? 'কোনো কপিরাইট ক্লেইম নেই' : 'No copyright claims',
-            });
-          }
-          return out;
-        });
-
-      const [safetySettled, copyrightSettled, videoSettled, thumbSettled, subSettled] =
-        await Promise.allSettled([
-          safetyTask,
-          copyrightTask,
-          videoUploadTask,
-          thumbUploadTask,
-          subUploadTask,
-        ]);
-
-      if (safetySettled.status === 'fulfilled' && safetySettled.value.verdict === 'block') {
-        await cleanupOrphans();
-        const reason = safetySettled.value.reason;
-        setErrorMsg(
-          isBn
-            ? `আপলোড ব্লক করা হয়েছে (নিরাপত্তা নীতি): ${reason || 'অনুপযুক্ত বা ক্ষতিকর ভিডিও শনাক্ত হয়েছে।'}`
-            : `Upload blocked by ClipSave safety policy: ${reason || 'Harmful or unsafe content detected.'}`
-        );
-        return;
-      }
-
-      if (
-        copyrightSettled.status === 'fulfilled' &&
-        copyrightSettled.value.res.blocked &&
-        copyrightSettled.value.res.claim
-      ) {
-        await cleanupOrphans();
-        const origCh = copyrightSettled.value.res.claim.originalChannelName;
-        const origTitle = copyrightSettled.value.res.claim.originalTitle;
-        setErrorMsg(
-          isBn
-            ? `কপিরাইট ক্লেইম! এই ভিডিওটি ইতিমধ্যেই "${origCh}" চ্যানেলে ("${origTitle}") আপলোড করা আছে। অন্য চ্যানেলের ভিডিও পুনরায় আপলোড করা যাবে না।`
-            : `Copyright claim! This video already exists on "${origCh}" ("${origTitle}"). Re-uploading another ClipSave channel's video is not allowed.`
-        );
-        return;
-      }
-
-      if (safetySettled.status === 'rejected') {
-        await cleanupOrphans();
-        throw safetySettled.reason;
-      }
-      if (copyrightSettled.status === 'rejected') {
-        await cleanupOrphans();
-        throw copyrightSettled.reason;
-      }
-      if (videoSettled.status === 'rejected') {
-        await cleanupOrphans();
-        throw videoSettled.reason;
-      }
-
-      const safetyRes = safetySettled.value;
-      const { sha256, frameHashes } = copyrightSettled.value;
-      const uploadedVideo = videoSettled.value;
-      const uploadedThumb = thumbSettled.status === 'fulfilled' ? thumbSettled.value : null;
-      const uploadedSub = subSettled.status === 'fulfilled' ? subSettled.value : null;
-
-      setStage(tr('savingDetails'));
-      const videoId = makeSafeDocId('vid');
-
-      // Save copyright fingerprint + extended metadata (filterPreset, overlayText, location, madeForKids, safety verdict) on our server
-      try {
-        await registerVideoFingerprint({
-          videoId,
-          channelName,
-          title: cleanTitle,
-          sha256,
-          frameHashes,
-          durationSec: Math.max(0, Math.round(durationSec || 0)),
-          fileSizeBytes: uploadedVideo.sizeBytes,
-          isShort,
-          filterPreset,
-          overlayText: overlayText.trim().slice(0, 100),
-          location: location.trim().slice(0, 100),
-          madeForKids,
-          ageRestricted: Boolean(safetyRes.ageRestricted),
-          contentWarning: safetyRes.warningLabel || '',
-          safetyVerdict: safetyRes.verdict,
-          safetyScore: safetyRes.riskScore,
-        });
-      } catch (fpErr) {
-        await cleanupOrphans();
-        throw fpErr;
-      }
-
-      const safeMime: VideoMimeType =
-        uploadedVideo.mimeType === 'video/webm' ||
-        uploadedVideo.mimeType === 'video/quicktime' ||
-        uploadedVideo.mimeType === 'video/ogg'
-          ? uploadedVideo.mimeType
-          : 'video/mp4';
-
-      const thumbnailFileId = uploadedThumb?.fileId || '';
-      const thumbnailUrl = uploadedThumb?.url || '';
-      const subtitleFileId = uploadedSub?.fileId || '';
-      const subtitleUrl = uploadedSub?.url || '';
-
-      // IMPORTANT: Write ONLY fields strictly allowlisted in the live deployed firestore.rules so uploads NEVER fail with "Missing or insufficient permissions."
-      await setDoc(doc(db, 'videos', videoId), {
-        videoId,
-        ownerUid: user.uid,
-        channelName,
-        channelHandle: (myChannel?.handle || '').slice(0, 40),
-        channelAvatar: (myChannel?.avatarUrl || user.photoURL || '').slice(0, 500),
-        title: cleanTitle.slice(0, 140),
-        description: description.trim().slice(0, MAX_DESC_LEN),
-        category,
-        tags,
-        videoFileId: uploadedVideo.fileId,
-        videoUrl: uploadedVideo.url,
-        thumbnailFileId,
-        thumbnailUrl,
-        subtitleFileId,
-        subtitleUrl,
-        isShort,
-        scheduledAt: scheduledAt || '',
-        durationSec: Math.max(0, Math.round(durationSec || 0)),
-        fileSizeBytes: uploadedVideo.sizeBytes,
-        mimeType: safeMime,
-        visibility: finalVisibility,
-        allowDownload,
-        views: 0,
-        likesCount: 0,
-        dislikesCount: 0,
-        commentsCount: 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      await updateDoc(doc(db, 'channels', user.uid), {
-        videosCount: increment(1),
-        updatedAt: serverTimestamp(),
-      }).catch(() => {});
-
-      void syncVideoToDirectory({
-        videoId,
-        ownerUid: user.uid,
-        channelName,
-        channelHandle: (myChannel?.handle || '').slice(0, 40),
-        channelAvatar: (myChannel?.avatarUrl || user.photoURL || '').slice(0, 500),
-        title: cleanTitle.slice(0, 140),
-        description: description.trim().slice(0, 500),
-        category,
-        tags,
-        videoFileId: uploadedVideo.fileId,
-        videoUrl: uploadedVideo.url,
-        thumbnailUrl,
-        isShort,
-        scheduledAt: scheduledAt || '',
-        durationSec: Math.max(0, Math.round(durationSec || 0)),
-        fileSizeBytes: uploadedVideo.sizeBytes,
-        mimeType: safeMime,
-        visibility: finalVisibility,
-        allowDownload,
-        views: 0,
-        likesCount: 0,
-        commentsCount: 0,
-        softDeleted: false,
-        publishAction: scheduledAt
-          ? 'scheduled'
-          : finalVisibility === 'public'
-            ? 'published'
-            : 'uploaded',
-      });
-
-      if (safetyRes.verdict === 'age_restricted') {
-        notify(
-          isBn
-            ? 'নাটক/সিনেমা প্রসঙ্গে ভিডিওটি অনুমোদিত হয়েছে — দর্শকদের জন্য ১৮+ সতর্কতা যুক্ত থাকবে।'
-            : 'Approved in creative/drama context with an 18+ viewer advisory.',
-          'info'
-        );
-      } else if (safetyRes.verdict === 'review') {
-        notify(
-          isBn
-            ? 'ভিডিওটি রিভিউয়ের জন্য চিহ্নিত হয়েছে। সুপার এডমিন যাচাই করবেন।'
-            : 'Video flagged for admin safety review.',
-          'info'
-        );
-      }
-
-      if (finalVisibility === 'public' && !scheduledAt) {
-        void getDocs(query(collection(db, 'channels', user.uid, 'subscribers'), limit(50)))
-          .then((subSnap) => {
-            const link = isShort ? `/shorts?id=${videoId}` : `/watch/${videoId}`;
-            const notifTitle = `${channelName} uploaded: ${cleanTitle}`.slice(0, 140);
-            subSnap.docs.forEach((d) => {
-              const subUid = String(d.data().subUid || d.id);
-              if (subUid && subUid !== user.uid) {
-                void pushNotification(subUid, {
-                  type: 'upload',
-                  title: notifTitle,
-                  link,
-                });
-              }
-            });
-          })
-          .catch(() => {});
-      }
-
-      await refreshVideos();
-      notify(
-        overrideVisibility === 'private'
-          ? isBn
-            ? 'ড্রাফট হিসেবে সেভ হয়েছে!'
-            : 'Saved as draft!'
-          : tr('uploadSuccess'),
-        'success'
-      );
-      onUploaded(videoId, isShort);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Upload failed.');
-    } finally {
-      publishingLockRef.current = false;
-      setSubmitting(false);
-      setStage('');
+    if (jobId) {
+      // Handed off safely to global background uploader — user can now freely browse ClipSave!
+      onNavigate('/');
     }
   };
 
-  const handlePublish = async (e: React.FormEvent) => {
+  const handlePublish = (e: React.FormEvent) => {
     e.preventDefault();
-    await publishVideo();
+    publishVideo();
   };
 
   const activeThumbUrl = customThumb?.previewUrl || frameOptions[selectedFrameIdx]?.previewUrl || '';
@@ -672,14 +301,6 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
         ? { icon: Link2, label: isBn ? 'আনলিস্টেড' : 'Unlisted' }
         : { icon: Lock, label: isBn ? 'প্রাইভেট' : 'Private' };
   const VisibilityIcon = activeVisibilityMeta.icon;
-
-  const renderCheckIcon = (state: CheckState) => {
-    if (state === 'checking') return <Loader2 className="w-4 h-4 animate-spin text-sky-500 shrink-0" />;
-    if (state === 'pass') return <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />;
-    if (state === 'warn') return <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />;
-    if (state === 'block') return <XCircle className="w-4 h-4 text-rose-500 shrink-0" />;
-    return <Check className="w-4 h-4 text-neutral-400 shrink-0" />;
-  };
 
   const sharedInputs = (
     <>
@@ -1121,8 +742,6 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
   }
 
   // ── STEP 2: EXACT YOUTUBE "ADD DETAILS" SCREEN (Screenshots 4 & 2) ──────
-  const speedLabel = speedBps > 0 ? `${formatBytes(speedBps)}/s` : '';
-
   return (
     <div className="max-w-3xl mx-auto pb-32 lg:pb-12">
       {sharedInputs}
@@ -1142,9 +761,8 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
-              disabled={submitting}
               onClick={() => setStep('editor')}
-              className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer disabled:opacity-40 shrink-0"
+              className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer shrink-0"
               aria-label={isBn ? 'ফিল্টার এডিটরে ফিরুন' : 'Back to editor'}
             >
               <ArrowLeft className="w-5 h-5" />
@@ -1155,7 +773,6 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
           </div>
           <button
             type="button"
-            disabled={submitting}
             onClick={() => setStep('editor')}
             className="text-xs font-semibold text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white cursor-pointer shrink-0 inline-flex items-center gap-1"
           >
@@ -1638,58 +1255,12 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
           </button>
         </div>
 
-        {/* Live Upload Progress + Checks + Error */}
-        {(submitting || safetyCheck.state !== 'idle' || copyrightCheck.state !== 'idle' || errorMsg) && (
-          <div className="px-4 pb-4 space-y-3">
-            {submitting && (
-              <div className="rounded-xl bg-neutral-100 dark:bg-[#1a1a1a] p-3.5 space-y-2">
-                <div className="flex items-center justify-between text-xs font-semibold">
-                  <span className="truncate">{stage}</span>
-                  <span className="font-mono tabular-nums">{progressPct}%</span>
-                </div>
-                <div className="h-1.5 rounded-full bg-neutral-200 dark:bg-neutral-800 overflow-hidden">
-                  <div
-                    className="h-full bg-rose-600 transition-all duration-150"
-                    style={{ width: `${progressPct}%` }}
-                  />
-                </div>
-                <div className="flex items-center justify-between font-mono text-[11px] text-neutral-500 tabular-nums">
-                  <span>
-                    {formatBytes(loadedBytes)} / {formatBytes(totalBytes)}
-                  </span>
-                  {speedLabel && <span>{speedLabel}</span>}
-                </div>
-              </div>
-            )}
-
-            {(safetyCheck.state !== 'idle' || copyrightCheck.state !== 'idle') && (
-              <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 divide-y divide-neutral-200 dark:divide-neutral-800 text-xs">
-                <div className="flex items-center gap-2.5 px-3.5 py-2.5">
-                  {safetyCheck.state === 'block' || copyrightCheck.state === 'block' ? (
-                    <ShieldAlert className="w-4 h-4 text-rose-500 shrink-0" />
-                  ) : (
-                    <ShieldCheck className="w-4 h-4 text-neutral-500 shrink-0" />
-                  )}
-                  <span className="font-semibold">{isBn ? 'স্বয়ংক্রিয় যাচাই' : 'Checks'}</span>
-                </div>
-                <div className="flex items-center gap-2.5 px-3.5 py-2.5">
-                  {renderCheckIcon(copyrightCheck.state)}
-                  <span className="font-medium shrink-0">{isBn ? 'কপিরাইট' : 'Copyright'}</span>
-                  <span className="text-neutral-500 truncate ml-auto">{copyrightCheck.note}</span>
-                </div>
-                <div className="flex items-center gap-2.5 px-3.5 py-2.5">
-                  {renderCheckIcon(safetyCheck.state)}
-                  <span className="font-medium shrink-0">{isBn ? 'নিরাপত্তা' : 'Safety'}</span>
-                  <span className="text-neutral-500 truncate ml-auto">{safetyCheck.note}</span>
-                </div>
-              </div>
-            )}
-
-            {errorMsg && (
-              <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 px-3.5 py-3 text-xs font-medium leading-relaxed">
-                {errorMsg}
-              </div>
-            )}
+        {/* Validation Error */}
+        {errorMsg && (
+          <div className="px-4 pb-4">
+            <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 px-3.5 py-3 text-xs font-medium leading-relaxed">
+              {errorMsg}
+            </div>
           </div>
         )}
 
@@ -1697,29 +1268,24 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
         <div className="fixed bottom-14 left-0 right-0 z-30 md:static px-4 py-3 bg-white/95 dark:bg-[#0F0F0F]/95 backdrop-blur border-t border-neutral-200 dark:border-neutral-800 flex items-center gap-2.5">
           <button
             type="button"
-            disabled={submitting}
-            onClick={() => void publishVideo('private')}
-            className="flex-1 h-11 rounded-full bg-neutral-100 hover:bg-neutral-200 dark:bg-[#272727] dark:hover:bg-[#333] text-neutral-900 dark:text-white disabled:opacity-60 text-sm font-semibold cursor-pointer transition-colors"
+            onClick={() => publishVideo('private')}
+            className="flex-1 h-11 rounded-full bg-neutral-100 hover:bg-neutral-200 dark:bg-[#272727] dark:hover:bg-[#333] text-neutral-900 dark:text-white text-sm font-semibold cursor-pointer transition-colors"
           >
             {isBn ? 'ড্রাফট সেভ' : 'Save draft'}
           </button>
 
           <button
             type="submit"
-            disabled={submitting}
-            className="flex-1 h-11 rounded-full bg-neutral-900 hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-neutral-900 disabled:opacity-60 text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+            className="flex-1 h-11 rounded-full bg-neutral-900 hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-neutral-900 text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
           >
-            {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
             <span>
-              {submitting
-                ? `${progressPct}%`
-                : isShort
-                  ? isBn
-                    ? 'শর্ট আপলোড করুন'
-                    : 'Upload Short'
-                  : isBn
-                    ? 'ভিডিও আপলোড করুন'
-                    : 'Upload video'}
+              {isShort
+                ? isBn
+                  ? 'শর্ট আপলোড করুন'
+                  : 'Upload Short'
+                : isBn
+                  ? 'ভিডিও আপলোড করুন'
+                  : 'Upload video'}
             </span>
           </button>
         </div>

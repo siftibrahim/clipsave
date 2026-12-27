@@ -76,6 +76,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     updateVideoMetadata,
     pushNotification,
     openMiniPlayer,
+    activeWatchRef,
     openAuthModal,
     notify,
   } = useApp();
@@ -101,6 +102,10 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   const [qualifiedViews, setQualifiedViews] = useState(0);
   const [ageConfirmedForId, setAgeConfirmedForId] = useState<string>('');
   const [seekRequest, setSeekRequest] = useState<{ sec: number; nonce: number } | null>(null);
+
+  useEffect(() => {
+    activeWatchRef.current = null;
+  }, [videoId, activeWatchRef]);
 
   const mergeComments = () => {
     const map = new Map<string, VideoComment>();
@@ -688,6 +693,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
               src={video.videoUrl}
               poster={video.thumbnailUrl}
               title={video.title}
+              channelName={video.channelName}
               subtitleUrl={video.subtitleUrl}
               startAtSec={resumeSec}
               isTheater
@@ -700,8 +706,12 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
               onReupload={() => onNavigate('/upload')}
               onToggleTheater={() => setIsTheater(false)}
               onMinimize={(sec) => {
+                activeWatchRef.current = null;
                 openMiniPlayer(video, sec);
                 onNavigate('/');
+              }}
+              onPlaybackState={({ playing, currentTime }) => {
+                activeWatchRef.current = playing ? { video, currentTime, playing: true } : null;
               }}
               onProgress={(sec) => void recordWatch(video, sec)}
               onWatchTimeDelta={(deltaSec, dur) => {
@@ -773,6 +783,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                 src={video.videoUrl}
                 poster={video.thumbnailUrl}
                 title={video.title}
+                channelName={video.channelName}
                 subtitleUrl={video.subtitleUrl}
                 startAtSec={resumeSec}
                 isTheater={false}
@@ -785,8 +796,12 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                 onReupload={() => onNavigate('/upload')}
                 onToggleTheater={() => setIsTheater(true)}
                 onMinimize={(sec) => {
+                  activeWatchRef.current = null;
                   openMiniPlayer(video, sec);
                   onNavigate('/');
+                }}
+                onPlaybackState={({ playing, currentTime }) => {
+                  activeWatchRef.current = playing ? { video, currentTime, playing: true } : null;
                 }}
                 onProgress={(sec) => void recordWatch(video, sec)}
                 onWatchTimeDelta={(deltaSec, dur) => {

@@ -18,12 +18,14 @@ import {
 } from 'lucide-react';
 import { getActiveChapter, type VideoChapter } from '../lib/chapters';
 import { formatDuration } from '../lib/format';
+import { attachMediaSession, toggleVideoPiP } from '../lib/mediaSession';
 import { getVideoFilterClass } from '../lib/videoFilters';
 
 interface VideoPlayerProps {
   src: string;
   poster?: string;
   title: string;
+  channelName?: string;
   subtitleUrl?: string;
   startAtSec?: number;
   isTheater?: boolean;
@@ -38,6 +40,7 @@ interface VideoPlayerProps {
   onMinimize?: (currentSec: number) => void;
   onEnded?: () => void;
   onProgress?: (sec: number) => void;
+  onPlaybackState?: (state: { playing: boolean; currentTime: number }) => void;
   onWatchTimeDelta?: (deltaSec: number, durationSec: number) => void;
 }
 
@@ -47,6 +50,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   src,
   poster,
   title,
+  channelName,
   subtitleUrl,
   startAtSec = 0,
   isTheater = false,
@@ -61,6 +65,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onMinimize,
   onEnded,
   onProgress,
+  onPlaybackState,
   onWatchTimeDelta,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -175,6 +180,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    return attachMediaSession(videoRef.current, {
+      title,
+      artist: channelName,
+      artworkUrl: poster,
+    });
+  }, [src, title, channelName, poster]);
+
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
     if (!v || mediaError) return;
@@ -220,14 +233,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, []);
 
   const togglePiP = useCallback(async () => {
-    const v = videoRef.current;
-    if (!v) return;
-    try {
-      if (document.pictureInPictureElement) await document.exitPictureInPicture();
-      else if (v.requestPictureInPicture) await v.requestPictureInPicture();
-    } catch {
-      // ignore unsupported
-    }
+    await toggleVideoPiP(videoRef.current);
   }, []);
 
   const cycleSpeed = () => {
@@ -289,12 +295,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           setPlaying(true);
           setMediaError(null);
           lastTickTimeRef.current = videoRef.current?.currentTime ?? 0;
+          onPlaybackState?.({ playing: true, currentTime: videoRef.current?.currentTime ?? 0 });
           bumpControls();
         }}
         onPause={() => {
           setPlaying(false);
           setShowControls(true);
           lastTickTimeRef.current = null;
+          onPlaybackState?.({ playing: false, currentTime: videoRef.current?.currentTime ?? 0 });
           flushWatchDelta();
         }}
         onSeeking={() => {
@@ -362,6 +370,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           } else {
             lastTickTimeRef.current = null;
           }
+          onPlaybackState?.({ playing: !v.paused && !v.ended, currentTime: v.currentTime });
           if (onProgress && Math.abs(v.currentTime - lastReportedRef.current) >= 10) {
             lastReportedRef.current = v.currentTime;
             onProgress(v.currentTime);
@@ -371,6 +380,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           setPlaying(false);
           setShowControls(true);
           lastTickTimeRef.current = null;
+          onPlaybackState?.({ playing: false, currentTime: 0 });
           flushWatchDelta();
           onEnded?.();
         }}

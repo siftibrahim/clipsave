@@ -46,6 +46,7 @@ import {
   toggleServerCommentLike,
 } from '../lib/socialApi';
 import { fetchVideoTrustStats, reportViewProgress } from '../lib/trustApi';
+import { trackViralEvent } from '../lib/viralApi';
 import type { Channel, NotifyMode, VideoComment, VideoRecord } from '../types/media';
 
 interface WatchPageProps {
@@ -65,6 +66,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     isSaved,
     toggleSave,
     recordWatch,
+    markAnnouncementSeen,
     subscriptions,
     isSubscribed,
     toggleSubscribe,
@@ -192,6 +194,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
 
         // Views are NOT incremented on page load anymore — only after >= 30s real watch time
         void recordWatch(loaded, 0);
+        trackViralEvent(loaded.videoId, 'click');
       })
       .catch(() => {
         if (active) {
@@ -616,6 +619,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
               onProgress={(sec) => void recordWatch(video, sec)}
               onWatchTimeDelta={(deltaSec, dur) => {
                 if (video.visibility !== 'public' && video.visibility !== 'unlisted') return;
+                if (deltaSec >= 3) trackViralEvent(video.videoId, 'watch', deltaSec);
                 void reportViewProgress({
                   videoId: video.videoId,
                   ownerUid: video.ownerUid,
@@ -636,6 +640,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                 });
               }}
               onEnded={() => {
+                markAnnouncementSeen(video.videoId);
+                trackViralEvent(video.videoId, 'complete');
                 if (autoplay && upNext.length > 0) onNavigate(`/watch/${encodeURIComponent(upNext[0].videoId)}`);
               }}
             />
@@ -692,6 +698,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                 onProgress={(sec) => void recordWatch(video, sec)}
                 onWatchTimeDelta={(deltaSec, dur) => {
                   if (video.visibility !== 'public' && video.visibility !== 'unlisted') return;
+                  if (deltaSec >= 3) trackViralEvent(video.videoId, 'watch', deltaSec);
                   void reportViewProgress({
                     videoId: video.videoId,
                     ownerUid: video.ownerUid,
@@ -712,6 +719,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                   });
                 }}
                 onEnded={() => {
+                  markAnnouncementSeen(video.videoId);
+                  trackViralEvent(video.videoId, 'complete');
                   if (autoplay && upNext.length > 0) onNavigate(`/watch/${encodeURIComponent(upNext[0].videoId)}`);
                 }}
               />
@@ -872,6 +881,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                   onClick={async () => {
                     const url = `${window.location.origin}/watch/${encodeURIComponent(video.videoId)}`;
                     await navigator.clipboard.writeText(url).catch(() => {});
+                    trackViralEvent(video.videoId, 'share');
                     notify(tr('copiedLink'), 'success');
                   }}
                   className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-xs font-semibold shrink-0 cursor-pointer"

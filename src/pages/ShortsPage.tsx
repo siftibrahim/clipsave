@@ -41,6 +41,7 @@ import { formatCompactNumber } from '../lib/format';
 import { fetchServerComments, postServerComment } from '../lib/socialApi';
 import { fetchVideoTrustStats } from '../lib/trustApi';
 import { getVideoFilterClass } from '../lib/videoFilters';
+import { trackViralEvent } from '../lib/viralApi';
 import type { VideoComment, VideoRecord } from '../types/media';
 
 interface ShortsPageProps {
@@ -73,6 +74,8 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
     isSaved,
     toggleSave,
     isChannelVerified,
+    getViralScore,
+    markAnnouncementSeen,
     openAuthModal,
     notify,
     tr,
@@ -80,12 +83,12 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
   } = useApp();
 
   const shorts = useMemo(() => {
-    const list = videos.filter((v) => v.isShort);
+    const list = [...videos.filter((v) => v.isShort)].sort((a, b) => getViralScore(b) - getViralScore(a));
     if (!initialId) return list;
     const target = list.find((v) => v.videoId === initialId);
     if (!target) return list;
     return [target, ...list.filter((v) => v.videoId !== initialId)];
-  }, [initialId, videos]);
+  }, [getViralScore, initialId, videos]);
 
   const [activeIdx, setActiveIdx] = useState(0);
   const [muted, setMuted] = useState(false);
@@ -140,6 +143,21 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
     }
     return clearHideTimer;
   }, [activeIdx, clearHideTimer, paused, revealControls]);
+
+  useEffect(() => {
+    const vid = current?.videoId;
+    if (!vid) return;
+    const startedAt = Date.now();
+    trackViralEvent(vid, 'click');
+    return () => {
+      const elapsedSec = (Date.now() - startedAt) / 1000;
+      if (elapsedSec < 3) {
+        trackViralEvent(vid, 'skip');
+      } else {
+        trackViralEvent(vid, 'watch', Math.min(elapsedSec, 300));
+      }
+    };
+  }, [current?.videoId]);
 
   useEffect(() => {
     const vid = current?.videoId;
@@ -344,6 +362,7 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
     if (!current) return;
     const url = `${window.location.origin}/shorts?id=${encodeURIComponent(current.videoId)}`;
     await navigator.clipboard.writeText(url).catch(() => {});
+    trackViralEvent(current.videoId, 'share');
     notify(tr('copiedLink'), 'success');
   };
 
@@ -466,6 +485,8 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
                 }
               }}
               onEnded={() => {
+                markAnnouncementSeen(current.videoId);
+                trackViralEvent(current.videoId, 'complete');
                 if (autoAdvance && activeIdx < shorts.length - 1) {
                   goNext();
                 }

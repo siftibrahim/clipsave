@@ -520,27 +520,6 @@ export const AppShell: React.FC<AppShellProps> = ({
               )}
             </button>
           </nav>
-
-          {/* Subtle Admin Manager Strip (only visible to real admins) */}
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={() => onNavigate('/admin')}
-              className={`w-full py-1 text-[11px] font-medium text-center cursor-pointer ${
-                isShortsPage
-                  ? 'bg-[#0F0F0F] text-neutral-300 border-t border-neutral-800/70'
-                  : 'bg-neutral-900 dark:bg-neutral-800 text-white'
-              }`}
-            >
-              {superAdminSession
-                ? lang === 'bn'
-                  ? 'সুপার অ্যাডমিন সেশন চালু · কনসোল খুলুন'
-                  : 'Super Admin session · Open console'
-                : lang === 'bn'
-                  ? 'আপনি একজন অ্যাডমিন · কনসোল খুলুন'
-                  : "You're a manager"}
-            </button>
-          )}
         </div>
       )}
     </div>

@@ -89,7 +89,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { key: 'dashboard', label: 'Dashboard', labelBn: 'ড্যাশবোর্ড', icon: LayoutDashboard, resource: 'dashboard', group: 'Overview' },
-  { key: 'users', label: 'Users', labelBn: 'ব্যবহারকারী', icon: Users, resource: 'users', group: 'Directory' },
+  { key: 'users', label: 'Viewers', labelBn: 'ভিউয়ার', icon: Users, resource: 'users', group: 'Directory' },
   { key: 'channels', label: 'Channels', labelBn: 'চ্যানেল', icon: Tv2, resource: 'channels', group: 'Directory' },
   { key: 'videos', label: 'Videos', labelBn: 'ভিডিও', icon: Film, resource: 'videos', group: 'Content' },
   { key: 'shorts', label: 'Shorts', labelBn: 'শর্টস', icon: Zap, resource: 'shorts', group: 'Content' },
@@ -600,6 +600,49 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
     return Array.from(map.values()).sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
   }, [channels, dirChannels, mergedUsers]);
 
+  const isAccountFullyVerified = useCallback((u?: UserProfile, ch?: Channel) => {
+    const emailOk = Boolean(u?.emailVerified || ch?.emailVerified);
+    const phoneOk = Boolean(u?.phoneVerified || ch?.phoneVerified);
+    const adminOk = Boolean(u?.adminVerified || ch?.verified || u?.role === 'admin');
+    return Boolean(adminOk || (emailOk && phoneOk));
+  }, []);
+
+  const viewerUsers = useMemo<UserProfile[]>(() => {
+    const chMap = new Map(mergedChannels.map((c) => [c.uid, c]));
+    return mergedUsers.filter((u) => !isAccountFullyVerified(u, chMap.get(u.uid)));
+  }, [mergedUsers, mergedChannels, isAccountFullyVerified]);
+
+  const verifiedChannels = useMemo<Channel[]>(() => {
+    const uMap = new Map(mergedUsers.map((u) => [u.uid, u]));
+    const chMap = new Map(mergedChannels.map((c) => [c.uid, c]));
+    const list: Channel[] = mergedChannels.filter((c) => isAccountFullyVerified(uMap.get(c.uid), c));
+    const existingIds = new Set(list.map((c) => c.uid));
+    mergedUsers.forEach((u) => {
+      if (existingIds.has(u.uid)) return;
+      const existingCh = chMap.get(u.uid);
+      if (!isAccountFullyVerified(u, existingCh)) return;
+      list.push({
+        uid: u.uid,
+        name: u.displayName || 'Creator',
+        handle: `channel-${u.uid.slice(0, 6).toLowerCase()}`,
+        description: '',
+        avatarUrl: u.photoURL,
+        subscribersCount: 0,
+        videosCount: 0,
+        verified: Boolean(u.adminVerified),
+        ownerVerified: true,
+        emailVerified: Boolean(u.emailVerified),
+        phoneVerified: Boolean(u.phoneVerified),
+        accountType: 'channel_owner',
+        source: u.source,
+        suspended: Boolean(u.suspended || u.banned),
+        createdAt: u.createdAtMs,
+        updatedAt: u.updatedAtMs,
+      });
+    });
+    return list.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+  }, [mergedChannels, mergedUsers, isAccountFullyVerified]);
+
   const mergedVideos = useMemo<VideoRecord[]>(() => {
     const map = new Map<string, VideoRecord>();
     const chMap = new Map(mergedChannels.map((c) => [c.uid, c]));
@@ -977,7 +1020,7 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
           ) : section === 'users' ? (
             <AdminUsersView
               {...commonProps}
-              users={mergedUsers}
+              users={viewerUsers}
               channels={mergedChannels}
               videos={mergedVideos}
               reports={reports}
@@ -987,7 +1030,7 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
           ) : section === 'channels' ? (
             <AdminChannelsView
               {...commonProps}
-              channels={mergedChannels}
+              channels={verifiedChannels}
               videos={mergedVideos}
               onRefresh={() => void refreshAll()}
             />

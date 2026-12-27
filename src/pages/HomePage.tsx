@@ -1,20 +1,21 @@
-import React, { useMemo, useState } from 'react';
-import { Clapperboard, Flame, History, Plus, Radio, TrendingUp, Clock, RefreshCw } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Clapperboard, Flame, History, Plus, Radio, Sparkles, TrendingUp, Clock, RefreshCw } from 'lucide-react';
 import { VideoCard } from '../components/VideoCard';
 import { useApp } from '../context/AppContext';
 import { VIDEO_CATEGORIES } from '../lib/categories';
+import { trackViralEvent } from '../lib/viralApi';
 import type { VideoCategory, VideoRecord } from '../types/media';
 
 interface HomePageProps {
   onNavigate: (to: string) => void;
 }
 
-type FeedSort = 'latest' | 'trending' | 'popular';
+type FeedSort = 'viral' | 'latest' | 'trending' | 'popular';
 
 export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
-  const { lang, tr, videos, videosLoading, refreshVideos, watchHistory, liveStreams, subscriptions, isChannelVerified } = useApp();
+  const { lang, tr, videos, videosLoading, refreshVideos, refreshViralStats, getViralScore, watchHistory, liveStreams, subscriptions, isChannelVerified } = useApp();
   const [selectedTab, setSelectedTab] = useState<'all' | 'subs' | 'live' | VideoCategory>('all');
-  const [sortBy, setSortBy] = useState<FeedSort>('latest');
+  const [sortBy, setSortBy] = useState<FeedSort>('viral');
 
   const subbedSet = useMemo(() => new Set(subscriptions.map((s) => s.channelUid)), [subscriptions]);
 
@@ -44,13 +45,11 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       return true;
     });
     if (sortBy === 'popular') return [...base].sort((a, b) => b.views - a.views);
-    if (sortBy === 'trending') {
-      return [...base].sort(
-        (a, b) => (b.views + b.likesCount * 5 + b.commentsCount * 8) - (a.views + a.likesCount * 5 + a.commentsCount * 8)
-      );
+    if (sortBy === 'viral' || sortBy === 'trending') {
+      return [...base].sort((a, b) => getViralScore(b) - getViralScore(a));
     }
     return [...base].sort((a, b) => b.createdAtMs - a.createdAtMs);
-  }, [continueWatchingIds, selectedTab, sortBy, subbedSet, videos]);
+  }, [continueWatchingIds, getViralScore, selectedTab, sortBy, subbedSet, videos]);
 
   const shortsVideos = useMemo(() => {
     const seen = new Set<string>();
@@ -64,12 +63,19 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
         seen.add(v.videoId);
         return true;
       })
+      .sort((a, b) => getViralScore(b) - getViralScore(a))
       .slice(0, 10);
-  }, [selectedTab, subbedSet, videos]);
+  }, [getViralScore, selectedTab, subbedSet, videos]);
+
+  useEffect(() => {
+    regularVideos.slice(0, 16).forEach((v) => trackViralEvent(v.videoId, 'impression'));
+    shortsVideos.slice(0, 10).forEach((v) => trackViralEvent(v.videoId, 'impression'));
+  }, [regularVideos, shortsVideos]);
 
   const activeLive = useMemo(() => liveStreams.filter((s) => s.status === 'live'), [liveStreams]);
 
   const handleOpenVideo = (video: VideoRecord) => {
+    trackViralEvent(video.videoId, 'click');
     onNavigate(video.isShort ? `/shorts?id=${encodeURIComponent(video.videoId)}` : `/watch/${encodeURIComponent(video.videoId)}`);
   };
 
@@ -125,6 +131,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
           <div className="hidden sm:flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               {([
+                { id: 'viral', label: lang === 'bn' ? 'ভাইরাল' : 'For You', icon: Sparkles },
                 { id: 'latest', label: tr('latest'), icon: Clock },
                 { id: 'trending', label: tr('trending'), icon: Flame },
                 { id: 'popular', label: tr('popular'), icon: TrendingUp },
@@ -149,7 +156,10 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
             </div>
             <button
               type="button"
-              onClick={() => void refreshVideos()}
+              onClick={() => {
+                void refreshVideos();
+                void refreshViralStats();
+              }}
               className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-500 hover:text-neutral-900 dark:hover:text-white cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />

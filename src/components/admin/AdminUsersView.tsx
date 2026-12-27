@@ -347,11 +347,11 @@ export const AdminUsersView: React.FC<Props> = ({
   return (
     <div className="space-y-4">
       <SectionHeader
-        title={lang === 'bn' ? 'ব্যবহারকারী ব্যবস্থাপনা' : 'User Management'}
+        title={lang === 'bn' ? 'ভিউয়ার তালিকা (অভেরিফায়েড)' : 'Viewers (Unverified)'}
         description={
           lang === 'bn'
-            ? `${formatInt(users.length)} মোট · ${formatInt(ownerCount)} ভেরিফাইড চ্যানেল মালিক · ${formatInt(regularCount)} সাধারণ ইউজার`
-            : `${formatInt(users.length)} total · ${formatInt(ownerCount)} verified channel owners · ${formatInt(regularCount)} regular users`
+            ? `${formatInt(users.length)} জন ভিউয়ার (যাদের সম্পূর্ণ ভেরিফিকেশন সম্পন্ন হয়নি — ভেরিফাই হলে অটোমেটিক চ্যানেল লিস্টে চলে যাবে)`
+            : `${formatInt(users.length)} unverified viewers · Fully verified accounts automatically move to Channels.`
         }
         actions={
           <button

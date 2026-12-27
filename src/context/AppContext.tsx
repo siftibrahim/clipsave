@@ -54,6 +54,14 @@ import {
   toggleServerSubscription,
   updateServerSubscriptionNotifyMode,
 } from '../lib/socialApi';
+import {
+  computeViralScore,
+  fetchSeenAnnouncements,
+  fetchViralStats,
+  saveSeenAnnouncement,
+  trackViralEvent,
+  type ViralStatsMap,
+} from '../lib/viralApi';
 import type {
   AppLanguage,
   AppTheme,
@@ -159,6 +167,12 @@ interface AppContextValue {
   updateSubscriptionNotifyMode: (channelUid: string, mode: NotifyMode) => Promise<void>;
   verifiedChannelUids: Set<string>;
   isChannelVerified: (uid: string) => boolean;
+  superAdminUids: string[];
+  seenAnnouncementIds: string[];
+  markAnnouncementSeen: (videoId: string) => void;
+  viralStats: ViralStatsMap;
+  refreshViralStats: () => Promise<void>;
+  getViralScore: (video: VideoRecord) => number;
 
   notifications: NotificationItem[];
   unreadNotifications: number;
@@ -194,6 +208,7 @@ const DEFAULT_SETTINGS: SiteSettingsItem = {
   siteName: 'ClipSave',
   seoTitle: 'ClipSave – Video Upload & Streaming Platform',
   seoDescription: 'Upload, stream, subscribe, comment, and share videos with built-in storage.',
+  defaultLanguage: 'en',
   maintenanceMode: false,
   platformCommissionPct: 15,
   registrationEnabled: true,
@@ -323,8 +338,8 @@ export function mapLiveStreamDoc(id: string, data: Record<string, unknown>): Liv
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [lang, setLangState] = useState<AppLanguage>(() => {
-    const saved = localStorage.getItem('cs_lang');
-    return saved === 'en' ? 'en' : 'bn';
+    const saved = localStorage.getItem('cs_lang_v2');
+    return saved === 'bn' ? 'bn' : 'en';
   });
   const [theme, setThemeState] = useState<AppTheme>(() => {
     const saved = localStorage.getItem('cs_theme');
@@ -343,6 +358,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const pendingRegistrationRef = useRef<{ channelName: string } | null>(null);
   const authSeqRef = useRef(0);
+  const autoChannelCreatedRef = useRef<Set<string>>(new Set());
+  const [superAdminUids, setSuperAdminUids] = useState<string[]>([]);
+  const [seenAnnouncementIds, setSeenAnnouncementIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('cs_seen_announcements');
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+  const markAnnouncementSeen = useCallback(
+    (videoId: string) => {
+      if (!videoId) return;
+      setSeenAnnouncementIds((prev) => {
+        if (prev.includes(videoId)) return prev;
+        const next = [...prev.slice(-199), videoId];
+        try {
+          localStorage.setItem('cs_seen_announcements', JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      if (auth.currentUser) {
+        void saveSeenAnnouncement(videoId);
+      }
+    },
+    []
+  );
+  const [viralStats, setViralStats] = useState<ViralStatsMap>({});
+  const refreshViralStats = useCallback(async () => {
+    const map = await fetchViralStats();
+    setViralStats(map);
+  }, []);
+  const getViralScore = useCallback(
+    (video: VideoRecord) => computeViralScore(video, viralStats[video.videoId]),
+    [viralStats]
+  );
   const [verifiedChannelUids, setVerifiedChannelUids] = useState<Set<string>>(() => new Set());
   const isChannelVerified = useCallback(
     (uid: string) => Boolean(uid && verifiedChannelUids.has(uid)),
@@ -391,7 +445,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     document.documentElement.lang = lang;
-    localStorage.setItem('cs_lang', lang);
+    localStorage.setItem('cs_lang_v2', lang);
   }, [lang]);
 
   const setLang = useCallback(
@@ -438,7 +492,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             homepageLayout:
               d.homepageLayout === 'compact' || d.homepageLayout === 'featured' ? d.homepageLayout : 'grid',
             defaultTheme: d.defaultTheme === 'dark' ? 'dark' : 'light',
-            defaultLanguage: d.defaultLanguage === 'en' ? 'en' : 'bn',
+            defaultLanguage: d.defaultLanguage === 'bn' ? 'bn' : 'en',
             uploadMaxMb: d.uploadMaxMb !== undefined ? Number(d.uploadMaxMb) : prev.uploadMaxMb,
             registrationEnabled: d.registrationEnabled !== undefined ? Boolean(d.registrationEnabled) : prev.registrationEnabled,
             uploadEnabled: d.uploadEnabled !== undefined ? Boolean(d.uploadEnabled) : prev.uploadEnabled,
@@ -459,8 +513,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     fetch('/api/platform/public-config')
       .then((r) => (r.ok ? r.json() : null))
-      .then((cfg: { controls?: Record<string, boolean>; website?: Record<string, string>; monetization?: { platformCommissionPct?: number } } | null) => {
+      .then((cfg: { controls?: Record<string, boolean>; website?: Record<string, string>; monetization?: { platformCommissionPct?: number }; superAdminUids?: string[] } | null) => {
         if (!cfg) return;
+        if (Array.isArray(cfg.superAdminUids)) {
+          setSuperAdminUids((prev) => Array.from(new Set([...prev, ...cfg.superAdminUids!.filter(Boolean)])));
+        }
         setSettings((prev) => ({
           ...prev,
           ...(cfg.controls || {}),
@@ -580,9 +637,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     void refreshVideos();
+    void refreshViralStats();
     void refreshLiveStreams();
     void refreshPlaylists();
-  }, [refreshVideos, refreshLiveStreams, refreshPlaylists]);
+  }, [refreshVideos, refreshViralStats, refreshLiveStreams, refreshPlaylists]);
 
   const pushNotification = useCallback(
     async (targetUid: string, item: Omit<NotificationItem, 'notifId' | 'read' | 'createdAtMs'>) => {
@@ -686,6 +744,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       if (authSeqRef.current !== seq) return;
       setIsFirebaseAdmin(allowAdmin);
+      if (emailAdmin) {
+        setSuperAdminUids((prev) => (prev.includes(fbUser.uid) ? prev : [...prev, fbUser.uid]));
+      }
 
       // Fetch server-verified mobile number status
       fbUser
@@ -748,12 +809,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             displayName: String(d.displayName || displayName),
             photoURL: d.photoURL ? String(d.photoURL) : photoURL,
             role: allowAdmin || d.role === 'admin' ? 'admin' : 'user',
-            language: d.language === 'en' ? 'en' : 'bn',
+            language: d.language === 'bn' ? 'bn' : 'en',
             theme: d.theme === 'dark' ? 'dark' : 'light',
             historyPaused: Boolean(d.historyPaused),
             suspended: Boolean(d.suspended),
           });
         }
+        void fetchSeenAnnouncements().then((remoteSeen) => {
+          if (authSeqRef.current !== seq || remoteSeen.length === 0) return;
+          setSeenAnnouncementIds((prev) => {
+            const merged = Array.from(new Set([...prev, ...remoteSeen])).slice(-200);
+            try {
+              localStorage.setItem('cs_seen_announcements', JSON.stringify(merged));
+            } catch {
+              // ignore
+            }
+            return merged;
+          });
+        });
 
         const chRef = doc(db, 'channels', fbUser.uid);
         const chSnap = await getDoc(chRef);
@@ -905,6 +978,66 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return unsub;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Auto-create channel the moment a user completes full verification (email + mobile OTP) or is an admin
+  useEffect(() => {
+    if (!authReady || !user || myChannel) return;
+    const fullyVerified = Boolean(isFirebaseAdmin || (user.emailVerified && phoneVerified));
+    if (!fullyVerified) return;
+    if (autoChannelCreatedRef.current.has(user.uid)) return;
+    autoChannelCreatedRef.current.add(user.uid);
+
+    const chName = (profile?.displayName || user.displayName || user.email?.split('@')[0] || 'Creator').slice(0, 80);
+    const chHandle = sanitizeHandle(`${chName}-${user.uid.slice(0, 4)}`);
+    const avatarUrl = (profile?.photoURL || user.photoURL || '').slice(0, 500);
+
+    const createAutoChannel = async () => {
+      const chRef = doc(db, 'channels', user.uid);
+      const existingSnap = await getDoc(chRef).catch(() => null);
+      if (existingSnap && existingSnap.exists()) {
+        setMyChannel(mapChannelDoc(existingSnap.id, existingSnap.data() as Record<string, unknown>));
+        return;
+      }
+      await setDoc(chRef, {
+        uid: user.uid,
+        name: chName,
+        handle: chHandle,
+        description: '',
+        avatarUrl,
+        bannerUrl: '',
+        subscribersCount: 0,
+        videosCount: 0,
+        verified: false,
+        suspended: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+      setMyChannel({
+        uid: user.uid,
+        name: chName,
+        handle: chHandle,
+        description: '',
+        avatarUrl,
+        bannerUrl: '',
+        subscribersCount: 0,
+        videosCount: 0,
+        verified: false,
+        suspended: false,
+      });
+      void syncCurrentUserToDirectory({
+        displayName: chName,
+        photoURL: avatarUrl,
+        language: lang,
+        theme,
+        createChannel: true,
+        channelName: chName,
+        channelHandle: chHandle,
+        channelAvatarUrl: avatarUrl,
+      });
+    };
+
+    void createAutoChannel();
+  }, [authReady, isFirebaseAdmin, lang, myChannel, phoneVerified, profile?.displayName, profile?.photoURL, theme, user]);
 
   // Automatically push real Firestore profile/channel & verification status into server directory once per change
   const lastDirSyncKeyRef = useRef<string>('');
@@ -1716,6 +1849,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             savedAt: serverTimestamp(),
           });
           setSavedVideos((prev) => [payload, ...prev.filter((s) => s.videoId !== video.videoId)]);
+          trackViralEvent(video.videoId, 'save');
           notify(lang === 'bn' ? 'ভিডিও সেভ হয়েছে' : 'Saved to Library', 'success');
         }
       } catch (err) {
@@ -2060,6 +2194,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateSubscriptionNotifyMode,
         verifiedChannelUids,
         isChannelVerified,
+        superAdminUids,
+        seenAnnouncementIds,
+        markAnnouncementSeen,
+        viralStats,
+        refreshViralStats,
+        getViralScore,
         notifications,
         unreadNotifications,
         markAllNotificationsRead,

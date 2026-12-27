@@ -9,6 +9,7 @@ import {
   MessageSquare,
   Save,
   Trash2,
+  TrendingUp,
   Users,
 } from 'lucide-react';
 import {
@@ -29,6 +30,7 @@ import {
   DEFAULT_MONETIZATION_POLICY,
   fetchChannelMonetizationStatus,
 } from '../lib/trustApi';
+import { StudioPromotionsTab } from '../components/StudioPromotionsTab';
 import type { PayoutRequest, VideoRecord, VideoVisibility } from '../types/media';
 
 interface StudioPageProps {
@@ -37,7 +39,7 @@ interface StudioPageProps {
 
 export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
   const { user, myChannel, settings, updateVideoMetadata, deleteVideoRecord, openAuthModal, notify, tr, lang } = useApp();
-  const [tab, setTab] = useState<'overview' | 'content' | 'monetization'>('overview');
+  const [tab, setTab] = useState<'overview' | 'content' | 'monetization' | 'promotions'>('overview');
   const [myVideos, setMyVideos] = useState<VideoRecord[]>([]);
   const [payouts, setPayouts] = useState<PayoutRequest[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -254,6 +256,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
           { id: 'overview', label: 'Analytics', icon: BarChart3 },
           { id: 'content', label: 'Content', icon: Film },
           { id: 'monetization', label: 'Monetization', icon: DollarSign },
+          { id: 'promotions', label: 'Promotions', icon: TrendingUp },
         ] as const).map((item) => {
           const Icon = item.icon;
           return (
@@ -532,6 +535,13 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
             </div>
           </div>
         </div>
+      )}
+
+      {tab === 'promotions' && (
+        <StudioPromotionsTab
+          myVideos={myVideos}
+          channelName={myChannel?.name || user.displayName || 'Creator'}
+        />
       )}
     </div>
   );

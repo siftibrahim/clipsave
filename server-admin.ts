@@ -608,7 +608,7 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
       seoDescription: 'Upload, stream, subscribe, comment, and share videos with built-in storage.',
       homepageLayout: 'grid',
       defaultTheme: 'light',
-      defaultLanguage: 'bn',
+      defaultLanguage: 'en',
       supportedLanguages: ['bn', 'en'],
       videoCategories: [
         'entertainment',
@@ -820,7 +820,9 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
     const emailVerified = typeof rec.emailVerified === 'boolean' ? rec.emailVerified : Boolean(prevUser?.emailVerified);
     const adminVerified = Boolean(prevUser?.adminVerified || prevCh?.verified);
     const appRec = channelApps[rec.uid];
-    const isChannelOwner = Boolean(adminVerified || prevCh || appRec?.status === 'approved');
+    const isChannelOwner = Boolean(
+      adminVerified || (emailVerified && phoneVerified) || appRec?.status === 'approved' || prevCh
+    );
     const accountType: 'user' | 'channel_owner' = isChannelOwner ? 'channel_owner' : 'user';
     const emailMasked = rec.email ? maskEmailAddress(rec.email) : prevUser?.emailMasked || '';
 
@@ -864,7 +866,7 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
       updatedAt: now,
     };
 
-    if (prevCh || suppliedName) {
+    if (prevCh || suppliedName || isChannelOwner) {
       directory.channels[rec.uid] = {
         uid: rec.uid,
         name: suppliedName || prevRealName || 'Name Pending Sync',
@@ -1196,6 +1198,20 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
     return meta;
   };
 
+  const getSuperAdminUids = (): string[] => {
+    const uids = new Set<string>();
+    const primaryMasked = maskEmailAddress(deps.primaryAdminEmail);
+    for (const s of staff) {
+      if (s.isPrimary && s.uid) uids.add(s.uid);
+    }
+    for (const u of Object.values(directory.users)) {
+      if (u.role === 'admin' && primaryMasked && u.emailMasked === primaryMasked) {
+        uids.add(u.uid);
+      }
+    }
+    return Array.from(uids);
+  };
+
   const getPublicPlatformConfig = () => ({
     website: platformState.website,
     controls: platformState.controls,
@@ -1216,6 +1232,7 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
       maxVideoMb: platformState.storage.maxVideoMb,
       maxImageMb: platformState.storage.maxImageMb,
     },
+    superAdminUids: getSuperAdminUids(),
     updatedAt: platformState.updatedAt,
   });
 
@@ -1838,8 +1855,23 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
       const prevCh = directory.channels[callerUser.uid];
       const adminVerified = Boolean(prevUser?.adminVerified || prevCh?.verified || callerUser.isAdmin);
       const appRec = channelApps[callerUser.uid];
-      const isChannelOwner = Boolean(adminVerified || prevCh || appRec?.status === 'approved');
+      const isFullyVerified = Boolean(
+        adminVerified || (callerUser.emailVerified && phoneVerified) || appRec?.status === 'approved'
+      );
+      const isChannelOwner = Boolean(isFullyVerified || prevCh);
       const accountType: 'user' | 'channel_owner' = isChannelOwner ? 'channel_owner' : 'user';
+
+      if (
+        callerUser.emailVerified &&
+        callerUser.email.toLowerCase() === deps.primaryAdminEmail.toLowerCase()
+      ) {
+        const primaryStaff = staff.find((s) => s.isPrimary);
+        if (primaryStaff && primaryStaff.uid !== callerUser.uid) {
+          primaryStaff.uid = callerUser.uid;
+          primaryStaff.updatedAt = now;
+          saveStaff();
+        }
+      }
 
       const displayName = sanitizeText(body.displayName || prevUser?.displayName || callerUser.email.split('@')[0] || 'User', 80);
       const requestedChannelName = sanitizeText(body.channelName || '', 80);
@@ -1871,9 +1903,8 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
 
       const shouldSyncChannel = Boolean(
         prevCh ||
-        (body.createChannel === true &&
-          requestedChannelName &&
-          (callerUser.isAdmin || appRec?.status === 'approved'))
+        isFullyVerified ||
+        (body.createChannel === true && requestedChannelName && callerUser.isAdmin)
       );
 
       if (shouldSyncChannel) {

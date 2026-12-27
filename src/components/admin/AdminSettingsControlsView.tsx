@@ -54,7 +54,7 @@ export const AdminSettingsControlsView: React.FC<Props> = ({
     w?.homepageLayout || 'grid'
   );
   const [defaultTheme, setDefaultTheme] = useState<'light' | 'dark'>(w?.defaultTheme || 'light');
-  const [defaultLanguage, setDefaultLanguage] = useState<'bn' | 'en'>(w?.defaultLanguage || 'bn');
+  const [defaultLanguage, setDefaultLanguage] = useState<'bn' | 'en'>(w?.defaultLanguage || 'en');
   const [privacyUrl, setPrivacyUrl] = useState(w?.privacyUrl || '');
   const [termsUrl, setTermsUrl] = useState(w?.termsUrl || '');
   const [guidelinesUrl, setGuidelinesUrl] = useState(w?.guidelinesUrl || '');

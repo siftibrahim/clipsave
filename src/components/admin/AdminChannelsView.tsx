@@ -330,8 +330,12 @@ export const AdminChannelsView: React.FC<Props> = ({
   return (
     <div className="space-y-4">
       <SectionHeader
-        title={lang === 'bn' ? 'চ্যানেল ব্যবস্থাপনা' : 'Channel Management'}
-        description={`${formatInt(channels.length)} channels · Verification, suspension, monetization, and creator restrictions.`}
+        title={lang === 'bn' ? 'চ্যানেল তালিকা (সম্পূর্ণ ভেরিফায়েড)' : 'Channels (Verified)'}
+        description={
+          lang === 'bn'
+            ? `${formatInt(channels.length)} টি সম্পূর্ণ ভেরিফায়েড চ্যানেল · ভেরিফিকেশন, সাসপেনশন, মনিটাইজেশন ও আবেদন যাচাই।`
+            : `${formatInt(channels.length)} fully verified channels · Verification, suspension, monetization, and creator restrictions.`
+        }
         actions={
           <button
             type="button"

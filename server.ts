@@ -697,8 +697,10 @@ async function startServer() {
   const socialSub = createSocialSubsystem({
     dataRoot: DATA_ROOT,
     verifyFirebaseIdToken,
+    verifySuperAdminToken,
     rateLimit,
     getVideoOwnerUid: adminSub.getVideoOwnerUid,
+    appendAudit: adminSub.appendAudit,
   });
   socialSub.registerRoutes(app);
 

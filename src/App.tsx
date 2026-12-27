@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Wrench } from 'lucide-react';
+import { AnnouncementVideoModal } from './components/AnnouncementVideoModal';
 import { AppShell } from './components/AppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AppProvider, useApp } from './context/AppContext';
@@ -167,6 +168,7 @@ function ClipSaveRouter() {
       onSearchSubmit={handleSearchSubmit}
     >
       {content}
+      <AnnouncementVideoModal currentPath={loc.pathname} onNavigate={navigate} />
     </AppShell>
   );
 }

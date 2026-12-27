@@ -51,6 +51,46 @@ function ClipSaveRouter() {
     }
   }, [superAdminRedirectPending, consumeSuperAdminRedirect, navigate]);
 
+  const isPublicProtectedRoute =
+    !loc.pathname.startsWith('/admin') &&
+    !loc.pathname.startsWith('/studio') &&
+    !loc.pathname.startsWith('/upload');
+
+  useEffect(() => {
+    if (!isPublicProtectedRoute) {
+      delete document.body.dataset.publicProtected;
+      return;
+    }
+    document.body.dataset.publicProtected = 'true';
+
+    const isAllowedTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof Element)) return false;
+      return Boolean(
+        target.closest('input, textarea, select, [contenteditable="true"], [data-allow-copy]')
+      );
+    };
+
+    const blockIfProtected = (e: Event) => {
+      if (isAllowedTarget(e.target)) return;
+      e.preventDefault();
+    };
+
+    document.addEventListener('copy', blockIfProtected, true);
+    document.addEventListener('cut', blockIfProtected, true);
+    document.addEventListener('selectstart', blockIfProtected, true);
+    document.addEventListener('contextmenu', blockIfProtected, true);
+    document.addEventListener('dragstart', blockIfProtected, true);
+
+    return () => {
+      delete document.body.dataset.publicProtected;
+      document.removeEventListener('copy', blockIfProtected, true);
+      document.removeEventListener('cut', blockIfProtected, true);
+      document.removeEventListener('selectstart', blockIfProtected, true);
+      document.removeEventListener('contextmenu', blockIfProtected, true);
+      document.removeEventListener('dragstart', blockIfProtected, true);
+    };
+  }, [isPublicProtectedRoute]);
+
   const handleOpenVideo = useCallback(
     (video: VideoRecord) => {
       navigate(video.isShort ? `/shorts?id=${encodeURIComponent(video.videoId)}` : `/watch/${encodeURIComponent(video.videoId)}`);

@@ -79,3 +79,29 @@
     animation: none;
   }
 }
+
+/* Public feed content protection: block long-press, text selection, and drag */
+body[data-public-protected="true"],
+body[data-public-protected="true"] *:not(input):not(textarea):not(select):not([contenteditable="true"]):not([data-allow-copy]):not([data-allow-copy] *) {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+body[data-public-protected="true"] img,
+body[data-public-protected="true"] video,
+body[data-public-protected="true"] a {
+  -webkit-user-drag: none;
+}
+
+body[data-public-protected="true"] input,
+body[data-public-protected="true"] textarea,
+body[data-public-protected="true"] select,
+body[data-public-protected="true"] [contenteditable="true"],
+body[data-public-protected="true"] [data-allow-copy],
+body[data-public-protected="true"] [data-allow-copy] * {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+

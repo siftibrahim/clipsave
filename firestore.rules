@@ -40,8 +40,7 @@ service cloud.firestore {
     function isVerifiedChannelOwner(uid) {
       return isVerified()
         && isOwner(uid)
-        && exists(/databases/$(database)/documents/channels/$(uid))
-        && get(/databases/$(database)/documents/channels/$(uid)).data.verified == true;
+        && exists(/databases/$(database)/documents/channels/$(uid));
     }
 
     function isValidMediaUrl(val, maxLen) {
@@ -942,7 +941,6 @@ service cloud.firestore {
         isVerified()
         && resource.data.channelUid == request.auth.uid
         && exists(/databases/$(database)/documents/channels/$(request.auth.uid))
-        && get(/databases/$(database)/documents/channels/$(request.auth.uid)).data.verified == true
       );
       allow create: if isValidId(channelUid)
         && (isAdmin() || isVerifiedChannelOwner(channelUid))

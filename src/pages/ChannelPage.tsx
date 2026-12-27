@@ -134,7 +134,16 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
 
   const isOwner = Boolean(user && user.uid === channelUid);
   const isVerifiedOwner = Boolean(
-    isOwner && channel && (channel.verified || isChannelVerified(channel.uid))
+    isOwner &&
+    channel &&
+    user &&
+    (
+      (user.emailVerified && (phoneVerified || channel.ownerVerified || channel.verified)) ||
+      isChannelVerified(channel.uid)
+    )
+  );
+  const showVerifiedBadge = Boolean(
+    channel && (channel.verified || channel.ownerVerified || isChannelVerified(channel.uid) || isVerifiedOwner)
   );
   const needsVerification = Boolean(isOwner && !isAdmin && user && (!user.emailVerified || !phoneVerified));
   const subEntry = subscriptions.find((s) => s.channelUid === channelUid);
@@ -1080,7 +1089,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
           <div className="min-w-0 flex-1 pt-0.5 space-y-1.5">
             <h1 className="text-[22px] sm:text-3xl font-extrabold leading-[1.15] tracking-tight text-neutral-950 dark:text-white flex items-center gap-1.5">
               <span className="line-clamp-2">{channel.name}</span>
-              {channel.verified && <BadgeCheck className="w-5 h-5 text-sky-500 shrink-0" />}
+              {showVerifiedBadge && <BadgeCheck className="w-5 h-5 text-sky-500 shrink-0" />}
             </h1>
             <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 text-[13px] text-neutral-700 dark:text-neutral-300 font-medium">
               <span className="truncate">@{channel.handle}</span>
@@ -1339,7 +1348,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
                       <VideoCard
                         key={v.videoId}
                         video={v}
-                        verified={channel.verified}
+                        verified={showVerifiedBadge}
                         onOpen={(vid) => onNavigate(`/watch/${encodeURIComponent(vid.videoId)}`)}
                       />
                     ))}
@@ -1358,7 +1367,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 -mx-4 sm:mx-0">
               {regularVideos.map((v) => (
-                <VideoCard key={v.videoId} video={v} verified={channel.verified} onOpen={(vid) => onNavigate(`/watch/${encodeURIComponent(vid.videoId)}`)} />
+                <VideoCard key={v.videoId} video={v} verified={showVerifiedBadge} onOpen={(vid) => onNavigate(`/watch/${encodeURIComponent(vid.videoId)}`)} />
               ))}
             </div>
           )
@@ -1543,6 +1552,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
           channel={channel}
           userUid={user.uid}
           lang={lang}
+          canAccess={isVerifiedOwner}
           onClose={() => setSupportOpen(false)}
         />
       )}

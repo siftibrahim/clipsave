@@ -593,11 +593,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     fetch('/api/public/channels')
       .then((r) => (r.ok ? r.json() : null))
-      .then((data: { channels?: { uid?: string; verified?: boolean }[] } | null) => {
+      .then((data: { channels?: { uid?: string; verified?: boolean; ownerVerified?: boolean }[] } | null) => {
         if (!data || !Array.isArray(data.channels)) return;
         const next = new Set<string>();
         data.channels.forEach((c) => {
-          if (c.uid && c.verified === true) next.add(String(c.uid));
+          if (c.uid && (c.verified === true || c.ownerVerified === true)) next.add(String(c.uid));
         });
         setVerifiedChannelUids(next);
       })

@@ -42,6 +42,7 @@ interface ChannelSupportChatModalProps {
   channel: Channel;
   userUid: string;
   lang: 'bn' | 'en';
+  canAccess?: boolean;
   onClose: () => void;
 }
 
@@ -71,8 +72,10 @@ export const ChannelSupportChatModal: React.FC<ChannelSupportChatModalProps> = (
   channel,
   userUid,
   lang,
+  canAccess,
   onClose,
 }) => {
+  const hasAccess = canAccess ?? Boolean(channel.verified || channel.ownerVerified);
   const [messages, setMessages] = useState<SupportMessageItem[]>([]);
   const [threadMeta, setThreadMeta] = useState<SupportThreadMeta | null>(null);
   const [threadExists, setThreadExists] = useState(false);
@@ -87,7 +90,7 @@ export const ChannelSupportChatModal: React.FC<ChannelSupportChatModalProps> = (
   const safeChannelAvatar = useMemo(() => sanitizeMediaUrl(channel.avatarUrl), [channel.avatarUrl]);
 
   useEffect(() => {
-    if (!channel.uid || !channel.verified) {
+    if (!channel.uid || !hasAccess) {
       setLoading(false);
       return;
     }
@@ -176,7 +179,7 @@ export const ChannelSupportChatModal: React.FC<ChannelSupportChatModalProps> = (
       unsubThread();
       unsubMsgs();
     };
-  }, [channel.uid, channel.verified, isBn]);
+  }, [channel.uid, hasAccess, isBn]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -190,7 +193,7 @@ export const ChannelSupportChatModal: React.FC<ChannelSupportChatModalProps> = (
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const cleanText = text.trim();
-    if (!cleanText || sending || !channel.verified) return;
+    if (!cleanText || sending || !hasAccess) return;
     if (cleanText.length > 2000) {
       setError(isBn ? 'মেসেজ সর্বোচ্চ ২০০০ অক্ষরের হতে পারবে।' : 'Message must be 2000 characters or fewer.');
       return;
@@ -332,16 +335,16 @@ export const ChannelSupportChatModal: React.FC<ChannelSupportChatModalProps> = (
 
         {/* Messages body */}
         <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-2.5 bg-white dark:bg-[#111113]">
-          {!channel.verified ? (
+          {!hasAccess ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-6 text-neutral-500 gap-2">
               <AlertCircle className="w-8 h-8 text-amber-500" />
               <p className="text-sm font-medium text-neutral-800 dark:text-neutral-200">
-                {isBn ? 'শুধু ভেরিফায়েড চ্যানেলের জন্য' : 'Verified channels only'}
+                {isBn ? 'ইমেইল ও ফোন ভেরিফিকেশন প্রয়োজন' : 'Email & phone verification required'}
               </p>
               <p className="text-xs leading-relaxed">
                 {isBn
-                  ? 'সুপার অ্যাডমিনের সাথে লাইভ সাপোর্ট চ্যাট ব্যবহার করতে আপনার চ্যানেল ভেরিফায়েড হতে হবে।'
-                  : 'Your channel must be verified before you can message Super Admin support.'}
+                  ? 'সুপার অ্যাডমিনের সাথে লাইভ সাপোর্ট চ্যাট ব্যবহার করতে আপনার ইমেইল এবং ফোন নাম্বার ভেরিফাই করুন।'
+                  : 'Verify both your email address and phone number to message Super Admin support.'}
               </p>
             </div>
           ) : loading ? (
@@ -417,13 +420,13 @@ export const ChannelSupportChatModal: React.FC<ChannelSupportChatModalProps> = (
             value={text}
             onChange={(e) => setText(e.target.value)}
             maxLength={2000}
-            disabled={!channel.verified || sending}
+            disabled={!hasAccess || sending}
             placeholder={isBn ? 'মেসেজ লিখুন...' : 'Type a message...'}
             className="flex-1 min-w-0 h-10 px-4 rounded-full bg-neutral-100 dark:bg-neutral-800 text-sm text-neutral-900 dark:text-white placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-[#0084FF]/40 select-text disabled:opacity-50"
           />
           <button
             type="submit"
-            disabled={!channel.verified || sending || !text.trim()}
+            disabled={!hasAccess || sending || !text.trim()}
             aria-label={isBn ? 'পাঠান' : 'Send'}
             className="w-10 h-10 rounded-full bg-[#0084FF] hover:bg-[#0073E6] text-white flex items-center justify-center transition-colors disabled:opacity-40 cursor-pointer shrink-0"
           >

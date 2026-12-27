@@ -114,7 +114,10 @@ export const AdminSupportView: React.FC<AdminSupportViewProps> = ({
   const inputRef = useRef<HTMLInputElement>(null);
 
   const verifiedChannels = useMemo(
-    () => channels.filter((c) => Boolean(c.verified)),
+    () =>
+      channels.filter((c) =>
+        Boolean(c.verified || c.ownerVerified || (c.emailVerified && c.phoneVerified))
+      ),
     [channels],
   );
 

@@ -616,6 +616,7 @@ async function startServer() {
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
     next();
   });
 
@@ -1996,7 +1997,7 @@ async function startServer() {
     const wantsDownload = req.query.download === '1';
 
     if (entry.storage === 'r2' && entry.objectKey) {
-      if (!wantsDownload && entry.publicUrl) {
+      if (!wantsDownload && entry.publicUrl && /^https?:\/\//i.test(entry.publicUrl)) {
         res.redirect(302, entry.publicUrl);
         return;
       }
@@ -2033,6 +2034,9 @@ async function startServer() {
     res.setHeader('Content-Type', entry.mimeType);
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    if (kind === 'subtitle') {
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    }
 
     if (wantsDownload) {
       const requestedName = String(req.query.filename || entry.originalName || fileId);

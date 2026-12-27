@@ -113,7 +113,7 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
   const [overlayText, setOverlayText] = useState('');
 
   // Step 2: YouTube "Add details" expandable rows
-  const [showThumbPicker, setShowThumbPicker] = useState(false);
+  const [showThumbPicker, setShowThumbPicker] = useState(true);
   const [showVisibilitySheet, setShowVisibilitySheet] = useState(false);
   const [showAudienceSheet, setShowAudienceSheet] = useState(false);
   const [showDescField, setShowDescField] = useState(false);
@@ -683,11 +683,21 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
         onChange={(e) => {
           const f = e.target.files?.[0];
           e.target.value = '';
-          if (!f || !f.type.startsWith('image/')) return;
+          if (!f) return;
+          if (!['image/jpeg', 'image/png', 'image/webp'].includes(f.type)) {
+            notify(isBn ? 'শুধুমাত্র JPG, PNG অথবা WebP ছবি আপলোড করুন।' : 'Please upload a JPG, PNG, or WebP image.', 'error');
+            return;
+          }
+          if (f.size > 8 * 1024 * 1024) {
+            notify(isBn ? 'থাম্বনেইল ছবির সাইজ ৮ MB এর কম হতে হবে।' : 'Thumbnail image must be 8 MB or smaller.', 'error');
+            return;
+          }
           if (customThumbUrlRef.current) URL.revokeObjectURL(customThumbUrlRef.current);
           const url = URL.createObjectURL(f);
           customThumbUrlRef.current = url;
           setCustomThumb({ blob: f, previewUrl: url, name: f.name });
+          setShowThumbPicker(true);
+          notify(isBn ? 'কাস্টম থাম্বনেইল সিলেক্ট হয়েছে।' : 'Custom thumbnail selected.', 'success');
         }}
       />
       <input
@@ -1196,20 +1206,25 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
           </div>
         </div>
 
-        {/* Expandable Thumbnail Frame Picker Strip */}
+        {/* Always-Visible Thumbnail Picker & Custom Upload Strip */}
         {(showThumbPicker || capturing) && (
-          <div className="px-4 py-3 bg-neutral-50 dark:bg-[#171717] border-b border-neutral-100 dark:border-neutral-800 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-neutral-700 dark:text-neutral-300">
-                {isBn ? 'থাম্বনেইল নির্বাচন করুন' : 'Select thumbnail'}
-              </span>
+          <div className="px-4 py-3 bg-neutral-50 dark:bg-[#171717] border-b border-neutral-100 dark:border-neutral-800 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200 block">
+                  {isBn ? 'ভিডিও থাম্বনেইল' : 'Video thumbnail'}
+                </span>
+                <span className="text-[11px] text-neutral-500">
+                  {isBn ? 'নিজের ছবি আপলোড করুন অথবা একটি ফ্রেম বেছে নিন (JPG/PNG/WebP, সর্বোচ্চ ৮ MB)' : 'Upload a custom image or pick a frame (JPG/PNG/WebP, max 8 MB)'}
+                </span>
+              </div>
               <button
                 type="button"
                 onClick={() => thumbInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-rose-600 cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer shrink-0"
               >
                 <ImagePlus className="w-3.5 h-3.5" />
-                <span>{isBn ? 'গ্যালারি থেকে' : 'Custom'}</span>
+                <span>{customThumb ? (isBn ? 'থাম্বনেইল পরিবর্তন করুন' : 'Change thumbnail') : (isBn ? 'থাম্বনেইল আপলোড করুন' : 'Upload thumbnail')}</span>
               </button>
             </div>
             {capturing ? (

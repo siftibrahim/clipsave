@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Bookmark, Film, History, ListVideo, PauseCircle, PlayCircle, Trash2, UploadCloud, UserCircle2, Video } from 'lucide-react';
+import { Bookmark, Film, History, LayoutDashboard, ListVideo, PauseCircle, PlayCircle, Trash2, UploadCloud, UserCircle2, Video } from 'lucide-react';
 import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 import { mapVideoDoc, useApp } from '../context/AppContext';
 import { db } from '../lib/firebase';
@@ -26,7 +26,6 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
     watchHistory,
     clearWatchHistory,
     toggleHistoryPaused,
-    deleteVideoRecord,
     openAuthModal,
   } = useApp();
 
@@ -201,14 +200,11 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={async () => {
-                    await deleteVideoRecord(v);
-                    setMyVideos((prev) => prev.filter((item) => item.videoId !== v.videoId));
-                  }}
-                  className="h-9 px-3 rounded-full bg-neutral-100 dark:bg-neutral-800 hover:bg-rose-600 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  onClick={() => onNavigate('/studio')}
+                  className="h-9 px-3 rounded-full bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-900 hover:text-white dark:hover:bg-white dark:hover:text-neutral-900 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">{tr('delete')}</span>
+                  <LayoutDashboard className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Studio</span>
                 </button>
               </div>
             ))}

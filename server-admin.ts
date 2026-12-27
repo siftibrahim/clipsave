@@ -1920,8 +1920,12 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
           description: sanitizeText(body.channelDescription ?? prevCh?.description ?? '', 500),
           avatarUrl: sanitizeUrlOrEmpty(body.channelAvatarUrl ?? prevCh?.avatarUrl ?? ''),
           bannerUrl: sanitizeUrlOrEmpty(body.channelBannerUrl ?? prevCh?.bannerUrl ?? ''),
-          subscribersCount: Math.max(0, Math.min(1_000_000_000, Math.round(Number(body.subscribersCount ?? prevCh?.subscribersCount ?? 0)))),
-          videosCount: Math.max(0, Math.min(1_000_000, Math.round(Number(body.videosCount ?? prevCh?.videosCount ?? 0)))),
+          subscribersCount: callerUser.isAdmin
+            ? Math.max(0, Math.min(1_000_000_000, Math.round(Number(body.subscribersCount ?? prevCh?.subscribersCount ?? 0))))
+            : (prevCh?.subscribersCount ?? 0),
+          videosCount: callerUser.isAdmin
+            ? Math.max(0, Math.min(1_000_000, Math.round(Number(body.videosCount ?? prevCh?.videosCount ?? 0))))
+            : Object.values(directory.videos).filter((v) => v.ownerUid === callerUser.uid && !v.softDeleted).length,
           verified: adminVerified,
           ownerVerified: isChannelOwner,
           emailVerified: callerUser.emailVerified,
@@ -2322,9 +2326,15 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
         mimeType: sanitizeText(body.mimeType || 'video/mp4', 40),
         visibility: vis,
         allowDownload: Boolean(body.allowDownload),
-        views: Math.max(0, Math.round(Number(body.views ?? existingVid?.views ?? 0))),
-        likesCount: Math.max(0, Math.round(Number(body.likesCount ?? existingVid?.likesCount ?? 0))),
-        commentsCount: Math.max(0, Math.round(Number(body.commentsCount ?? existingVid?.commentsCount ?? 0))),
+        views: callerUser.isAdmin
+          ? Math.max(0, Math.round(Number(body.views ?? existingVid?.views ?? 0)))
+          : (existingVid?.views ?? 0),
+        likesCount: callerUser.isAdmin
+          ? Math.max(0, Math.round(Number(body.likesCount ?? existingVid?.likesCount ?? 0)))
+          : (existingVid?.likesCount ?? 0),
+        commentsCount: callerUser.isAdmin
+          ? Math.max(0, Math.round(Number(body.commentsCount ?? existingVid?.commentsCount ?? 0)))
+          : (existingVid?.commentsCount ?? 0),
         softDeleted: Boolean(body.softDeleted),
         moderationNote: existingVid?.moderationNote,
         ownerVerified,
@@ -2878,8 +2888,9 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
         res.status(404).json({ error: 'Backup file not found.' });
         return;
       }
+      const safeDownloadId = backupId.replace(/[^a-zA-Z0-9_\-]/g, '') || 'backup';
       res.setHeader('Content-Type', 'application/json');
-      res.setHeader('Content-Disposition', `attachment; filename="${backupId}.json"`);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeDownloadId}.json"`);
       fs.createReadStream(filePath).pipe(res);
     });
 

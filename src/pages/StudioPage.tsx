@@ -1,16 +1,19 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   DollarSign,
   Eye,
   Film,
   Heart,
+  ImagePlus,
   LayoutDashboard,
+  Loader2,
   MessageSquare,
   Save,
   Trash2,
   TrendingUp,
   Users,
+  X,
 } from 'lucide-react';
 import {
   collection,
@@ -25,6 +28,7 @@ import {
 import { mapVideoDoc, tsToMs, useApp } from '../context/AppContext';
 import { db } from '../lib/firebase';
 import { formatBytes, formatRelativeTime } from '../lib/format';
+import { deleteStoredFile, uploadMediaFile } from '../lib/storage';
 import {
   type ChannelMonetizationStatus,
   DEFAULT_MONETIZATION_POLICY,
@@ -45,12 +49,52 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editVis, setEditVis] = useState<VideoVisibility>('public');
+  const [uploadingThumbId, setUploadingThumbId] = useState<string | null>(null);
+  const [pendingThumbVideo, setPendingThumbVideo] = useState<VideoRecord | null>(null);
+  const [confirmDeleteVideo, setConfirmDeleteVideo] = useState<VideoRecord | null>(null);
+  const [deletingVideo, setDeletingVideo] = useState(false);
+  const thumbFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [amountUsd, setAmountUsd] = useState('');
   const [method, setMethod] = useState('Bank transfer');
   const [accountNote, setAccountNote] = useState('');
   const [submittingPayout, setSubmittingPayout] = useState(false);
   const [monoStatus, setMonoStatus] = useState<ChannelMonetizationStatus | null>(null);
+
+  const handleReplaceThumbnail = async (video: VideoRecord, file: File) => {
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      notify(lang === 'bn' ? 'শুধুমাত্র JPG, PNG অথবা WebP ছবি আপলোড করুন।' : 'Please upload a JPG, PNG, or WebP image.', 'error');
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      notify(lang === 'bn' ? 'থাম্বনেইল ছবির সাইজ ৮ MB এর কম হতে হবে।' : 'Thumbnail image must be 8 MB or smaller.', 'error');
+      return;
+    }
+    setUploadingThumbId(video.videoId);
+    try {
+      const oldThumbId = video.thumbnailFileId;
+      const uploaded = await uploadMediaFile(file, 'thumbnail', file.name);
+      await updateVideoMetadata(video.videoId, {
+        thumbnailFileId: uploaded.fileId,
+        thumbnailUrl: uploaded.url,
+      });
+      setMyVideos((prev) =>
+        prev.map((x) =>
+          x.videoId === video.videoId
+            ? { ...x, thumbnailFileId: uploaded.fileId, thumbnailUrl: uploaded.url }
+            : x
+        )
+      );
+      if (oldThumbId && oldThumbId !== uploaded.fileId) {
+        void deleteStoredFile('thumbnail', oldThumbId).catch(() => {});
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Thumbnail upload failed.', 'error');
+    } finally {
+      setUploadingThumbId(null);
+      setPendingThumbVideo(null);
+    }
+  };
 
   useEffect(() => {
     if (!user) return;
@@ -324,9 +368,23 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
 
       {tab === 'content' && (
         <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 overflow-x-auto bg-white dark:bg-[#141414]">
-          <table className="w-full text-sm text-left min-w-[640px]">
+          <input
+            ref={thumbFileInputRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (f && pendingThumbVideo) {
+                void handleReplaceThumbnail(pendingThumbVideo, f);
+              }
+            }}
+          />
+          <table className="w-full text-sm text-left min-w-[700px]">
             <thead className="border-b border-neutral-200 dark:border-neutral-800 text-xs text-neutral-500 uppercase">
               <tr>
+                <th className="p-3.5">Thumbnail</th>
                 <th className="p-3.5">Video</th>
                 <th className="p-3.5">Visibility</th>
                 <th className="p-3.5">Views</th>
@@ -335,8 +393,47 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
               </tr>
             </thead>
             <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
-              {myVideos.map((v) => (
+              {myVideos.map((v) => {
+                const isThumbBusy = uploadingThumbId === v.videoId;
+                return (
                 <tr key={v.videoId}>
+                  <td className="p-3.5">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isThumbBusy}
+                        onClick={() => {
+                          setPendingThumbVideo(v);
+                          thumbFileInputRef.current?.click();
+                        }}
+                        title={lang === 'bn' ? 'থাম্বনেইল পরিবর্তন করুন' : 'Change thumbnail'}
+                        className="relative w-24 aspect-video rounded-lg overflow-hidden bg-neutral-200 dark:bg-neutral-800 shrink-0 cursor-pointer group disabled:opacity-60"
+                      >
+                        {v.thumbnailUrl ? (
+                          <img src={v.thumbnailUrl} alt={v.title} className="w-full h-full object-cover" />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-neutral-400">
+                            <Film className="w-5 h-5" />
+                          </div>
+                        )}
+                        <span className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+                          {isThumbBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImagePlus className="w-4 h-4" />}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isThumbBusy}
+                        onClick={() => {
+                          setPendingThumbVideo(v);
+                          thumbFileInputRef.current?.click();
+                        }}
+                        className="inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-[11px] font-semibold whitespace-nowrap cursor-pointer disabled:opacity-60"
+                      >
+                        {isThumbBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <ImagePlus className="w-3 h-3 text-rose-600" />}
+                        <span>{v.thumbnailUrl ? 'Change' : 'Upload'}</span>
+                      </button>
+                    </div>
+                  </td>
                   <td className="p-3.5 max-w-xs">
                     {editingId === v.videoId ? (
                       <input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} className="w-full h-9 px-2.5 rounded-lg bg-neutral-100 dark:bg-neutral-900 text-sm" />
@@ -357,7 +454,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
                   </td>
                   <td className="p-3.5 font-mono text-xs">{v.views}</td>
                   <td className="p-3.5 text-xs text-neutral-500">{formatRelativeTime(v.createdAtMs, lang)}</td>
-                  <td className="p-3.5 text-right space-x-2">
+                  <td className="p-3.5 text-right space-x-2 whitespace-nowrap">
                     {editingId === v.videoId ? (
                       <button
                         type="button"
@@ -381,17 +478,16 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
                     )}
                     <button
                       type="button"
-                      onClick={async () => {
-                        await deleteVideoRecord(v);
-                        setMyVideos((prev) => prev.filter((x) => x.videoId !== v.videoId));
-                      }}
+                      onClick={() => setConfirmDeleteVideo(v)}
+                      title={tr('delete')}
                       className="h-8 px-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 text-rose-600 inline-flex items-center cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </td>
                 </tr>
-              ))}
+              );
+              })}
             </tbody>
           </table>
         </div>
@@ -542,6 +638,60 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
           myVideos={myVideos}
           channelName={myChannel?.name || user.displayName || 'Creator'}
         />
+      )}
+
+      {confirmDeleteVideo && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#1a1a1a] border border-neutral-200 dark:border-neutral-800 p-5 space-y-4 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <h2 className="font-bold text-base">Delete video?</h2>
+                <p className="text-xs text-neutral-500">
+                  This will permanently remove <span className="font-semibold text-neutral-800 dark:text-neutral-200">{confirmDeleteVideo.title}</span> from ClipSave. This cannot be undone.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !deletingVideo && setConfirmDeleteVideo(null)}
+                className="p-1 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingVideo}
+                onClick={() => setConfirmDeleteVideo(null)}
+                className="h-9 px-4 rounded-xl bg-neutral-100 dark:bg-neutral-800 text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingVideo}
+                onClick={async () => {
+                  setDeletingVideo(true);
+                  try {
+                    await deleteVideoRecord(confirmDeleteVideo);
+                    setMyVideos((prev) => prev.filter((x) => x.videoId !== confirmDeleteVideo.videoId));
+                    setConfirmDeleteVideo(null);
+                  } finally {
+                    setDeletingVideo(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                {deletingVideo ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                <span>Delete permanently</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

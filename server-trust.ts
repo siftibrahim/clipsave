@@ -993,7 +993,8 @@ export function createTrustSubsystem(deps: TrustSubsystemDeps) {
       const now = Date.now();
       const sessionKey = `${viewerKey}:${videoId}`;
       let session = store.viewSessions[sessionKey];
-      if (!session || now - session.windowStartMs > DEDUPE_WINDOW_MS) {
+      const isNewSession = !session || now - session.windowStartMs > DEDUPE_WINDOW_MS;
+      if (isNewSession) {
         session = {
           watchedSec: 0,
           countedView: false,
@@ -1004,7 +1005,10 @@ export function createTrustSubsystem(deps: TrustSubsystemDeps) {
       }
 
       const maxSessionWatchSec = Math.max(durationSec > 0 ? durationSec * 1.5 : 3600, 120);
-      const allowedAdd = Math.max(0, Math.min(safeDelta, maxSessionWatchSec - session.watchedSec));
+      const elapsedCapSec = isNewSession
+        ? 15
+        : Math.max(0.5, (now - session.lastPingMs) / 1000) + 3;
+      const allowedAdd = Math.max(0, Math.min(safeDelta, elapsedCapSec, maxSessionWatchSec - session.watchedSec));
       session.watchedSec += allowedAdd;
       session.lastPingMs = now;
 
@@ -1407,6 +1411,15 @@ export function createTrustSubsystem(deps: TrustSubsystemDeps) {
       }
 
       const existingIdx = store.fingerprints.findIndex((f) => f.videoId === videoId);
+      if (existingIdx >= 0 && store.fingerprints[existingIdx].ownerUid !== user.uid && !user.isAdmin) {
+        res.status(403).json({ error: 'Not allowed to overwrite another creator video fingerprint.' });
+        return;
+      }
+      const existingStats = store.videoStats[videoId];
+      if (existingStats?.ownerUid && existingStats.ownerUid !== user.uid && !user.isAdmin) {
+        res.status(403).json({ error: 'Not allowed to modify another creator video stats.' });
+        return;
+      }
       const fp: VideoFingerprint = {
         videoId,
         ownerUid: user.uid,
@@ -1421,7 +1434,6 @@ export function createTrustSubsystem(deps: TrustSubsystemDeps) {
       if (existingIdx >= 0) store.fingerprints[existingIdx] = fp;
       else store.fingerprints.unshift(fp);
 
-      const existingStats = store.videoStats[videoId];
       store.videoStats[videoId] = {
         videoId,
         ownerUid: user.uid,

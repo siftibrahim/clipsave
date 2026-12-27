@@ -150,7 +150,7 @@ interface AppContextValue {
   deleteVideoRecord: (video: VideoRecord) => Promise<void>;
   updateVideoMetadata: (
     videoId: string,
-    patch: Partial<Pick<VideoRecord, 'title' | 'description' | 'category' | 'tags' | 'visibility' | 'allowDownload' | 'isShort' | 'scheduledAt' | 'pinnedCommentId'>>
+    patch: Partial<Pick<VideoRecord, 'title' | 'description' | 'category' | 'tags' | 'visibility' | 'allowDownload' | 'isShort' | 'scheduledAt' | 'pinnedCommentId' | 'thumbnailUrl' | 'thumbnailFileId'>>
   ) => Promise<void>;
 
   savedVideos: SavedVideoItem[];
@@ -1754,9 +1754,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateVideoMetadata = useCallback(
     async (
       videoId: string,
-      patch: Partial<Pick<VideoRecord, 'title' | 'description' | 'category' | 'tags' | 'visibility' | 'allowDownload' | 'isShort' | 'scheduledAt' | 'pinnedCommentId'>>
+      patch: Partial<Pick<VideoRecord, 'title' | 'description' | 'category' | 'tags' | 'visibility' | 'allowDownload' | 'isShort' | 'scheduledAt' | 'pinnedCommentId' | 'thumbnailUrl' | 'thumbnailFileId'>>
     ) => {
       if (!user) return;
+      const cur = videos.find((v) => v.videoId === videoId);
+      if (cur && cur.ownerUid !== user.uid && !isAdmin) {
+        notify('Only the video owner or an admin can edit this video.', 'error');
+        return;
+      }
       await updateDoc(doc(db, 'videos', videoId), {
         ...patch,
         updatedAt: serverTimestamp(),
@@ -1764,7 +1769,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setVideos((prev) =>
         prev.map((v) => (v.videoId === videoId ? { ...v, ...patch, updatedAtMs: Date.now() } : v))
       );
-      const cur = videos.find((v) => v.videoId === videoId);
       if (cur) {
         void syncVideoToDirectory({
           ...cur,
@@ -1776,12 +1780,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       notify(tr('savedSuccess'), 'success');
     },
-    [notify, tr, user, videos]
+    [isAdmin, notify, tr, user, videos]
   );
 
   const deleteVideoRecord = useCallback(
     async (video: VideoRecord) => {
       if (!user) return;
+      if (video.ownerUid !== user.uid && !isAdmin) {
+        notify('Only the video owner or an admin can delete this video.', 'error');
+        return;
+      }
       try {
         await deleteDoc(doc(db, 'videos', video.videoId));
         if (video.videoFileId) await deleteStoredFile('video', video.videoFileId).catch(() => {});
@@ -1804,7 +1812,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         notify(err instanceof Error ? err.message : 'Failed to delete video.', 'error');
       }
     },
-    [myChannel, notify, tr, user]
+    [isAdmin, myChannel, notify, tr, user]
   );
 
   const isSaved = useCallback(

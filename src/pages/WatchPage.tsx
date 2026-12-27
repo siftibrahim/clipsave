@@ -73,7 +73,6 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     updateSubscriptionNotifyMode,
     isChannelVerified,
     updateVideoMetadata,
-    deleteVideoRecord,
     pushNotification,
     openAuthModal,
     notify,
@@ -909,20 +908,6 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                 >
                   <Flag className="w-4 h-4" />
                 </button>
-
-                {(isOwner || isAdmin) && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await deleteVideoRecord(video);
-                      onNavigate('/');
-                    }}
-                    className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-rose-50 dark:bg-rose-950/30 text-rose-600 shrink-0 cursor-pointer"
-                    title={tr('delete')}
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                )}
               </div>
             </div>
 

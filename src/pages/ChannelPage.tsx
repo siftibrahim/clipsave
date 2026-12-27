@@ -133,7 +133,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
   const [posting, setPosting] = useState(false);
 
   const isOwner = Boolean(user && user.uid === channelUid);
-  const isVerifiedOwner = Boolean(isOwner && channel && channel.verified);
+  const isVerifiedOwner = Boolean(
+    isOwner && channel && (channel.verified || isChannelVerified(channel.uid))
+  );
   const needsVerification = Boolean(isOwner && !isAdmin && user && (!user.emailVerified || !phoneVerified));
   const subEntry = subscriptions.find((s) => s.channelUid === channelUid);
 
@@ -230,8 +232,8 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
           deniedByRules = true;
         }
 
-        // Fall back to server verified-only public directory when Firestore blocks, record is missing, or owner verified via email+phone
-        if ((!resolvedChannel || !resolvedChannel.verified) && ((!isOwner && !isAdmin) || deniedByRules || !resolvedChannel)) {
+        // Always merge server verified status when Firestore record is missing, blocked, or unverified (including for the owner!)
+        if (!resolvedChannel || !resolvedChannel.verified) {
           try {
             const resp = await fetch(`/api/public/channels/${encodeURIComponent(channelUid)}`);
             if (resp.ok) {

@@ -204,12 +204,19 @@ export const AdminChannelsView: React.FC<Props> = ({
               ? { monetized: next, monetizationStatus: next ? 'approved' : 'suspended' }
               : { suspended: next },
       });
+      let fsSynced = false;
+      let fsErrMsg = '';
       if (isFirebaseAdmin) {
-        await updateDoc(doc(db, 'channels', c.uid), {
-          [key]: next,
-          ...(key === 'monetized' ? { monetizationStatus: next ? 'approved' : 'suspended' } : {}),
-          updatedAt: serverTimestamp(),
-        }).catch(() => {});
+        try {
+          await updateDoc(doc(db, 'channels', c.uid), {
+            [key]: next,
+            ...(key === 'monetized' ? { monetizationStatus: next ? 'approved' : 'suspended' } : {}),
+            updatedAt: serverTimestamp(),
+          });
+          fsSynced = true;
+        } catch (fsErr) {
+          fsErrMsg = fsErr instanceof Error ? fsErr.message : 'Firestore sync failed';
+        }
       }
       await logClientAudit({
         adminToken,
@@ -226,15 +233,22 @@ export const AdminChannelsView: React.FC<Props> = ({
       if (key === 'verified' && !isFirebaseAdmin) {
         notify(
           lang === 'bn'
-            ? 'ডিরেক্টরিতে আপডেট হয়েছে। Firestore সিঙ্ক করতে Google Admin দিয়ে সাইন ইন করে আবার Verify দিন।'
-            : 'Updated in directory. Sign in with Google Admin and toggle Verify to sync Firestore blue badge.',
+            ? 'সার্ভারে আপডেট হয়েছে। লাইভ সাপোর্ট চ্যাট চালু করতে Google Admin (siftibrahim@gmail.com) দিয়ে সাইন ইন করে আবার Verify দিন।'
+            : 'Updated in server directory. Sign in with Google Admin (siftibrahim@gmail.com) and click Verify again to sync Firebase for Live Support.',
           'info'
+        );
+      } else if (key === 'verified' && fsErrMsg) {
+        notify(
+          lang === 'bn'
+            ? `সার্ভারে আপডেট হয়েছে, কিন্তু Firestore সিঙ্ক হয়নি: ${fsErrMsg}`
+            : `Updated in directory, but Firestore sync failed: ${fsErrMsg}`,
+          'error'
         );
       } else {
         notify(
           key === 'verified'
             ? next
-              ? lang === 'bn' ? 'চ্যানেল ভেরিফায়েড (ব্লু ব্যাজ + লাইভ সাপোর্ট চালু) হয়েছে!' : 'Channel verified (Blue Badge + Live Support enabled).'
+              ? lang === 'bn' ? `চ্যানেল ভেরিফায়েড (ব্লু ব্যাজ + লাইভ সাপোর্ট চালু)${fsSynced ? ' ✓' : ''}!` : `Channel verified (Blue Badge + Live Support enabled)${fsSynced ? ' ✓' : ''}.`
               : lang === 'bn' ? 'চ্যানেল ভেরিফিকেশন সরানো হয়েছে।' : 'Channel verification removed.'
             : `Channel ${key} updated`,
           'success'

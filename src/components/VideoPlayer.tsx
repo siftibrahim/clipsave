@@ -420,8 +420,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             {mediaError === 'missing'
               ? canReupload
                 ? lang === 'bn'
-                  ? 'সার্ভার রিসেট হওয়ায় লোকাল ফাইলটি মুছে গেছে। ভিডিওটি আবার আপলোড করুন।'
-                  : 'The server restarted and cleared local temporary storage. Please re-upload this video.'
+                  ? 'স্টোরেজে ভিডিও ফাইলটি খুঁজে পাওয়া যায়নি। রিট্রাই দিন অথবা আবার আপলোড করুন।'
+                  : 'The video file could not be found in storage. Tap Retry or re-upload this video.'
                 : lang === 'bn'
                   ? 'ভিডিওটির মূল ফাইল এখন পাওয়া যাচ্ছে না। নির্মাতা পুনরায় আপলোড করলে প্লে হবে।'
                   : 'The original video file is currently unavailable.'

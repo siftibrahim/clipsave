@@ -164,11 +164,69 @@ function loadManifest(): ManifestMap {
 }
 
 let manifest: ManifestMap = loadManifest();
+const R2_MANIFEST_KEY = '_meta/manifest.json';
+let r2ManifestSyncTimer: ReturnType<typeof setTimeout> | null = null;
+const missingR2Cache = new Map<string, number>();
+
+function scheduleR2ManifestSync(): void {
+  if (!R2_CONFIGURED) return;
+  if (r2ManifestSyncTimer) clearTimeout(r2ManifestSyncTimer);
+  r2ManifestSyncTimer = setTimeout(() => {
+    r2ManifestSyncTimer = null;
+    void r2Storage.putJsonObject(R2_MANIFEST_KEY, manifest).catch(() => {});
+  }, 1500);
+}
 
 function saveManifestAtomic(): void {
   const tmpPath = `${MANIFEST_PATH}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   fs.writeFileSync(tmpPath, JSON.stringify(manifest, null, 2), 'utf8');
   fs.renameSync(tmpPath, MANIFEST_PATH);
+  scheduleR2ManifestSync();
+}
+
+async function hydrateManifestFromR2(): Promise<void> {
+  if (!R2_CONFIGURED) return;
+  try {
+    let changed = false;
+    const remote = await r2Storage.getJsonObject<ManifestMap>(R2_MANIFEST_KEY);
+    if (remote && typeof remote === 'object') {
+      for (const [key, entry] of Object.entries(remote)) {
+        if (!manifest[key] && entry && typeof entry === 'object' && entry.fileId && entry.objectKey) {
+          manifest[key] = entry;
+          changed = true;
+        }
+      }
+    }
+    const objects = await r2Storage.listAllMediaObjects();
+    for (const obj of objects) {
+      if (manifest[obj.fileId]) continue;
+      const resolved = r2Storage.resolveMimeAndExt(obj.kind, '', `${obj.fileId}.${obj.ext}`);
+      const publicUrl = r2Storage.getPublicUrl(obj.objectKey) || undefined;
+      manifest[obj.fileId] = {
+        fileId: obj.fileId,
+        kind: obj.kind,
+        ext: obj.ext,
+        mimeType: resolved?.mimeType || (obj.kind === 'video' ? 'video/mp4' : 'application/octet-stream'),
+        sizeBytes: obj.sizeBytes,
+        originalName: `${obj.fileId}.${obj.ext}`,
+        ownerUid: 'recovered',
+        createdAt: obj.lastModified || new Date().toISOString(),
+        storage: 'r2',
+        objectKey: obj.objectKey,
+        publicUrl,
+      };
+      changed = true;
+    }
+    if (changed) {
+      const tmpPath = `${MANIFEST_PATH}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(manifest, null, 2), 'utf8');
+      fs.renameSync(tmpPath, MANIFEST_PATH);
+      scheduleR2ManifestSync();
+      console.log(`[R2] Recovered ${Object.keys(manifest).length} media entries into manifest.`);
+    }
+  } catch (err) {
+    console.warn('[R2] Manifest hydration skipped:', err instanceof Error ? err.message : err);
+  }
 }
 
 // Verified creator phone numbers store (server-only file outside public/dist, never returned unmasked)
@@ -2303,7 +2361,7 @@ async function startServer() {
   });
 
   // Stream video/image/subtitle with full HTTP 206 Range support & optional attachment download
-  app.get('/api/media/:kind/:fileId', (req, res) => {
+  app.get('/api/media/:kind/:fileId', async (req, res) => {
     const kind = String(req.params.kind || '') as MediaKind;
     const fileId = String(req.params.fileId || '');
 
@@ -2312,7 +2370,39 @@ async function startServer() {
       return;
     }
 
-    const entry = manifest[fileId];
+    let entry = manifest[fileId];
+
+    // Self-heal if Render restarted and cleared ephemeral local manifest.json,
+    // while the actual file is safely stored in Cloudflare R2.
+    if ((!entry || entry.kind !== kind) && R2_CONFIGURED) {
+      const cacheKey = `${kind}:${fileId}`;
+      const missedAt = missingR2Cache.get(cacheKey) || 0;
+      if (Date.now() - missedAt > 30_000) {
+        const found = await r2Storage.findObjectByFileId(kind, fileId);
+        if (found) {
+          const publicUrl = r2Storage.getPublicUrl(found.objectKey) || undefined;
+          entry = {
+            fileId,
+            kind,
+            ext: found.ext,
+            mimeType: found.contentType,
+            sizeBytes: found.sizeBytes,
+            originalName: `${fileId}.${found.ext}`,
+            ownerUid: 'recovered',
+            createdAt: found.lastModified || new Date().toISOString(),
+            storage: 'r2',
+            objectKey: found.objectKey,
+            publicUrl,
+          };
+          manifest[fileId] = entry;
+          saveManifestAtomic();
+          missingR2Cache.delete(cacheKey);
+        } else {
+          missingR2Cache.set(cacheKey, Date.now());
+        }
+      }
+    }
+
     if (!entry || entry.kind !== kind) {
       res.status(404).json({ error: 'Media file not found.' });
       return;
@@ -2684,6 +2774,9 @@ async function startServer() {
         R2_CONFIGURED ? `cloudflare-r2:${r2Storage.getBucketName()}` : UPLOAD_ROOT
       }, live-ws: /ws/live)`
     );
+    if (R2_CONFIGURED) {
+      void hydrateManifestFromR2();
+    }
   });
 }
 

@@ -5,6 +5,7 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  ListObjectsV2Command,
   ListPartsCommand,
   PutObjectCommand,
   S3Client,
@@ -388,6 +389,146 @@ export function createR2Storage() {
       .catch(() => {});
   };
 
+  const COMMON_EXTS_BY_KIND: Record<R2MediaKind, string[]> = {
+    video: ['mp4', 'mov', 'webm', 'mkv', 'm4v', '3gp', 'avi', 'flv', 'wmv', 'ts', 'mpeg', 'ogv', 'ogg'],
+    thumbnail: ['jpg', 'webp', 'png'],
+    avatar: ['jpg', 'webp', 'png'],
+    banner: ['jpg', 'webp', 'png'],
+    postImage: ['jpg', 'webp', 'png'],
+    subtitle: ['vtt'],
+  };
+
+  const findObjectByFileId = async (
+    kind: R2MediaKind,
+    fileId: string
+  ): Promise<{ objectKey: string; ext: string; sizeBytes: number; contentType: string; lastModified?: string } | null> => {
+    if (!client) return null;
+    const folder = FOLDER_BY_KIND[kind];
+    const prefix = `${folder}/${fileId}.`;
+
+    // Primary fast lookup: single ListObjectsV2 call
+    try {
+      const out = await client.send(
+        new ListObjectsV2Command({
+          Bucket: bucketName,
+          Prefix: prefix,
+          MaxKeys: 5,
+        })
+      );
+      const hit = (out.Contents || []).find((obj) => obj.Key && obj.Key.startsWith(prefix) && Number(obj.Size || 0) > 0);
+      if (hit && hit.Key) {
+        const ext = hit.Key.slice(prefix.length).toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp4';
+        const resolved = resolveMimeAndExt(kind, '', `${fileId}.${ext}`);
+        const head = await headObject(hit.Key);
+        return {
+          objectKey: hit.Key,
+          ext,
+          sizeBytes: head?.sizeBytes || Number(hit.Size || 0),
+          contentType: head?.contentType || resolved?.mimeType || (kind === 'video' ? 'video/mp4' : 'application/octet-stream'),
+          lastModified: hit.LastModified ? hit.LastModified.toISOString() : undefined,
+        };
+      }
+    } catch {
+      // Token may lack ListBucket permission; fall back to targeted HEAD checks below
+    }
+
+    // Fallback: targeted HEAD checks across common extensions
+    const candidates = COMMON_EXTS_BY_KIND[kind];
+    const results = await Promise.all(
+      candidates.map(async (ext) => {
+        const key = `${prefix}${ext}`;
+        const meta = await headObject(key);
+        if (!meta || meta.sizeBytes <= 0) return null;
+        const resolved = resolveMimeAndExt(kind, meta.contentType, `${fileId}.${ext}`);
+        return {
+          objectKey: key,
+          ext,
+          sizeBytes: meta.sizeBytes,
+          contentType: meta.contentType || resolved?.mimeType || (kind === 'video' ? 'video/mp4' : 'application/octet-stream'),
+        };
+      })
+    );
+    return results.find(Boolean) || null;
+  };
+
+  const getJsonObject = async <T = unknown>(objectKey: string): Promise<T | null> => {
+    if (!client) return null;
+    try {
+      const out = await client.send(
+        new GetObjectCommand({
+          Bucket: bucketName,
+          Key: objectKey,
+        })
+      );
+      if (!out.Body) return null;
+      const text = await out.Body.transformToString('utf8');
+      if (!text) return null;
+      return JSON.parse(text) as T;
+    } catch {
+      return null;
+    }
+  };
+
+  const putJsonObject = async (objectKey: string, data: unknown): Promise<void> => {
+    if (!client) return;
+    const body = JSON.stringify(data);
+    await client.send(
+      new PutObjectCommand({
+        Bucket: bucketName,
+        Key: objectKey,
+        Body: body,
+        ContentType: 'application/json; charset=utf-8',
+        CacheControl: 'no-store',
+      })
+    );
+  };
+
+  const listAllMediaObjects = async (): Promise<
+    { kind: R2MediaKind; fileId: string; ext: string; objectKey: string; sizeBytes: number; lastModified?: string }[]
+  > => {
+    if (!client) return [];
+    const entries: { kind: R2MediaKind; fileId: string; ext: string; objectKey: string; sizeBytes: number; lastModified?: string }[] = [];
+    const kindList = Object.keys(FOLDER_BY_KIND) as R2MediaKind[];
+    for (const kind of kindList) {
+      const folder = FOLDER_BY_KIND[kind];
+      let continuationToken: string | undefined;
+      for (let page = 0; page < 10; page += 1) {
+        try {
+          const out = await client.send(
+            new ListObjectsV2Command({
+              Bucket: bucketName,
+              Prefix: `${folder}/`,
+              ContinuationToken: continuationToken,
+              MaxKeys: 1000,
+            })
+          );
+          for (const obj of out.Contents || []) {
+            if (!obj.Key || !obj.Size) continue;
+            const name = obj.Key.slice(folder.length + 1);
+            const dot = name.lastIndexOf('.');
+            if (dot <= 0) continue;
+            const fileId = name.slice(0, dot);
+            const ext = name.slice(dot + 1).toLowerCase();
+            if (!/^[a-zA-Z0-9_-]{8,64}$/.test(fileId)) continue;
+            entries.push({
+              kind,
+              fileId,
+              ext,
+              objectKey: obj.Key,
+              sizeBytes: Number(obj.Size || 0),
+              lastModified: obj.LastModified ? obj.LastModified.toISOString() : undefined,
+            });
+          }
+          if (!out.IsTruncated || !out.NextContinuationToken) break;
+          continuationToken = out.NextContinuationToken;
+        } catch {
+          break;
+        }
+      }
+    }
+    return entries;
+  };
+
   return {
     isConfigured,
     hasPublicBaseUrl,
@@ -403,6 +544,10 @@ export function createR2Storage() {
     completeMultipartUpload,
     abortMultipartUpload,
     headObject,
+    findObjectByFileId,
+    getJsonObject,
+    putJsonObject,
+    listAllMediaObjects,
     putObjectFromFile,
     deleteObject,
   };

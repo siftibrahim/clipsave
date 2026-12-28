@@ -1,6 +1,19 @@
-import React, { useState } from 'react';
-import { BadgeCheck, Bookmark, Download, Film, MoreHorizontal, Share2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  BadgeCheck,
+  Bookmark,
+  Download,
+  Film,
+  MessageSquare,
+  MoreHorizontal,
+  Share2,
+  ThumbsUp,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { doc, getDoc, increment, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { useApp } from '../context/AppContext';
+import { db } from '../lib/firebase';
 import { formatDuration, formatRelativeTime, formatViews } from '../lib/format';
 import type { VideoRecord } from '../types/media';
 
@@ -11,6 +24,11 @@ interface VideoCardProps {
   variant?: 'grid' | 'row' | 'short';
   verified?: boolean;
   progressPct?: number;
+  autoplayPreview?: boolean;
+  previewMuted?: boolean;
+  onTogglePreviewMute?: () => void;
+  onHoverStart?: (videoId: string) => void;
+  onHoverEnd?: (videoId: string) => void;
 }
 
 export const VideoCard: React.FC<VideoCardProps> = ({
@@ -20,13 +38,23 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   variant = 'grid',
   verified = false,
   progressPct = 0,
+  autoplayPreview = false,
+  previewMuted = true,
+  onTogglePreviewMute,
+  onHoverStart,
+  onHoverEnd,
 }) => {
-  const { lang, tr, isSaved, toggleSave, notify } = useApp();
+  const { lang, tr, user, isSaved, toggleSave, patchVideoCounts, openAuthModal, notify } = useApp();
   const [thumbErr, setThumbErr] = useState(false);
   const [videoThumbErr, setVideoThumbErr] = useState(false);
+  const [previewReady, setPreviewReady] = useState(false);
+  const [previewPct, setPreviewPct] = useState(0);
   const [detectedDuration, setDetectedDuration] = useState(0);
   const [avatarErr, setAvatarErr] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [liked, setLiked] = useState(false);
+  const [likeBusy, setLikeBusy] = useState(false);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
 
   const saved = isSaved(video.videoId);
   const effectiveDuration = video.durationSec > 0 ? video.durationSec : detectedDuration;
@@ -42,6 +70,73 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   const viewsText = formatViews(video.views, lang);
   const relTime = formatRelativeTime(video.createdAtMs, lang);
   const initial = (video.channelName || 'C').trim().charAt(0).toUpperCase();
+  const displayHandle = video.channelHandle ? `@${video.channelHandle}` : video.channelName;
+
+  useEffect(() => {
+    if (!autoplayPreview) {
+      setPreviewReady(false);
+      setPreviewPct(0);
+      return;
+    }
+    const el = previewVideoRef.current;
+    if (!el) return;
+    el.muted = previewMuted;
+    void el.play().catch(() => {
+      // If unmuted autoplay blocked by browser policy, retry muted immediately
+      el.muted = true;
+      void el.play().catch(() => {});
+    });
+  }, [autoplayPreview, previewMuted, video.videoUrl]);
+
+  const handleToggleLike = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!user) {
+      openAuthModal();
+      return;
+    }
+    if (!user.emailVerified) {
+      notify(lang === 'bn' ? 'লাইক করার আগে ইমেইল ভেরিফাই করুন।' : 'Please verify your email to like videos.', 'info');
+      return;
+    }
+    if (likeBusy) return;
+    const prevLiked = liked;
+    const nextLiked = !prevLiked;
+    const nextCount = Math.max(0, video.likesCount + (nextLiked ? 1 : -1));
+    // Instant 0ms optimistic feedback
+    setLiked(nextLiked);
+    patchVideoCounts(video.videoId, { likesCount: nextCount });
+    setLikeBusy(true);
+    try {
+      const rRef = doc(db, 'videos', video.videoId, 'likes', user.uid);
+      const vRef = doc(db, 'videos', video.videoId);
+      const snap = await getDoc(rRef);
+      const wasLiked = snap.exists() && (snap.data().reaction === 'like' || !snap.data().reaction);
+      const batch = writeBatch(db);
+      if (wasLiked) {
+        batch.delete(rRef);
+        batch.update(vRef, { likesCount: increment(-1), updatedAt: serverTimestamp() });
+        await batch.commit();
+        setLiked(false);
+      } else {
+        const hadDislike = snap.exists() && snap.data().reaction === 'dislike';
+        batch.set(rRef, { uid: user.uid, reaction: 'like', likedAt: serverTimestamp() });
+        const patch: Record<string, unknown> = {
+          likesCount: increment(1),
+          updatedAt: serverTimestamp(),
+        };
+        if (hadDislike) patch.dislikesCount = increment(-1);
+        batch.update(vRef, patch);
+        await batch.commit();
+        setLiked(true);
+      }
+    } catch {
+      setLiked(prevLiked);
+      patchVideoCounts(video.videoId, { likesCount: video.likesCount });
+      notify(lang === 'bn' ? 'লাইক আপডেট করা যায়নি।' : 'Could not update like.', 'error');
+    } finally {
+      setLikeBusy(false);
+    }
+  };
 
   const handleShare = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -205,12 +300,24 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   }
 
   return (
-    <article className="group flex flex-col relative">
-      {/* Full-bleed edge-to-edge 16:9 thumbnail on mobile, rounded on sm+ */}
-      <button
-        type="button"
+    <article
+      data-preview-id={video.videoId}
+      onMouseEnter={() => onHoverStart?.(video.videoId)}
+      onMouseLeave={() => onHoverEnd?.(video.videoId)}
+      className="group flex flex-col relative"
+    >
+      {/* Full-bleed edge-to-edge 16:9 media frame on mobile (exact YouTube design), rounded on sm+ */}
+      <div
+        role="button"
+        tabIndex={0}
         onClick={() => onOpen(video)}
-        className="relative w-full aspect-video rounded-none sm:rounded-xl overflow-hidden bg-neutral-200 dark:bg-neutral-800 cursor-pointer"
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onOpen(video);
+          }
+        }}
+        className="relative w-full aspect-video rounded-none sm:rounded-xl overflow-hidden bg-black cursor-pointer"
       >
         {hasImageThumb ? (
           <img
@@ -221,7 +328,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             onError={() => setThumbErr(true)}
             className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
           />
-        ) : canUseVideoFrame ? (
+        ) : canUseVideoFrame && !autoplayPreview ? (
           <video
             src={`${video.videoUrl}#t=0.5`}
             preload="metadata"
@@ -232,121 +339,216 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             className="w-full h-full object-cover pointer-events-none"
           />
         ) : (
-          <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 bg-gradient-to-br from-neutral-200 to-neutral-300 dark:from-neutral-800 dark:to-neutral-900 text-neutral-500">
+          <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 bg-gradient-to-br from-neutral-800 to-neutral-950 text-neutral-500">
             <Film className="w-8 h-8" />
           </div>
         )}
-        {durationText && (
+
+        {/* Inline YouTube-style autoplay video preview (no click needed!) */}
+        {autoplayPreview && canUseVideoFrame && (
+          <video
+            ref={previewVideoRef}
+            src={video.videoUrl}
+            muted={previewMuted}
+            autoPlay
+            loop
+            playsInline
+            preload="auto"
+            onCanPlay={(e) => {
+              setPreviewReady(true);
+              handleMetaLoaded(e);
+            }}
+            onTimeUpdate={(e) => {
+              const el = e.currentTarget;
+              if (Number.isFinite(el.duration) && el.duration > 0) {
+                setPreviewPct(Math.min(100, (el.currentTime / el.duration) * 100));
+              }
+            }}
+            onError={() => {
+              setPreviewReady(false);
+              setVideoThumbErr(true);
+            }}
+            className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ${
+              previewReady ? 'opacity-100' : 'opacity-0'
+            }`}
+          />
+        )}
+
+        {/* Mute/Unmute toggle shown during inline autoplay */}
+        {autoplayPreview && previewReady && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onTogglePreviewMute?.();
+            }}
+            aria-label={previewMuted ? 'Unmute preview' : 'Mute preview'}
+            className="absolute top-2.5 right-2.5 z-10 w-8 h-8 rounded-full bg-black/65 hover:bg-black/85 text-white flex items-center justify-center cursor-pointer backdrop-blur-sm"
+          >
+            {previewMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+          </button>
+        )}
+
+        {durationText && !previewReady && (
           <span className="absolute bottom-2 right-2 rounded-md bg-black/80 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white tabular-nums">
             {durationText}
           </span>
         )}
-        {progressPct > 0 && (
-          <div className="absolute inset-x-0 bottom-0 h-1 bg-white/30">
-            <div className="h-full bg-rose-600" style={{ width: `${Math.min(100, progressPct)}%` }} />
+
+        {(previewReady ? previewPct : progressPct) > 0 && (
+          <div className="absolute inset-x-0 bottom-0 h-[3px] bg-white/30">
+            <div
+              className="h-full bg-rose-600 transition-[width] duration-150"
+              style={{ width: `${Math.min(100, previewReady ? previewPct : progressPct)}%` }}
+            />
           </div>
         )}
-      </button>
+      </div>
 
-      {/* Crisp Editorial Metadata Block matching Reference Screenshot */}
-      <div className="px-3.5 sm:px-0 pt-3 pb-5 sm:pb-1 space-y-2.5">
-        <div className="flex items-start gap-3">
-          <button
-            type="button"
-            onClick={() => onOpenChannel?.(video.ownerUid)}
-            className="w-9 h-9 rounded-full overflow-hidden bg-neutral-200 dark:bg-neutral-800 shrink-0 cursor-pointer mt-0.5"
-            aria-label={video.channelName}
-          >
-            {video.channelAvatar && !avatarErr ? (
-              <img
-                src={video.channelAvatar}
-                alt={video.channelName}
-                referrerPolicy="no-referrer"
-                onError={() => setAvatarErr(true)}
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <div className="w-full h-full bg-gradient-to-br from-rose-600 to-orange-500 text-white text-xs font-bold flex items-center justify-center">
-                {initial}
-              </div>
-            )}
-          </button>
+      {/* Exact YouTube Mobile Feed Metadata & Quick Action Row */}
+      <div className="px-3.5 sm:px-0 pt-2.5 pb-5 sm:pb-2 space-y-2">
+        <button
+          type="button"
+          onClick={() => onOpen(video)}
+          className="text-left w-full text-[15.5px] sm:text-[15px] font-semibold leading-snug text-neutral-950 dark:text-neutral-100 line-clamp-2 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
+        >
+          {video.title}
+        </button>
 
-          <div className="min-w-0 flex-1">
+        <div className="flex items-center justify-between gap-2">
+          {/* Left: Avatar + Handle/Name + views · time */}
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
-              onClick={() => onOpen(video)}
-              className="text-left text-[16px] sm:text-[15px] font-semibold leading-snug text-neutral-950 dark:text-neutral-100 line-clamp-2 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
+              onClick={() => onOpenChannel?.(video.ownerUid)}
+              className="w-9 h-9 rounded-full overflow-hidden bg-neutral-200 dark:bg-neutral-800 shrink-0 cursor-pointer"
+              aria-label={video.channelName}
             >
-              {video.title}
+              {video.channelAvatar && !avatarErr ? (
+                <img
+                  src={video.channelAvatar}
+                  alt={video.channelName}
+                  referrerPolicy="no-referrer"
+                  onError={() => setAvatarErr(true)}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <div className="w-full h-full bg-gradient-to-br from-rose-600 to-orange-500 text-white text-xs font-bold flex items-center justify-center">
+                  {initial}
+                </div>
+              )}
             </button>
-            <div className="mt-1 flex items-center gap-1.5 text-[13px] sm:text-[12.5px] text-neutral-600 dark:text-neutral-400 flex-wrap">
+
+            <div className="min-w-0">
               <button
                 type="button"
                 onClick={() => onOpenChannel?.(video.ownerUid)}
-                className="inline-flex items-center gap-1 hover:text-neutral-950 dark:hover:text-white cursor-pointer"
+                className="flex items-center gap-1 text-[13px] text-neutral-700 dark:text-neutral-300 hover:text-neutral-950 dark:hover:text-white cursor-pointer max-w-full"
               >
-                <span className="truncate max-w-[160px]">{video.channelName}</span>
+                <span className="truncate font-medium">{displayHandle}</span>
                 {verified && <BadgeCheck className="w-3.5 h-3.5 text-sky-500 shrink-0" />}
               </button>
-              <span aria-hidden="true">·</span>
-              <span className="tabular-nums">{viewsText}</span>
-              <span aria-hidden="true">·</span>
-              <span>{relTime}</span>
+              <p className="text-[12px] text-neutral-500 dark:text-neutral-400 truncate tabular-nums">
+                {viewsText} · {relTime}
+              </p>
             </div>
           </div>
 
-          {/* Single clean More Options (...) button */}
-          <div className="relative shrink-0">
+          {/* Right: YouTube-style quick actions (Like · Comment · Save · More) */}
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={(e) => void handleToggleLike(e)}
+              disabled={likeBusy}
+              className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                liked
+                  ? 'text-rose-600 bg-rose-50 dark:bg-rose-950/40'
+                  : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+              }`}
+              aria-label="Like"
+              title={lang === 'bn' ? 'লাইক' : 'Like'}
+            >
+              <ThumbsUp className="w-[18px] h-[18px]" fill={liked ? 'currentColor' : 'none'} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpen(video)}
+              className="w-8 h-8 rounded-full flex items-center justify-center text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+              aria-label="Comments"
+              title={lang === 'bn' ? 'কমেন্ট' : 'Comments'}
+            >
+              <MessageSquare className="w-[18px] h-[18px]" />
+            </button>
+
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                setMenuOpen((v) => !v);
+                void toggleSave(video);
               }}
-              className="w-8 h-8 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-center text-neutral-700 dark:text-neutral-300 cursor-pointer"
-              aria-label="More options"
+              className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                saved
+                  ? 'text-rose-600 bg-rose-50 dark:bg-rose-950/40'
+                  : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+              }`}
+              aria-label={saved ? tr('saved') : tr('save')}
+              title={saved ? tr('saved') : tr('save')}
             >
-              <MoreHorizontal className="w-5 h-5" />
+              <Bookmark className="w-[18px] h-[18px]" fill={saved ? 'currentColor' : 'none'} />
             </button>
 
-            {menuOpen && (
-              <>
-                <div className="fixed inset-0 z-30" onClick={() => setMenuOpen(false)} />
-                <div className="absolute right-0 top-9 z-40 w-44 rounded-xl bg-white dark:bg-[#1a1a1a] border border-neutral-200 dark:border-neutral-800 shadow-xl py-1 text-xs font-medium overflow-hidden">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setMenuOpen(false);
-                      void toggleSave(video);
-                    }}
-                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-left cursor-pointer"
-                  >
-                    <Bookmark className="w-4 h-4" fill={saved ? 'currentColor' : 'none'} />
-                    {saved ? tr('saved') : tr('save')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleShare}
-                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-left cursor-pointer"
-                  >
-                    <Share2 className="w-4 h-4" />
-                    {tr('share')}
-                  </button>
-                  {video.allowDownload && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMenuOpen((v) => !v);
+                }}
+                className="w-8 h-8 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-center text-neutral-700 dark:text-neutral-300 cursor-pointer"
+                aria-label="More options"
+              >
+                <MoreHorizontal className="w-[18px] h-[18px]" />
+              </button>
+
+              {menuOpen && (
+                <>
+                  <div className="fixed inset-0 z-30" onClick={() => setMenuOpen(false)} />
+                  <div className="absolute right-0 bottom-9 sm:bottom-auto sm:top-9 z-40 w-44 rounded-xl bg-white dark:bg-[#1a1a1a] border border-neutral-200 dark:border-neutral-800 shadow-xl py-1 text-xs font-medium overflow-hidden">
                     <button
                       type="button"
-                      onClick={handleDownload}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMenuOpen(false);
+                        void toggleSave(video);
+                      }}
                       className="w-full px-3.5 py-2.5 flex items-center gap-2.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-left cursor-pointer"
                     >
-                      <Download className="w-4 h-4" />
-                      {tr('download')}
+                      <Bookmark className="w-4 h-4" fill={saved ? 'currentColor' : 'none'} />
+                      {saved ? tr('saved') : tr('save')}
                     </button>
-                  )}
-                </div>
-              </>
-            )}
+                    <button
+                      type="button"
+                      onClick={handleShare}
+                      className="w-full px-3.5 py-2.5 flex items-center gap-2.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-left cursor-pointer"
+                    >
+                      <Share2 className="w-4 h-4" />
+                      {tr('share')}
+                    </button>
+                    {video.allowDownload && (
+                      <button
+                        type="button"
+                        onClick={handleDownload}
+                        className="w-full px-3.5 py-2.5 flex items-center gap-2.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-left cursor-pointer"
+                      >
+                        <Download className="w-4 h-4" />
+                        {tr('download')}
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
           </div>
         </div>
       </div>

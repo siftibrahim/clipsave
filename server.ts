@@ -102,7 +102,7 @@ const MANIFEST_PATH = path.resolve(UPLOAD_ROOT, 'manifest.json');
 
 // Max upload sizes
 const MAX_BYTES: Record<MediaKind, number> = {
-  video: 250 * 1024 * 1024, // 250 MB
+  video: 1024 * 1024 * 1024, // 1 GB
   thumbnail: 8 * 1024 * 1024, // 8 MB
   avatar: 4 * 1024 * 1024, // 4 MB
   banner: 8 * 1024 * 1024, // 8 MB

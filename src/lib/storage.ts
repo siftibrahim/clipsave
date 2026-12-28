@@ -134,9 +134,22 @@ export async function uploadMediaFile(
   }
   const idToken = await user.getIdToken();
 
-  // Use direct browser-to-Cloudflare R2 upload when R2 is configured (subtitles go through server for .srt -> .vtt conversion)
+  // Use direct browser-to-Cloudflare R2 upload when R2 is configured (fastest for large videos!).
+  // If browser hits a CORS/network hiccup, automatically fall back to server-side upload (which still stores permanently in R2).
   if (kind !== 'subtitle' && (await isR2Enabled())) {
-    return uploadDirectToR2(file, kind, filename, idToken, onProgress, signal);
+    try {
+      return await uploadDirectToR2(file, kind, filename, idToken, onProgress, signal);
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      const msg = err instanceof Error ? err.message : '';
+      const isDirectR2NetworkOrCors =
+        /CORS|Network|R2 upload failed/i.test(msg);
+      if (!isDirectR2NetworkOrCors) {
+        throw err;
+      }
+      // Reset progress cleanly before streaming through ClipSave server into R2
+      onProgress?.({ loaded: 0, total: file.size, percent: 0, speedBps: 0 });
+    }
   }
 
   return new Promise<UploadResult>((resolve, reject) => {

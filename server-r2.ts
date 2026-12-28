@@ -92,6 +92,8 @@ export function createR2Storage() {
           accessKeyId,
           secretAccessKey,
         },
+        requestChecksumCalculation: 'WHEN_REQUIRED',
+        responseChecksumValidation: 'WHEN_REQUIRED',
       })
     : null;
 
@@ -148,14 +150,13 @@ export function createR2Storage() {
     expiresInSec?: number;
   }): Promise<string> => {
     if (!client) throw new Error('Cloudflare R2 is not configured.');
+    // Keep presigned PUT minimal (Bucket, Key, ContentType) so browser XHR matches the exact signature without CORS/checksum rejections.
     const cmd = new PutObjectCommand({
       Bucket: bucketName,
       Key: params.objectKey,
       ContentType: params.mimeType,
-      ContentLength: params.sizeBytes,
-      CacheControl: 'public, max-age=31536000, immutable',
     });
-    return getSignedUrl(client, cmd, { expiresIn: params.expiresInSec ?? 900 });
+    return getSignedUrl(client, cmd, { expiresIn: params.expiresInSec ?? 1800 });
   };
 
   const createPresignedReadUrl = async (params: {

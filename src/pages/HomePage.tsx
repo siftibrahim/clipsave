@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clapperboard, Flame, History, Plus, Radio, Sparkles, TrendingUp, Clock, RefreshCw } from 'lucide-react';
 import { VideoCard } from '../components/VideoCard';
 import { useApp } from '../context/AppContext';
@@ -16,6 +16,10 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
   const { lang, tr, videos, videosLoading, refreshVideos, refreshViralStats, getViralScore, watchHistory, liveStreams, subscriptions, isChannelVerified } = useApp();
   const [selectedTab, setSelectedTab] = useState<'all' | 'subs' | 'live' | VideoCategory>('all');
   const [sortBy, setSortBy] = useState<FeedSort>('viral');
+  const [activePreviewId, setActivePreviewId] = useState<string | null>(null);
+  const [previewMuted, setPreviewMuted] = useState(true);
+  const hoverPreviewIdRef = useRef<string | null>(null);
+  const ratiosRef = useRef<Map<string, number>>(new Map());
 
   const subbedSet = useMemo(() => new Set(subscriptions.map((s) => s.channelUid)), [subscriptions]);
 
@@ -71,6 +75,61 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
     regularVideos.slice(0, 16).forEach((v) => trackViralEvent(v.videoId, 'impression'));
     shortsVideos.slice(0, 10).forEach((v) => trackViralEvent(v.videoId, 'impression'));
   }, [regularVideos, shortsVideos]);
+
+  // YouTube-style inline feed autoplay: pick the single most visible card in viewport
+  useEffect(() => {
+    if (videosLoading || regularVideos.length === 0 || typeof IntersectionObserver === 'undefined') {
+      return;
+    }
+    const ratios = ratiosRef.current;
+    ratios.clear();
+
+    let debounceTimer: number | null = null;
+    const pickBest = () => {
+      if (hoverPreviewIdRef.current) return;
+      let bestId: string | null = null;
+      let bestRatio = 0.52;
+      ratios.forEach((ratio, id) => {
+        if (ratio > bestRatio) {
+          bestRatio = ratio;
+          bestId = id;
+        }
+      });
+      setActivePreviewId(bestId);
+    };
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          const id = (entry.target as HTMLElement).dataset.previewId;
+          if (!id) return;
+          ratios.set(id, entry.intersectionRatio);
+        });
+        if (debounceTimer) window.clearTimeout(debounceTimer);
+        debounceTimer = window.setTimeout(pickBest, 260);
+      },
+      { threshold: [0, 0.25, 0.5, 0.75, 1], rootMargin: '-72px 0px -64px 0px' }
+    );
+
+    const cards = document.querySelectorAll<HTMLElement>('[data-preview-id]');
+    cards.forEach((card) => observer.observe(card));
+
+    return () => {
+      if (debounceTimer) window.clearTimeout(debounceTimer);
+      observer.disconnect();
+    };
+  }, [videosLoading, regularVideos, selectedTab, sortBy]);
+
+  const handleHoverStart = useCallback((videoId: string) => {
+    hoverPreviewIdRef.current = videoId;
+    setActivePreviewId(videoId);
+  }, []);
+
+  const handleHoverEnd = useCallback((videoId: string) => {
+    if (hoverPreviewIdRef.current === videoId) {
+      hoverPreviewIdRef.current = null;
+    }
+  }, []);
 
   const activeLive = useMemo(() => liveStreams.filter((s) => s.status === 'live'), [liveStreams]);
 
@@ -260,6 +319,11 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                 key={video.videoId}
                 video={video}
                 verified={isChannelVerified(video.ownerUid)}
+                autoplayPreview={activePreviewId === video.videoId}
+                previewMuted={previewMuted}
+                onTogglePreviewMute={() => setPreviewMuted((m) => !m)}
+                onHoverStart={handleHoverStart}
+                onHoverEnd={handleHoverEnd}
                 onOpen={handleOpenVideo}
                 onOpenChannel={handleOpenChannel}
               />

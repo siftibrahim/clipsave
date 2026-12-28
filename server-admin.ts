@@ -659,7 +659,7 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
       defaultNetwork: 'Direct / AdSense',
     },
     storage: {
-      maxVideoMb: 250,
+      maxVideoMb: 1024,
       maxImageMb: 8,
       storageProvider: 'local-disk',
       cdnEnabled: false,

@@ -147,6 +147,10 @@ interface AppContextValue {
   videos: VideoRecord[];
   videosLoading: boolean;
   refreshVideos: () => Promise<void>;
+  patchVideoCounts: (
+    videoId: string,
+    patch: Partial<Pick<VideoRecord, 'views' | 'likesCount' | 'dislikesCount' | 'commentsCount'>>
+  ) => void;
   deleteVideoRecord: (video: VideoRecord) => Promise<void>;
   updateVideoMetadata: (
     videoId: string,
@@ -620,8 +624,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return out;
   }, []);
 
+  const patchVideoCounts = useCallback(
+    (
+      videoId: string,
+      patch: Partial<Pick<VideoRecord, 'views' | 'likesCount' | 'dislikesCount' | 'commentsCount'>>
+    ) => {
+      setVideos((prev) =>
+        prev.map((v) => (v.videoId === videoId ? { ...v, ...patch } : v))
+      );
+    },
+    []
+  );
+
   const refreshVideos = useCallback(async () => {
-    setVideosLoading(true);
+    setVideosLoading((prev) => (prev ? prev : false));
+    setVideos((current) => {
+      if (current.length === 0) setVideosLoading(true);
+      return current;
+    });
     try {
       const q = query(
         collection(db, 'videos'),
@@ -2033,6 +2053,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const safeAvatar = /^(?:\/api\/media\/|https?:\/\/|\/src\/assets\/)/.test(rawAvatar) ? rawAvatar : '';
       const safeName = (channel.name || 'Creator').trim().slice(0, 80) || 'Creator';
 
+      const currentlySubscribed = subscriptions.some((s) => s.channelUid === channel.uid);
+      const nextSubscribed = !currentlySubscribed;
+      const prevSubscriptions = subscriptions;
+
+      // 0ms optimistic UI flip so Subscribe feels instant like YouTube!
+      if (nextSubscribed) {
+        const entry: SubscriptionEntry = {
+          channelUid: channel.uid,
+          channelName: safeName,
+          channelAvatar: safeAvatar || undefined,
+          notifyMode: 'all',
+          subscribedAtMs: Date.now(),
+        };
+        setSubscriptions((prev) => [entry, ...prev.filter((s) => s.channelUid !== channel.uid)]);
+      } else {
+        setSubscriptions((prev) => prev.filter((s) => s.channelUid !== channel.uid));
+      }
+
       try {
         const subDocRef = doc(db, 'channels', channel.uid, 'subscribers', user.uid);
         const userSubRef = doc(db, 'users', user.uid, 'subscriptions', channel.uid);
@@ -2044,12 +2082,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           getDoc(userSubRef).catch(() => null),
         ]);
 
-        const currentlySubscribed = Boolean(
-          subDocSnap?.exists() ||
-          userSubSnap?.exists() ||
-          subscriptions.some((s) => s.channelUid === channel.uid)
-        );
-        const nextSubscribed = !currentlySubscribed;
         const baseCount = chSnap?.exists() ? Math.max(0, Number(chSnap.data().subscribersCount || 0)) : 0;
 
         // Commit atomically so Firestore rules check existsAfter(subscribers/{uid}) passes 100% of the time
@@ -2093,14 +2125,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : (subDocSnap?.exists() ? Math.max(0, baseCount - 1) : baseCount);
 
         if (nextSubscribed) {
-          const entry: SubscriptionEntry = {
-            channelUid: channel.uid,
-            channelName: safeName,
-            channelAvatar: safeAvatar || undefined,
-            notifyMode: 'all',
-            subscribedAtMs: Date.now(),
-          };
-          setSubscriptions((prev) => [entry, ...prev.filter((s) => s.channelUid !== channel.uid)]);
           void pushNotification(channel.uid, {
             type: 'subscribe',
             title: `${myChannel?.name || user.displayName || 'Someone'} subscribed to your channel`,
@@ -2108,7 +2132,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
           notify(lang === 'bn' ? 'সাবস্ক্রাইব সম্পন্ন!' : 'Subscribed!', 'success');
         } else {
-          setSubscriptions((prev) => prev.filter((s) => s.channelUid !== channel.uid));
           notify(lang === 'bn' ? 'আনসাবস্ক্রাইব করা হয়েছে' : 'Unsubscribed', 'info');
         }
 
@@ -2124,6 +2147,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           subscribersCount: nextCount,
         };
       } catch (err) {
+        // Revert optimistic update cleanly on failure
+        setSubscriptions(prevSubscriptions);
         notify(
           err instanceof Error
             ? err.message
@@ -2331,6 +2356,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         videos,
         videosLoading,
         refreshVideos,
+        patchVideoCounts,
         deleteVideoRecord,
         updateVideoMetadata,
         savedVideos,

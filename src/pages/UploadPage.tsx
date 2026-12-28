@@ -167,8 +167,8 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
       );
       return;
     }
-    if (file.size > 250 * 1024 * 1024) {
-      setErrorMsg(isBn ? 'ভিডিও ফাইল সর্বোচ্চ ২৫০ MB হতে পারে।' : 'Video file must be under 250 MB.');
+    if (file.size > 1024 * 1024 * 1024) {
+      setErrorMsg(isBn ? 'ভিডিও ফাইল সর্বোচ্চ ১ GB (1024 MB) হতে পারে।' : 'Video file must be under 1 GB (1024 MB).');
       return;
     }
 

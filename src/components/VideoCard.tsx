@@ -204,7 +204,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
         <button
           type="button"
           onClick={() => onOpen(video)}
-          className="relative w-40 aspect-video rounded-xl overflow-hidden bg-neutral-200 dark:bg-neutral-800 shrink-0 cursor-pointer"
+          className="relative w-40 aspect-video rounded-xl overflow-hidden bg-black shrink-0 cursor-pointer"
         >
           {hasImageThumb ? (
             <img
@@ -213,7 +213,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
               loading="lazy"
               referrerPolicy="no-referrer"
               onError={() => setThumbErr(true)}
-              className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-150"
+              className="w-full h-full object-contain"
             />
           ) : canUseVideoFrame ? (
             <video
@@ -223,7 +223,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
               playsInline
               onLoadedMetadata={handleMetaLoaded}
               onError={() => setVideoThumbErr(true)}
-              className="w-full h-full object-cover pointer-events-none"
+              className="w-full h-full object-contain pointer-events-none"
             />
           ) : (
             <div className="w-full h-full flex items-center justify-center bg-neutral-200 dark:bg-neutral-800 text-neutral-500">
@@ -319,6 +319,18 @@ export const VideoCard: React.FC<VideoCardProps> = ({
         }}
         className="relative w-full aspect-video rounded-none sm:rounded-xl overflow-hidden bg-black cursor-pointer"
       >
+        {/* Subtle blurred ambient backdrop prevents harsh black sidebars for portrait/square videos */}
+        {hasImageThumb && (
+          <img
+            src={video.thumbnailUrl}
+            alt=""
+            aria-hidden="true"
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-45 brightness-50 pointer-events-none"
+          />
+        )}
+
         {hasImageThumb ? (
           <img
             src={video.thumbnailUrl}
@@ -326,7 +338,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             loading="lazy"
             referrerPolicy="no-referrer"
             onError={() => setThumbErr(true)}
-            className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
+            className="relative z-[1] w-full h-full object-contain"
           />
         ) : canUseVideoFrame && !autoplayPreview ? (
           <video
@@ -336,15 +348,15 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             playsInline
             onLoadedMetadata={handleMetaLoaded}
             onError={() => setVideoThumbErr(true)}
-            className="w-full h-full object-cover pointer-events-none"
+            className="relative z-[1] w-full h-full object-contain pointer-events-none"
           />
         ) : (
-          <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 bg-gradient-to-br from-neutral-800 to-neutral-950 text-neutral-500">
+          <div className="relative z-[1] w-full h-full flex flex-col items-center justify-center gap-1.5 bg-gradient-to-br from-neutral-800 to-neutral-950 text-neutral-500">
             <Film className="w-8 h-8" />
           </div>
         )}
 
-        {/* Inline YouTube-style autoplay video preview (no click needed!) */}
+        {/* Inline YouTube-style autoplay video preview (no zoom/crop — full frame visible!) */}
         {autoplayPreview && canUseVideoFrame && (
           <video
             ref={previewVideoRef}
@@ -368,7 +380,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
               setPreviewReady(false);
               setVideoThumbErr(true);
             }}
-            className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ${
+            className={`absolute inset-0 z-[2] w-full h-full object-contain transition-opacity duration-300 ${
               previewReady ? 'opacity-100' : 'opacity-0'
             }`}
           />
@@ -390,13 +402,13 @@ export const VideoCard: React.FC<VideoCardProps> = ({
         )}
 
         {durationText && !previewReady && (
-          <span className="absolute bottom-2 right-2 rounded-md bg-black/80 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white tabular-nums">
+          <span className="absolute bottom-2 right-2 z-10 rounded-md bg-black/80 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white tabular-nums">
             {durationText}
           </span>
         )}
 
         {(previewReady ? previewPct : progressPct) > 0 && (
-          <div className="absolute inset-x-0 bottom-0 h-[3px] bg-white/30">
+          <div className="absolute inset-x-0 bottom-0 z-10 h-[3px] bg-white/30">
             <div
               className="h-full bg-rose-600 transition-[width] duration-150"
               style={{ width: `${Math.min(100, previewReady ? previewPct : progressPct)}%` }}

@@ -1,9 +1,14 @@
 import {
+  AbortMultipartUploadCommand,
+  CompleteMultipartUploadCommand,
+  CreateMultipartUploadCommand,
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  ListPartsCommand,
   PutObjectCommand,
   S3Client,
+  UploadPartCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import fs from 'node:fs';
@@ -221,6 +226,106 @@ export function createR2Storage() {
     );
   };
 
+  const createMultipartUpload = async (params: {
+    objectKey: string;
+    mimeType: string;
+  }): Promise<string> => {
+    if (!client) throw new Error('Cloudflare R2 is not configured.');
+    const out = await client.send(
+      new CreateMultipartUploadCommand({
+        Bucket: bucketName,
+        Key: params.objectKey,
+        ContentType: params.mimeType,
+        CacheControl: 'public, max-age=31536000, immutable',
+      })
+    );
+    if (!out.UploadId) throw new Error('Cloudflare R2 did not return an uploadId.');
+    return out.UploadId;
+  };
+
+  const createPresignedPartUrls = async (params: {
+    objectKey: string;
+    uploadId: string;
+    partCount: number;
+    expiresInSec?: number;
+  }): Promise<{ partNumber: number; uploadUrl: string }[]> => {
+    if (!client) throw new Error('Cloudflare R2 is not configured.');
+    const expiresIn = params.expiresInSec ?? 3600;
+    const jobs: Promise<{ partNumber: number; uploadUrl: string }>[] = [];
+    for (let partNumber = 1; partNumber <= params.partCount; partNumber += 1) {
+      const cmd = new UploadPartCommand({
+        Bucket: bucketName,
+        Key: params.objectKey,
+        UploadId: params.uploadId,
+        PartNumber: partNumber,
+      });
+      jobs.push(getSignedUrl(client, cmd, { expiresIn }).then((uploadUrl) => ({ partNumber, uploadUrl })));
+    }
+    return Promise.all(jobs);
+  };
+
+  const listUploadedParts = async (params: {
+    objectKey: string;
+    uploadId: string;
+  }): Promise<{ PartNumber: number; ETag: string }[]> => {
+    if (!client) throw new Error('Cloudflare R2 is not configured.');
+    const collected: { PartNumber: number; ETag: string }[] = [];
+    let partNumberMarker: string | undefined;
+    for (let page = 0; page < 20; page += 1) {
+      const out = await client.send(
+        new ListPartsCommand({
+          Bucket: bucketName,
+          Key: params.objectKey,
+          UploadId: params.uploadId,
+          PartNumberMarker: partNumberMarker,
+        })
+      );
+      for (const p of out.Parts || []) {
+        if (p.PartNumber && p.ETag) {
+          collected.push({ PartNumber: p.PartNumber, ETag: p.ETag });
+        }
+      }
+      if (!out.IsTruncated || !out.NextPartNumberMarker) break;
+      partNumberMarker = String(out.NextPartNumberMarker);
+    }
+    return collected.sort((a, b) => a.PartNumber - b.PartNumber);
+  };
+
+  const completeMultipartUpload = async (params: {
+    objectKey: string;
+    uploadId: string;
+    parts: { PartNumber: number; ETag: string }[];
+  }): Promise<void> => {
+    if (!client) throw new Error('Cloudflare R2 is not configured.');
+    const sorted = [...params.parts].sort((a, b) => a.PartNumber - b.PartNumber);
+    await client.send(
+      new CompleteMultipartUploadCommand({
+        Bucket: bucketName,
+        Key: params.objectKey,
+        UploadId: params.uploadId,
+        MultipartUpload: {
+          Parts: sorted,
+        },
+      })
+    );
+  };
+
+  const abortMultipartUpload = async (params: {
+    objectKey: string;
+    uploadId: string;
+  }): Promise<void> => {
+    if (!client || !params.objectKey || !params.uploadId) return;
+    await client
+      .send(
+        new AbortMultipartUploadCommand({
+          Bucket: bucketName,
+          Key: params.objectKey,
+          UploadId: params.uploadId,
+        })
+      )
+      .catch(() => {});
+  };
+
   return {
     isConfigured,
     hasPublicBaseUrl,
@@ -230,6 +335,11 @@ export function createR2Storage() {
     getPublicUrl,
     createPresignedUploadUrl,
     createPresignedReadUrl,
+    createMultipartUpload,
+    createPresignedPartUrls,
+    listUploadedParts,
+    completeMultipartUpload,
+    abortMultipartUpload,
     headObject,
     putObjectFromFile,
     deleteObject,

@@ -247,6 +247,31 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
 
 
 
+        {/* Empty catalog state (never show a blank white screen) */}
+        {!videosLoading && videos.length === 0 && activeLive.length === 0 && (
+          <div className="py-20 px-4 text-center space-y-3">
+            <p className="text-sm font-medium text-neutral-500">
+              {selectedTab === 'live' ? tr('noLiveStreams') : tr('noVideosYet')}
+            </p>
+            <div className="flex items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => onNavigate('/upload')}
+                className="h-9 px-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                {tr('upload')}
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('/live')}
+                className="h-9 px-5 rounded-full bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-xs font-semibold cursor-pointer"
+              >
+                {tr('goLive')}
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Live Now Shelf */}
         {!videosLoading && activeLive.length > 0 && (selectedTab === 'all' || selectedTab === 'live') && (
           <section className="space-y-3">
@@ -275,7 +300,8 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                         <Radio className="w-8 h-8 text-rose-400" />
                       </div>
                     )}
-                    <span className="absolute top-2 left-2 rounded-md bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white uppercase tracking-wider">
+                    <span className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white uppercase tracking-wider">
+                      <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
                       LIVE
                     </span>
                   </div>

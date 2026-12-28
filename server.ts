@@ -3,6 +3,7 @@ dotenv.config();
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
@@ -10,6 +11,7 @@ import { createAdminSubsystem } from './server-admin.ts';
 import { createSocialSubsystem } from './server-social.ts';
 import { createTrustSubsystem } from './server-trust.ts';
 import { createR2Storage } from './server-r2.ts';
+import { attachLiveStreamingServer } from './server-live.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -141,6 +143,13 @@ interface PendingR2Upload {
   createdAtMs: number;
 }
 const pendingR2Uploads = new Map<string, PendingR2Upload>();
+
+interface PendingR2MultipartUpload extends PendingR2Upload {
+  uploadId: string;
+  partSize: number;
+  partCount: number;
+}
+const pendingR2MultipartUploads = new Map<string, PendingR2MultipartUpload>();
 
 type ManifestMap = Record<string, ManifestEntry>;
 
@@ -1769,6 +1778,245 @@ async function startServer() {
     });
   });
 
+  // Fast parallel Cloudflare R2 Multipart Upload: init / complete / abort
+  app.post('/api/storage/r2/multipart/init', rateLimit(60), async (req, res) => {
+    if (!R2_CONFIGURED) {
+      res.status(503).json({ error: 'Cloudflare R2 is not configured yet.', r2Configured: false });
+      return;
+    }
+    let user: VerifiedUser;
+    try {
+      user = await verifyFirebaseIdToken(req.headers.authorization);
+    } catch (err) {
+      res.status(401).json({ error: err instanceof Error ? err.message : 'Unauthorized' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      kind?: string;
+      filename?: string;
+      mimeType?: string;
+      sizeBytes?: number;
+    };
+    const kindParam = String(body.kind || '').trim() as MediaKind;
+    if (!VALID_KINDS.has(kindParam) || kindParam === 'subtitle') {
+      res.status(400).json({ error: 'Invalid upload kind for multipart R2 upload.' });
+      return;
+    }
+
+    const liveControls = adminSub.getPlatformState().controls;
+    if (!user.isAdmin && (liveControls.emergencyLockdown || liveControls.temporaryShutdown)) {
+      res.status(503).json({ error: 'Platform uploads are temporarily locked by the administrator.' });
+      return;
+    }
+    if (kindParam === 'video' && !user.isAdmin && !liveControls.uploadEnabled) {
+      res.status(403).json({ error: 'Video uploading is currently disabled by the administrator.' });
+      return;
+    }
+    if (kindParam === 'video' && !user.isAdmin) {
+      if (!user.emailVerified) {
+        res.status(403).json({ error: 'Please verify your email address before uploading videos.' });
+        return;
+      }
+      if (!verifiedPhones[user.uid] || verifiedPhones[user.uid].verified === false) {
+        res.status(403).json({ error: 'Please verify your mobile number via SMS OTP before uploading videos.' });
+        return;
+      }
+    }
+
+    const maxSize =
+      kindParam === 'video'
+        ? Math.min(MAX_BYTES.video, adminSub.getEffectiveMaxVideoBytes())
+        : MAX_BYTES[kindParam];
+    const sizeBytes = Number(body.sizeBytes || 0);
+    if (!Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > maxSize) {
+      res.status(413).json({
+        error: `File must be between 1 byte and ${Math.round(maxSize / (1024 * 1024))} MB.`,
+      });
+      return;
+    }
+
+    const originalName = String(body.filename || `${kindParam}_upload`).slice(0, 120);
+    const resolved = r2Storage.resolveMimeAndExt(kindParam, String(body.mimeType || ''), originalName);
+    if (!resolved) {
+      res.status(415).json({
+        error: 'Unsupported video format. Upload MP4, WebM, MOV, or OGG.',
+      });
+      return;
+    }
+
+    // Prune stale sessions older than 45 min
+    const cutoff = Date.now() - 45 * 60_000;
+    for (const [k, v] of pendingR2MultipartUploads.entries()) {
+      if (v.createdAtMs < cutoff) {
+        void r2Storage.abortMultipartUpload({ objectKey: v.objectKey, uploadId: v.uploadId });
+        pendingR2MultipartUploads.delete(k);
+      }
+    }
+
+    // Optimal part size: 6 MB for files <= 300 MB, 10 MB for larger files (S3 min is 5 MB)
+    const partSize = sizeBytes > 300 * 1024 * 1024 ? 10 * 1024 * 1024 : 6 * 1024 * 1024;
+    const partCount = Math.ceil(sizeBytes / partSize);
+    if (partCount < 1 || partCount > 250) {
+      res.status(400).json({ error: 'Invalid file part count.' });
+      return;
+    }
+
+    const fileId = crypto.randomUUID();
+    const objectKey = r2Storage.buildObjectKey(kindParam, fileId, resolved.ext);
+    try {
+      const uploadId = await r2Storage.createMultipartUpload({
+        objectKey,
+        mimeType: resolved.mimeType,
+      });
+      const parts = await r2Storage.createPresignedPartUrls({
+        objectKey,
+        uploadId,
+        partCount,
+        expiresInSec: 3600,
+      });
+      pendingR2MultipartUploads.set(fileId, {
+        fileId,
+        kind: kindParam,
+        ext: resolved.ext,
+        mimeType: resolved.mimeType,
+        sizeBytes,
+        originalName,
+        objectKey,
+        ownerUid: user.uid,
+        uploadId,
+        partSize,
+        partCount,
+        createdAtMs: Date.now(),
+      });
+      res.json({
+        fileId,
+        partSize,
+        partCount,
+        parts,
+        mimeType: resolved.mimeType,
+        ext: resolved.ext,
+      });
+    } catch {
+      res.status(502).json({ error: 'Could not initialize parallel Cloudflare R2 upload.' });
+    }
+  });
+
+  app.post('/api/storage/r2/multipart/complete', rateLimit(60), async (req, res) => {
+    if (!R2_CONFIGURED) {
+      res.status(503).json({ error: 'Cloudflare R2 is not configured yet.' });
+      return;
+    }
+    let user: VerifiedUser;
+    try {
+      user = await verifyFirebaseIdToken(req.headers.authorization);
+    } catch (err) {
+      res.status(401).json({ error: err instanceof Error ? err.message : 'Unauthorized' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      fileId?: string;
+      parts?: { partNumber?: number; etag?: string }[];
+    };
+    const fileId = String(body.fileId || '').trim();
+    if (!isSafeFileId(fileId)) {
+      res.status(400).json({ error: 'Invalid file identifier.' });
+      return;
+    }
+    const pending = pendingR2MultipartUploads.get(fileId);
+    if (!pending) {
+      res.status(404).json({ error: 'Multipart upload session not found or expired.' });
+      return;
+    }
+    if (pending.ownerUid !== user.uid && !user.isAdmin) {
+      res.status(403).json({ error: 'You do not own this upload session.' });
+      return;
+    }
+
+    try {
+      let s3Parts: { PartNumber: number; ETag: string }[] = Array.isArray(body.parts)
+        ? body.parts
+            .filter((p) => Number.isFinite(Number(p.partNumber)) && typeof p.etag === 'string' && p.etag.trim().length > 0)
+            .map((p) => ({
+              PartNumber: Number(p.partNumber),
+              ETag: String(p.etag).replace(/"/g, '').trim(),
+            }))
+        : [];
+
+      // If browser CORS didn't expose ETag headers, fetch authoritative ETags directly from R2!
+      if (s3Parts.length < pending.partCount) {
+        s3Parts = await r2Storage.listUploadedParts({
+          objectKey: pending.objectKey,
+          uploadId: pending.uploadId,
+        });
+      }
+      if (s3Parts.length < pending.partCount) {
+        res.status(400).json({ error: `Incomplete upload (${s3Parts.length}/${pending.partCount} parts received).` });
+        return;
+      }
+
+      await r2Storage.completeMultipartUpload({
+        objectKey: pending.objectKey,
+        uploadId: pending.uploadId,
+        parts: s3Parts,
+      });
+
+      const maxSize =
+        pending.kind === 'video'
+          ? Math.min(MAX_BYTES.video, adminSub.getEffectiveMaxVideoBytes())
+          : MAX_BYTES[pending.kind];
+      const meta = await r2Storage.headObject(pending.objectKey);
+      if (!meta || meta.sizeBytes <= 0 || meta.sizeBytes > maxSize) {
+        res.status(400).json({ error: 'Uploaded multipart file could not be verified in Cloudflare R2.' });
+        return;
+      }
+
+      const publicUrl = r2Storage.getPublicUrl(pending.objectKey) || undefined;
+      const entry: ManifestEntry = {
+        fileId: pending.fileId,
+        kind: pending.kind,
+        ext: pending.ext,
+        mimeType: pending.mimeType,
+        sizeBytes: meta.sizeBytes,
+        originalName: pending.originalName,
+        ownerUid: pending.ownerUid,
+        createdAt: new Date().toISOString(),
+        storage: 'r2',
+        objectKey: pending.objectKey,
+        publicUrl,
+      };
+      manifest[fileId] = entry;
+      saveManifestAtomic();
+      pendingR2MultipartUploads.delete(fileId);
+
+      res.status(201).json({
+        fileId: entry.fileId,
+        kind: entry.kind,
+        url: publicUrl || `/api/media/${entry.kind}/${entry.fileId}`,
+        mimeType: entry.mimeType,
+        sizeBytes: entry.sizeBytes,
+        ext: entry.ext,
+        storage: 'r2',
+      });
+    } catch {
+      res.status(502).json({ error: 'Failed to finalize parallel Cloudflare R2 upload.' });
+    }
+  });
+
+  app.post('/api/storage/r2/multipart/abort', rateLimit(60), async (req, res) => {
+    try {
+      const user = await verifyFirebaseIdToken(req.headers.authorization);
+      const fileId = String((req.body as { fileId?: string } | undefined)?.fileId || '').trim();
+      const pending = pendingR2MultipartUploads.get(fileId);
+      if (pending && (pending.ownerUid === user.uid || user.isAdmin)) {
+        await r2Storage.abortMultipartUpload({ objectKey: pending.objectKey, uploadId: pending.uploadId });
+        pendingR2MultipartUploads.delete(fileId);
+      }
+      res.json({ ok: true });
+    } catch {
+      res.json({ ok: true });
+    }
+  });
+
   // Streaming binary upload endpoint (authenticated with Firebase ID Token)
   app.post('/api/storage/upload', rateLimit(60), async (req, res) => {
     let user: VerifiedUser;
@@ -2138,6 +2386,11 @@ async function startServer() {
     }
   });
 
+  let getLiveRoomStats = (): Record<string, { viewersCount: number; hostOnline: boolean; broadcasting: boolean; mode: string }> => ({});
+  app.get('/api/live/active-stats', (_req, res) => {
+    res.json({ rooms: getLiveRoomStats() });
+  });
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -2271,11 +2524,20 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = http.createServer(app);
+  const liveServer = attachLiveStreamingServer(httpServer, {
+    verifyToken: async (authHeader) => {
+      const u = await verifyFirebaseIdToken(authHeader);
+      return { uid: u.uid, isAdmin: u.isAdmin };
+    },
+  });
+  getLiveRoomStats = liveServer.getRoomStats;
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(
       `ClipSave server listening on http://localhost:${PORT} (storage: ${
         R2_CONFIGURED ? `cloudflare-r2:${r2Storage.getBucketName()}` : UPLOAD_ROOT
-      })`
+      }, live-ws: /ws/live)`
     );
   });
 }

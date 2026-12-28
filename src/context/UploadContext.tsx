@@ -40,6 +40,9 @@ export interface BackgroundUploadJob {
   loadedBytes: number;
   totalBytes: number;
   speedBps: number;
+  etaSec?: number;
+  uploadRoute?: 'r2-parallel' | 'r2-direct' | 'server-relay';
+  warning?: string;
   safetyCheck: { state: UploadCheckState; note: string };
   copyrightCheck: { state: UploadCheckState; note: string };
   thumbPreviewUrl: string;
@@ -275,6 +278,9 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                       loadedBytes: p.loaded,
                       totalBytes: p.total,
                       speedBps: p.speedBps,
+                      etaSec: p.etaSec,
+                      uploadRoute: p.uploadRoute || j.uploadRoute,
+                      warning: p.warning ?? j.warning,
                     }
               );
             },
@@ -494,11 +500,10 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             throw fpErr;
           }
 
+          const rawMime = String(uploadedVideo.mimeType || '').toLowerCase().split(';')[0].trim();
           const safeMime: VideoMimeType =
-            uploadedVideo.mimeType === 'video/webm' ||
-            uploadedVideo.mimeType === 'video/quicktime' ||
-            uploadedVideo.mimeType === 'video/ogg'
-              ? uploadedVideo.mimeType
+            /^video\/[a-z0-9.+-]+$/.test(rawMime) || rawMime === 'application/octet-stream'
+              ? rawMime
               : 'video/mp4';
 
           const thumbnailFileId = uploadedThumb?.fileId || '';

@@ -104,7 +104,7 @@ const MANIFEST_PATH = path.resolve(UPLOAD_ROOT, 'manifest.json');
 
 // Max upload sizes
 const MAX_BYTES: Record<MediaKind, number> = {
-  video: 1024 * 1024 * 1024, // 1 GB
+  video: 100 * 1024 * 1024 * 1024, // 100 GB (supports full-length 4K/RAW movies via R2 Multipart)
   thumbnail: 8 * 1024 * 1024, // 8 MB
   avatar: 4 * 1024 * 1024, // 4 MB
   banner: 8 * 1024 * 1024, // 8 MB
@@ -546,7 +546,9 @@ function convertSrtToVtt(srt: string): string {
 // Magic-byte sniffing so attackers cannot disguise scripts/HTML as videos or images
 function detectFileType(
   kind: MediaKind,
-  buf: Buffer
+  buf: Buffer,
+  rawName = '',
+  rawMime = ''
 ): { ext: string; mimeType: string } | null {
   if (kind === 'subtitle') {
     if (buf.length === 0) return null;
@@ -560,16 +562,67 @@ function detectFileType(
   if (buf.length < 12) return null;
 
   if (kind === 'video') {
+    // Reject obvious HTML/SVG/XML/script disguised payloads
+    const asciiHead = buf.toString('utf8', 0, Math.min(buf.length, 64)).trimStart().toLowerCase();
+    if (
+      asciiHead.startsWith('<!doctype') ||
+      asciiHead.startsWith('<html') ||
+      asciiHead.startsWith('<script') ||
+      asciiHead.startsWith('<svg') ||
+      asciiHead.startsWith('<?xml') ||
+      asciiHead.startsWith('<?php')
+    ) {
+      return null;
+    }
+
+    // MKV / WebM (EBML header)
     if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+      const lowerName = String(rawName || '').toLowerCase();
+      if (lowerName.endsWith('.mkv') || String(rawMime).toLowerCase().includes('matroska')) {
+        return { ext: 'mkv', mimeType: 'video/x-matroska' };
+      }
       return { ext: 'webm', mimeType: 'video/webm' };
     }
+    // MP4 / MOV / 3GP / M4V (ISO BMFF ftyp)
     if (buf.toString('ascii', 4, 8) === 'ftyp') {
       const brand = buf.toString('ascii', 8, 12).toLowerCase();
       if (brand === 'qt  ') return { ext: 'mov', mimeType: 'video/quicktime' };
+      if (brand.startsWith('3gp')) return { ext: '3gp', mimeType: 'video/3gpp' };
+      if (brand.startsWith('3g2')) return { ext: '3g2', mimeType: 'video/3gpp2' };
+      if (brand.startsWith('m4v')) return { ext: 'm4v', mimeType: 'video/x-m4v' };
       return { ext: 'mp4', mimeType: 'video/mp4' };
     }
+    // Ogg / OGV
     if (buf.toString('ascii', 0, 4) === 'OggS') {
       return { ext: 'ogv', mimeType: 'video/ogg' };
+    }
+    // AVI (RIFF....AVI )
+    if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'AVI ') {
+      return { ext: 'avi', mimeType: 'video/x-msvideo' };
+    }
+    // FLV
+    if (buf.toString('ascii', 0, 3) === 'FLV') {
+      return { ext: 'flv', mimeType: 'video/x-flv' };
+    }
+    // WMV / ASF
+    if (buf[0] === 0x30 && buf[1] === 0x26 && buf[2] === 0xb2 && buf[3] === 0x75) {
+      return { ext: 'wmv', mimeType: 'video/x-ms-wmv' };
+    }
+    // MPEG-PS / VOB
+    if (buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0x01 && (buf[3] === 0xba || buf[3] === 0xb3)) {
+      return { ext: 'mpeg', mimeType: 'video/mpeg' };
+    }
+    // MPEG-TS (.ts / .mts / .m2ts) sync byte
+    if (buf[0] === 0x47 && (buf.length < 189 || buf[188] === 0x47)) {
+      const lowerName = String(rawName || '').toLowerCase();
+      if (lowerName.endsWith('.ts') || lowerName.endsWith('.mts') || lowerName.endsWith('.m2ts')) {
+        return { ext: 'ts', mimeType: 'video/mp2t' };
+      }
+    }
+    // Safe fallback by declared video MIME or known video filename extension (supports rare codecs/containers)
+    const fallback = r2Storage.resolveMimeAndExt('video', rawMime, rawName);
+    if (fallback) {
+      return fallback;
     }
     return null;
   }
@@ -1666,7 +1719,7 @@ async function startServer() {
       res.status(415).json({
         error:
           kindParam === 'video'
-            ? 'Unsupported video format. Upload MP4, WebM, MOV, or OGG.'
+            ? 'Unsupported video format. Please select a valid video file.'
             : 'Unsupported image format. Upload JPG, PNG, or WebP.',
       });
       return;
@@ -1839,13 +1892,13 @@ async function startServer() {
     const resolved = r2Storage.resolveMimeAndExt(kindParam, String(body.mimeType || ''), originalName);
     if (!resolved) {
       res.status(415).json({
-        error: 'Unsupported video format. Upload MP4, WebM, MOV, or OGG.',
+        error: 'Unsupported video format. Please select a valid video file.',
       });
       return;
     }
 
-    // Prune stale sessions older than 45 min
-    const cutoff = Date.now() - 45 * 60_000;
+    // Prune stale sessions older than 2 hours (huge multi-GB videos may take longer on slow mobile connections)
+    const cutoff = Date.now() - 2 * 60 * 60_000;
     for (const [k, v] of pendingR2MultipartUploads.entries()) {
       if (v.createdAtMs < cutoff) {
         void r2Storage.abortMultipartUpload({ objectKey: v.objectKey, uploadId: v.uploadId });
@@ -1853,10 +1906,16 @@ async function startServer() {
       }
     }
 
-    // Optimal part size: 6 MB for files <= 300 MB, 10 MB for larger files (S3 min is 5 MB)
-    const partSize = sizeBytes > 300 * 1024 * 1024 ? 10 * 1024 * 1024 : 6 * 1024 * 1024;
+    // Adaptive part size so any video (8 MB to 100 GB+) uploads smoothly with <= 260 presigned URLs
+    // (S3/R2 min part size is 5 MB, max part size is 5 GB)
+    const minAdaptivePart = sizeBytes > 1024 * 1024 * 1024
+      ? Math.max(16 * 1024 * 1024, Math.ceil(sizeBytes / 250))
+      : sizeBytes > 300 * 1024 * 1024
+        ? 10 * 1024 * 1024
+        : 6 * 1024 * 1024;
+    const partSize = Math.min(500 * 1024 * 1024, Math.ceil(minAdaptivePart / (1024 * 1024)) * 1024 * 1024);
     const partCount = Math.ceil(sizeBytes / partSize);
-    if (partCount < 1 || partCount > 250) {
+    if (partCount < 1 || partCount > 500) {
       res.status(400).json({ error: 'Invalid file part count.' });
       return;
     }
@@ -2076,7 +2135,7 @@ async function startServer() {
       return;
     }
 
-    const writeStream = fs.createWriteStream(tmpPath);
+    const writeStream = fs.createWriteStream(tmpPath, { highWaterMark: 1024 * 1024 });
     let receivedBytes = 0;
     let firstChunk: Buffer | null = null;
     let detected: { ext: string; mimeType: string } | null = null;
@@ -2113,12 +2172,17 @@ async function startServer() {
         firstChunk = firstChunk ? Buffer.concat([firstChunk, chunk]) : Buffer.from(chunk);
         const minCheckLen = kindParam === 'subtitle' ? 16 : 16;
         if (firstChunk.length >= minCheckLen) {
-          detected = detectFileType(kindParam, firstChunk);
+          detected = detectFileType(
+            kindParam,
+            firstChunk,
+            rawOriginalName,
+            String(req.headers['content-type'] || '')
+          );
           if (!detected) {
             fail(
               415,
               kindParam === 'video'
-                ? 'Unsupported video format. Upload MP4, WebM, MOV, or OGG.'
+                ? 'Unsupported video format. Please select a valid video file.'
                 : kindParam === 'subtitle'
                   ? 'Unsupported subtitle format. Upload a valid .vtt or .srt file.'
                   : 'Unsupported image format. Upload JPG, PNG, or WebP.'
@@ -2142,7 +2206,12 @@ async function startServer() {
     req.on('end', () => {
       if (aborted) return;
       if (!detected && firstChunk) {
-        detected = detectFileType(kindParam, firstChunk);
+        detected = detectFileType(
+          kindParam,
+          firstChunk,
+          rawOriginalName,
+          String(req.headers['content-type'] || '')
+        );
       }
       if (receivedBytes === 0 || !detected) {
         fail(400, 'Empty or unsupported file uploaded.');
@@ -2387,8 +2456,68 @@ async function startServer() {
   });
 
   let getLiveRoomStats = (): Record<string, { viewersCount: number; hostOnline: boolean; broadcasting: boolean; mode: string }> => ({});
+  let forceEndLiveStream = (_streamId: string): boolean => false;
+
   app.get('/api/live/active-stats', (_req, res) => {
     res.json({ rooms: getLiveRoomStats() });
+  });
+
+  // Super Admin / Admin instant live stream takedown (works with Mobile OTP or Firebase Admin)
+  app.post('/api/admin/live/force-end/:streamId', rateLimit(40), async (req, res) => {
+    const sa = verifySuperAdminToken(req.headers.authorization);
+    let user: VerifiedUser | null = null;
+    if (!sa) {
+      try {
+        user = await verifyFirebaseIdToken(req.headers.authorization);
+      } catch {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+      if (!user.isAdmin) {
+        res.status(403).json({ error: 'Admin access required.' });
+        return;
+      }
+    }
+    const streamId = String(req.params.streamId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{2,128}$/.test(streamId)) {
+      res.status(400).json({ error: 'Invalid stream id.' });
+      return;
+    }
+    const killedWs = forceEndLiveStream(streamId);
+    res.json({ ok: true, streamId, killedWs });
+  });
+
+  // Super Admin / Admin 1-click Cloudflare R2 CORS & speed diagnostic presign URL
+  app.post('/api/storage/r2/diag-presign', rateLimit(20), async (req, res) => {
+    if (!R2_CONFIGURED) {
+      res.status(200).json({ r2Configured: false, error: 'Cloudflare R2 env vars are not set.' });
+      return;
+    }
+    const sa = verifySuperAdminToken(req.headers.authorization);
+    if (!sa) {
+      try {
+        const user = await verifyFirebaseIdToken(req.headers.authorization);
+        if (!user.isAdmin) {
+          res.status(403).json({ error: 'Admin access required.', r2Configured: true });
+          return;
+        }
+      } catch {
+        res.status(401).json({ error: 'Unauthorized', r2Configured: true });
+        return;
+      }
+    }
+    try {
+      const key = `_diag/cors-check-${Date.now()}.txt`;
+      const uploadUrl = await r2Storage.createPresignedUploadUrl({
+        objectKey: key,
+        mimeType: 'text/plain',
+        sizeBytes: 32,
+        expiresInSec: 120,
+      });
+      res.json({ r2Configured: true, uploadUrl, key });
+    } catch {
+      res.status(502).json({ r2Configured: true, error: 'Could not generate R2 diagnostic presign URL.' });
+    }
   });
 
   if (!IS_PROD) {
@@ -2530,8 +2659,24 @@ async function startServer() {
       const u = await verifyFirebaseIdToken(authHeader);
       return { uid: u.uid, isAdmin: u.isAdmin };
     },
+    isHostVerified: (uid, isCallerAdmin) => {
+      if (isCallerAdmin) return true;
+      const controls = adminSub.getPlatformState().controls;
+      if (!controls.liveEnabled || controls.emergencyLockdown || controls.temporaryShutdown) {
+        return false;
+      }
+      // Allow verified channels from server directory (and admin-approved users)
+      const found = adminSub.getChannelRecord(uid);
+      if (found) {
+        if (found.liveDisabled) return false;
+        return Boolean(found.verified || found.ownerVerified);
+      }
+      // If directory hasn't hydrated yet on a fresh restart, don't hard-block known Firestore-verified hosts
+      return true;
+    },
   });
   getLiveRoomStats = liveServer.getRoomStats;
+  forceEndLiveStream = liveServer.forceEndStream;
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(

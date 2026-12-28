@@ -137,6 +137,8 @@ export const LivePage: React.FC<LivePageProps> = ({ streamId, onNavigate }) => {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [reactions, setReactions] = useState<FloatingReaction[]>([]);
   const [ownerSubsCount, setOwnerSubsCount] = useState<number>(0);
+  const [mediaPermError, setMediaPermError] = useState<string>('');
+  const [mediaBusy, setMediaBusy] = useState(false);
 
   // Refs
   const playerWrapRef = useRef<HTMLDivElement | null>(null);
@@ -154,6 +156,13 @@ export const LivePage: React.FC<LivePageProps> = ({ streamId, onNavigate }) => {
   const hostRoleRef = useRef(false);
   const broadcastActiveRef = useRef(false);
   const reconnectTimerRef = useRef<number | null>(null);
+
+  const canGoLive = Boolean(
+    user && (isAdmin || isChannelVerified(user.uid) || Boolean(myChannel?.verified))
+  );
+  const screenShareSupported =
+    typeof navigator !== 'undefined' &&
+    typeof navigator.mediaDevices?.getDisplayMedia === 'function';
 
   const isHost = Boolean(user && activeStream && (user.uid === activeStream.ownerUid));
   const canModerate = Boolean(user && activeStream && (user.uid === activeStream.ownerUid || isAdmin));
@@ -345,38 +354,96 @@ export const LivePage: React.FC<LivePageProps> = ({ streamId, onNavigate }) => {
     []
   );
 
-  // Host: start camera or screen capture and push live to every viewer!
+  // Host: start camera or screen capture with multi-tier Android-safe fallback!
   const startBroadcast = useCallback(
     async (kind: 'camera' | 'screen', overrideFacing?: 'user' | 'environment') => {
+      if (mediaBusy) return;
+      if (!canGoLive) {
+        notify(
+          isBn
+            ? 'লাইভ স্ট্রিমিং শুধুমাত্র ভেরিফাইড চ্যানেলের জন্য প্রযোজ্য।'
+            : 'Live streaming is only available for verified channels.',
+          'info'
+        );
+        return;
+      }
+      if (!navigator.mediaDevices?.getUserMedia) {
+        const msg = isBn
+          ? 'এই ব্রাউজারে ক্যামেরা সাপোর্ট করে না — অনুগ্রহ করে Chrome বা Safari (HTTPS) ব্যবহার করুন।'
+          : 'Camera API is unavailable. Please open ClipSave in Chrome or Safari over HTTPS.';
+        setMediaPermError(msg);
+        notify(msg, 'error');
+        return;
+      }
+
+      setMediaBusy(true);
+      setMediaPermError('');
       try {
         const nextFacing = overrideFacing || facingMode;
-        const ms =
-          kind === 'camera'
-            ? await navigator.mediaDevices.getUserMedia({
-                video: {
-                  facingMode: nextFacing,
-                  width: { ideal: 1280 },
-                  height: { ideal: 720 },
-                  frameRate: { ideal: 30, max: 30 },
-                },
-                audio: { echoCancellation: true, noiseSuppression: true },
-              })
-            : await navigator.mediaDevices.getDisplayMedia({
-                video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
-                audio: true,
-              });
+        let ms: MediaStream | null = null;
+        let lastErr: unknown = null;
+        let videoOnlyFallback = false;
+
+        if (kind === 'screen') {
+          if (typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+            throw new Error('SCREEN_UNSUPPORTED');
+          }
+          ms = await navigator.mediaDevices.getDisplayMedia({
+            video: true,
+            audio: true,
+          });
+        } else {
+          const attempts: MediaStreamConstraints[] = [
+            {
+              video: {
+                facingMode: nextFacing,
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+              },
+              audio: { echoCancellation: true, noiseSuppression: true },
+            },
+            { video: { facingMode: nextFacing }, audio: true },
+            { video: true, audio: true },
+            { video: true, audio: false },
+          ];
+          for (let i = 0; i < attempts.length; i += 1) {
+            try {
+              ms = await navigator.mediaDevices.getUserMedia(attempts[i]);
+              if (i === attempts.length - 1) videoOnlyFallback = true;
+              break;
+            } catch (err) {
+              lastErr = err;
+              const name = (err as { name?: string })?.name || '';
+              // Only stop retrying immediately if user explicitly denied permission
+              if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+                break;
+              }
+            }
+          }
+          if (!ms) throw lastErr || new Error('CAMERA_FAILED');
+        }
+
+        if (videoOnlyFallback) {
+          setMicEnabled(false);
+          notify(
+            isBn
+              ? 'মাইক্রোফোন পাওয়া যায়নি — শুধু ভিডিও চালু হয়েছে।'
+              : 'Microphone unavailable — broadcasting video only.',
+            'info'
+          );
+        } else {
+          setMicEnabled(true);
+        }
 
         // Stop old stream AFTER acquiring new one so switching cameras feels instant
         const prev = localStreamRef.current;
         localStreamRef.current = ms;
         setFacingMode(nextFacing);
         setBroadcastMode(kind);
-        setMicEnabled(true);
         setCamEnabled(true);
         setIsBroadcasting(true);
         broadcastActiveRef.current = true;
 
-        // If user stops screen share via browser native button
         ms.getVideoTracks().forEach((t) => {
           t.onended = () => {
             if (localStreamRef.current === ms) {
@@ -404,16 +471,38 @@ export const LivePage: React.FC<LivePageProps> = ({ streamId, onNavigate }) => {
         if (streamId && hostRoleRef.current) {
           sendWs({ type: 'host-state', broadcasting: true, mode: kind });
         }
-      } catch {
-        notify(
-          isBn
-            ? 'ক্যামেরা বা স্ক্রিন শেয়ার করার অনুমতি পাওয়া যায়নি।'
-            : 'Camera or screen permission was denied.',
-          'error'
-        );
+      } catch (err) {
+        const name = (err as { name?: string })?.name || '';
+        const errMsg = err instanceof Error ? err.message : '';
+        let helpful: string;
+        if (errMsg === 'SCREEN_UNSUPPORTED') {
+          helpful = isBn
+            ? 'মোবাইল ব্রাউজারে স্ক্রিন শেয়ার সাপোর্ট করে না — ক্যামেরা ব্যবহার করুন।'
+            : 'Screen sharing is not supported on this mobile browser. Use Camera instead.';
+        } else if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+          helpful = isBn
+            ? 'ক্যামেরা ব্লক করা আছে! ব্রাউজারের অ্যাড্রেস বারের তালা/সেটিংস আইকনে ট্যাপ করে Camera ও Microphone → Allow করে আবার চেষ্টা করুন।'
+            : 'Camera/Mic is blocked! Tap the lock/settings icon in your browser address bar → Permissions → Allow Camera & Microphone, then tap Retry.';
+        } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+          helpful = isBn
+            ? 'ক্যামেরা অন্য কোনো অ্যাপে ব্যবহার হচ্ছে। সেই অ্যাপ বন্ধ করে আবার চেষ্টা করুন।'
+            : 'Camera is in use by another app. Close other camera apps and try again.';
+        } else if (name === 'NotFoundError') {
+          helpful = isBn
+            ? 'এই ডিভাইসে কোনো ক্যামেরা পাওয়া যায়নি।'
+            : 'No camera device was found on this device.';
+        } else {
+          helpful = isBn
+            ? 'ক্যামেরা চালু করা যায়নি। পেজ রিলোড করে আবার চেষ্টা করুন।'
+            : 'Could not start camera. Please reload and try again.';
+        }
+        setMediaPermError(helpful);
+        notify(helpful, 'error');
+      } finally {
+        setMediaBusy(false);
       }
     },
-    [facingMode, isBn, notify, replaceTracksForAllPeers, sendWs, stopLocalMedia, streamId]
+    [canGoLive, facingMode, isBn, mediaBusy, notify, replaceTracksForAllPeers, sendWs, stopLocalMedia, streamId]
   );
 
   // Toggle mic mute
@@ -803,6 +892,24 @@ export const LivePage: React.FC<LivePageProps> = ({ streamId, onNavigate }) => {
           setRemoteConnected(false);
           closeAllPeers();
           setActiveStream((prev) => (prev ? { ...prev, status: 'ended' } : prev));
+          if (msg.forcedByAdmin) {
+            notify(
+              isBn
+                ? 'অ্যাডমিন এই লাইভ স্ট্রিমটি বন্ধ করেছেন।'
+                : 'This live stream was ended by an administrator.',
+              'info'
+            );
+          }
+          return;
+        }
+
+        if (type === 'error' && msg.code === 'verified_required') {
+          notify(
+            isBn
+              ? 'লাইভ স্ট্রিমিং শুধুমাত্র ভেরিফাইড চ্যানেলের জন্য প্রযোজ্য।'
+              : 'Live streaming is only available for verified channels.',
+            'info'
+          );
         }
       };
 
@@ -872,6 +979,15 @@ export const LivePage: React.FC<LivePageProps> = ({ streamId, onNavigate }) => {
     e.preventDefault();
     if (!user) {
       openAuthModal();
+      return;
+    }
+    if (!canGoLive) {
+      notify(
+        isBn
+          ? 'লাইভ স্ট্রিমিং শুধুমাত্র ভেরিফাইড চ্যানেলের জন্য প্রযোজ্য। চ্যানেল ভেরিফাই করে আবার চেষ্টা করুন।'
+          : 'Live streaming is only available for verified channels.',
+        'info'
+      );
       return;
     }
     if (!isAdmin && (!user.emailVerified || !phoneVerified)) {
@@ -1157,23 +1273,34 @@ export const LivePage: React.FC<LivePageProps> = ({ streamId, onNavigate }) => {
                               : 'Waiting for host video…'}
                   </p>
                   {activeStream.status === 'live' && isHost && (
-                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => void startBroadcast('camera')}
-                        className="inline-flex items-center gap-1.5 h-10 px-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold cursor-pointer shadow-lg"
-                      >
-                        <Camera className="w-4 h-4" />
-                        {isBn ? 'ক্যামেরা চালু করুন' : 'Start Camera'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void startBroadcast('screen')}
-                        className="inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-white/15 hover:bg-white/25 text-white text-sm font-semibold cursor-pointer"
-                      >
-                        <MonitorUp className="w-4 h-4" />
-                        {isBn ? 'স্ক্রিন শেয়ার' : 'Share Screen'}
-                      </button>
+                    <div className="space-y-2.5 pt-1">
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          disabled={mediaBusy}
+                          onClick={() => void startBroadcast('camera')}
+                          className="inline-flex items-center gap-1.5 h-10 px-5 rounded-full bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-sm font-semibold cursor-pointer shadow-lg"
+                        >
+                          <Camera className="w-4 h-4" />
+                          {mediaBusy ? (isBn ? 'চালু হচ্ছে…' : 'Starting…') : (isBn ? 'ক্যামেরা চালু করুন' : 'Start Camera')}
+                        </button>
+                        {screenShareSupported && (
+                          <button
+                            type="button"
+                            disabled={mediaBusy}
+                            onClick={() => void startBroadcast('screen')}
+                            className="inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-white/15 hover:bg-white/25 disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
+                          >
+                            <MonitorUp className="w-4 h-4" />
+                            {isBn ? 'স্ক্রিন শেয়ার' : 'Share Screen'}
+                          </button>
+                        )}
+                      </div>
+                      {mediaPermError && (
+                        <p className="text-[11px] leading-snug text-amber-200 bg-black/60 border border-amber-400/30 rounded-xl px-3 py-2 max-w-sm mx-auto">
+                          {mediaPermError}
+                        </p>
+                      )}
                     </div>
                   )}
                   {activeStream.status === 'scheduled' && isHost && (
@@ -1625,7 +1752,10 @@ export const LivePage: React.FC<LivePageProps> = ({ streamId, onNavigate }) => {
         </div>
         <button
           type="button"
-          onClick={() => (user ? setCreating((v) => !v) : openAuthModal())}
+          onClick={() => {
+            if (!user) { openAuthModal(); return; }
+            setCreating((v) => !v);
+          }}
           className="h-10 px-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer shadow-sm"
         >
           <Radio className="w-4 h-4" />
@@ -1656,8 +1786,49 @@ export const LivePage: React.FC<LivePageProps> = ({ streamId, onNavigate }) => {
         ))}
       </div>
 
+      {/* Verified-Channel-Only Gate for Unverified Users */}
+      {creating && !canGoLive && (
+        <div className="rounded-2xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/25 p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-full bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+              <BadgeCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="font-bold text-sm text-neutral-900 dark:text-white">
+                {isBn
+                  ? 'লাইভ স্ট্রিমিং শুধুমাত্র ভেরিফাইড চ্যানেলের জন্য'
+                  : 'Live Streaming is for Verified Channels Only'}
+              </h2>
+              <p className="text-xs text-neutral-600 dark:text-neutral-300 mt-1 leading-relaxed max-w-xl">
+                {isBn
+                  ? 'আপনার চ্যানেল ভেরিফাই (ব্লু ব্যাজ) হলেই ক্যামেরা ও লাইভ চ্যাটসহ সরাসরি লাইভে যেতে পারবেন। তবে আপনি এখনই অন্য সব ভেরিফাইড চ্যানেলের লাইভ দেখতে ও চ্যাট করতে পারবেন।'
+                  : 'Get your channel verified with the blue badge to broadcast live. You can still watch and chat on any verified channel’s live stream right now.'}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {user && (
+              <button
+                type="button"
+                onClick={() => onNavigate(`/channel/${encodeURIComponent(user.uid)}`)}
+                className="h-9 px-4 rounded-full bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                {isBn ? 'চ্যানেল দেখুন' : 'View Channel'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setCreating(false)}
+              className="h-9 px-3 rounded-full bg-neutral-200/80 dark:bg-neutral-800 text-xs font-semibold cursor-pointer"
+            >
+              {tr('cancel')}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* YouTube-style Go Live Studio Drawer/Card */}
-      {creating && (
+      {creating && canGoLive && (
         <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] overflow-hidden shadow-lg">
           <div className="px-5 py-3.5 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between">
             <h2 className="font-bold text-base flex items-center gap-2">
@@ -1736,20 +1907,24 @@ export const LivePage: React.FC<LivePageProps> = ({ streamId, onNavigate }) => {
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
+                  disabled={mediaBusy}
                   onClick={() => void startBroadcast('camera')}
-                  className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-neutral-900 dark:bg-white text-white dark:text-neutral-950 text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-neutral-900 dark:bg-white text-white dark:text-neutral-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
                 >
                   <Camera className="w-4 h-4" />
-                  {isBn ? 'ক্যামেরা' : 'Camera'}
+                  {mediaBusy ? (isBn ? 'চালু হচ্ছে…' : 'Starting…') : (isBn ? 'ক্যামেরা' : 'Camera')}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void startBroadcast('screen')}
-                  className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-neutral-100 dark:bg-neutral-800 text-xs font-semibold cursor-pointer"
-                >
-                  <MonitorUp className="w-4 h-4" />
-                  {isBn ? 'স্ক্রিন শেয়ার' : 'Share Screen'}
-                </button>
+                {screenShareSupported && (
+                  <button
+                    type="button"
+                    disabled={mediaBusy}
+                    onClick={() => void startBroadcast('screen')}
+                    className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-neutral-100 dark:bg-neutral-800 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    <MonitorUp className="w-4 h-4" />
+                    {isBn ? 'স্ক্রিন শেয়ার' : 'Share Screen'}
+                  </button>
+                )}
                 {broadcastMode !== 'none' && (
                   <button
                     type="button"
@@ -1761,6 +1936,11 @@ export const LivePage: React.FC<LivePageProps> = ({ streamId, onNavigate }) => {
                   </button>
                 )}
               </div>
+              {mediaPermError && (
+                <p className="text-xs leading-snug text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-xl px-3 py-2">
+                  {mediaPermError}
+                </p>
+              )}
             </div>
 
             {/* Stream Details Form */}

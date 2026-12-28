@@ -409,10 +409,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (video: VideoRecord) => computeViralScore(video, viralStats[video.videoId]),
     [viralStats]
   );
-  const [verifiedChannelUids, setVerifiedChannelUids] = useState<Set<string>>(() => new Set());
+  const VERIFIED_CACHE_KEY = 'cs_verified_channels_v1';
+  const [verifiedChannelUids, setVerifiedChannelUids] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem(VERIFIED_CACHE_KEY);
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) return new Set(arr.filter((x): x is string => typeof x === 'string' && x.length > 0));
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return new Set();
+  });
   const isChannelVerified = useCallback(
-    (uid: string) => Boolean(uid && verifiedChannelUids.has(uid)),
-    [verifiedChannelUids]
+    (uid: string) => Boolean(uid && (verifiedChannelUids.has(uid) || (myChannel?.uid === uid && myChannel.verified))),
+    [myChannel, verifiedChannelUids]
   );
 
   const isAdmin = useMemo(
@@ -597,18 +609,78 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       })
       .catch(() => {});
 
-    fetch('/api/public/channels')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { channels?: { uid?: string; verified?: boolean; ownerVerified?: boolean }[] } | null) => {
-        if (!data || !Array.isArray(data.channels)) return;
-        const next = new Set<string>();
-        data.channels.forEach((c) => {
-          if (c.uid && (c.verified === true || c.ownerVerified === true)) next.add(String(c.uid));
+    const fsVerifiedRef = { current: new Set<string>() };
+    const srvVerifiedRef = { current: new Set<string>() };
+
+    const commitVerifiedUnion = () => {
+      const merged = new Set<string>();
+      fsVerifiedRef.current.forEach((u) => merged.add(u));
+      srvVerifiedRef.current.forEach((u) => merged.add(u));
+      // Only overwrite cache when we have at least one live source confirming data
+      if (merged.size > 0 || navigator.onLine) {
+        setVerifiedChannelUids((prev) => {
+          const next = new Set<string>(navigator.onLine ? merged : prev);
+          if (!navigator.onLine) {
+            merged.forEach((u) => next.add(u));
+          }
+          if (next.size === 0 && prev.size > 0 && !navigator.onLine) return prev;
+          try {
+            localStorage.setItem(VERIFIED_CACHE_KEY, JSON.stringify(Array.from(next)));
+          } catch {
+            // ignore
+          }
+          return next;
         });
-        setVerifiedChannelUids(next);
-      })
-      .catch(() => {});
-  }, []);
+      }
+    };
+
+    const syncServerVerified = () => {
+      fetch('/api/public/channels')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { channels?: { uid?: string; verified?: boolean; ownerVerified?: boolean }[] } | null) => {
+          if (!data || !Array.isArray(data.channels)) return;
+          const next = new Set<string>();
+          data.channels.forEach((c) => {
+            if (c.uid && (c.verified === true || c.ownerVerified === true)) next.add(String(c.uid));
+          });
+          srvVerifiedRef.current = next;
+          commitVerifiedUnion();
+        })
+        .catch(() => {});
+    };
+
+    syncServerVerified();
+
+    const onBackOnline = () => syncServerVerified();
+    window.addEventListener('online', onBackOnline);
+
+    if (!authReady) {
+      return () => {
+        window.removeEventListener('online', onBackOnline);
+      };
+    }
+
+    // Real-time Firestore listener keeps verified badges consistent online & after server restarts
+    const unsubVerified = onSnapshot(
+      query(collection(db, 'channels'), where('verified', '==', true), limit(200)),
+      (snap) => {
+        const next = new Set<string>();
+        snap.docs.forEach((d) => {
+          if (d.id) next.add(d.id);
+        });
+        fsVerifiedRef.current = next;
+        commitVerifiedUnion();
+      },
+      () => {
+        // Keep cached/server verified badges if Firestore is temporarily offline
+      }
+    );
+
+    return () => {
+      unsubVerified();
+      window.removeEventListener('online', onBackOnline);
+    };
+  }, [authReady]);
 
   const dedupeVideos = useCallback((list: VideoRecord[]): VideoRecord[] => {
     const seenIds = new Set<string>();

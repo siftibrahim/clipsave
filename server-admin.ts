@@ -659,7 +659,7 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
       defaultNetwork: 'Direct / AdSense',
     },
     storage: {
-      maxVideoMb: 1024,
+      maxVideoMb: 102400,
       maxImageMb: 8,
       storageProvider: 'local-disk',
       cdnEnabled: false,
@@ -2686,7 +2686,7 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
       if (body.storage && typeof body.storage === 'object') {
         const s = body.storage;
         if (typeof s.maxVideoMb === 'number' && Number.isFinite(s.maxVideoMb)) {
-          platformState.storage.maxVideoMb = Math.max(10, Math.min(2048, Math.round(s.maxVideoMb)));
+          platformState.storage.maxVideoMb = s.maxVideoMb <= 0 ? 0 : Math.max(10, Math.min(102400, Math.round(s.maxVideoMb)));
         }
         if (typeof s.maxImageMb === 'number' && Number.isFinite(s.maxImageMb)) {
           platformState.storage.maxImageMb = Math.max(1, Math.min(50, Math.round(s.maxImageMb)));
@@ -3018,7 +3018,12 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
         (e) => (e.severity === 'critical' || e.severity === 'warning') && Date.now() - Date.parse(e.timestamp) < 7 * 86_400_000
       ).length,
     getBackupsCount: () => backupIndex.length,
-    getEffectiveMaxVideoBytes: () => Math.max(10, Math.min(2048, platformState.storage.maxVideoMb)) * 1024 * 1024,
+    getEffectiveMaxVideoBytes: () => {
+      const mb = platformState.storage.maxVideoMb;
+      if (!Number.isFinite(mb) || mb <= 0) return 100 * 1024 * 1024 * 1024; // 0 = unlimited (100 GB cap)
+      return Math.max(10, Math.min(102400, mb)) * 1024 * 1024;
+    },
     getVideoOwnerUid: (videoId: string): string | null => directory.videos[videoId]?.ownerUid || null,
+    getChannelRecord: (uid: string) => directory.channels[uid] || null,
   };
 }

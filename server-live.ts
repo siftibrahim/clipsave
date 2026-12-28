@@ -50,6 +50,7 @@ function safeSend(ws: WebSocket | undefined | null, payload: unknown): void {
 
 export interface LiveServerOptions {
   verifyToken?: (authHeader: string) => Promise<{ uid: string; isAdmin?: boolean }>;
+  isHostVerified?: (uid: string, isAdmin?: boolean) => boolean;
   onChatPersist?: (msg: LiveChatWire) => void;
 }
 
@@ -211,16 +212,18 @@ export function attachLiveStreamingServer(server: HttpServer, options: LiveServe
           const name = String(data.name || 'Viewer').trim().slice(0, 80) || 'Viewer';
           const avatar = String(data.avatar || '').trim().slice(0, 500);
           let uid = String(data.uid || '').trim().slice(0, 128);
-          let isVerifiedHost = false;
+          let isVerifiedToken = false;
+          let isCallerAdmin = false;
 
           const token = String(data.token || '').trim();
           if (token && options.verifyToken) {
             try {
               const verified = await options.verifyToken(`Bearer ${token}`);
               uid = verified.uid;
-              isVerifiedHost = true;
+              isCallerAdmin = Boolean(verified.isAdmin);
+              isVerifiedToken = true;
             } catch {
-              isVerifiedHost = false;
+              isVerifiedToken = false;
             }
           }
 
@@ -230,8 +233,15 @@ export function attachLiveStreamingServer(server: HttpServer, options: LiveServe
           let finalRole: 'host' | 'viewer' = 'viewer';
 
           if (requestedRole === 'host') {
-            // Allow host role if caller verified token AND (room has no locked hostUid yet OR same uid)
-            if (isVerifiedHost && (!room.hostUid || room.hostUid === uid)) {
+            const channelAllowed =
+              !options.isHostVerified || options.isHostVerified(uid, isCallerAdmin);
+            if (!channelAllowed && isVerifiedToken) {
+              safeSend(ws, {
+                type: 'error',
+                code: 'verified_required',
+                message: 'Live streaming is only available for verified channels.',
+              });
+            } else if (isVerifiedToken && (!room.hostUid || room.hostUid === uid)) {
               finalRole = 'host';
               room.hostUid = uid;
             } else if (!options.verifyToken) {
@@ -459,5 +469,15 @@ export function attachLiveStreamingServer(server: HttpServer, options: LiveServe
     return stats;
   };
 
-  return { wss, getRoomStats };
+  const forceEndStream = (streamId: string): boolean => {
+    const room = rooms.get(streamId);
+    if (!room) return false;
+    room.broadcasting = false;
+    room.mode = 'none';
+    broadcastToRoom(room, { type: 'stream-ended', forcedByAdmin: true });
+    broadcastRoomState(room);
+    return true;
+  };
+
+  return { wss, getRoomStats, forceEndStream };
 }

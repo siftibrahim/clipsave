@@ -159,16 +159,15 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
 
   const acceptVideoFile = async (file: File) => {
     setErrorMsg(null);
-    if (!file.type.startsWith('video/')) {
+    const VIDEO_EXT_RE = /\.(mp4|m4v|webm|mov|qt|ogv|ogg|mkv|avi|flv|f4v|wmv|asf|vob|3gp|3g2|ts|mts|m2ts|mpeg|mpg|divx|rm|rmvb|hevc|h265|h264)$/i;
+    const isVideo =
+      file.type.startsWith('video/') || VIDEO_EXT_RE.test(file.name || '');
+    if (!isVideo) {
       setErrorMsg(
         isBn
-          ? 'অনুগ্রহ করে একটি বৈধ ভিডিও ফাইল (MP4, WebM, MOV) নির্বাচন করুন।'
-          : 'Please choose a valid video file (MP4, WebM, or MOV).'
+          ? 'অনুগ্রহ করে একটি বৈধ ভিডিও ফাইল (MP4, MKV, AVI, MOV, WebM, FLV, WMV, 3GP…) নির্বাচন করুন।'
+          : 'Please choose a valid video file (MP4, MKV, AVI, MOV, WebM, FLV, WMV, 3GP…).'
       );
-      return;
-    }
-    if (file.size > 1024 * 1024 * 1024) {
-      setErrorMsg(isBn ? 'ভিডিও ফাইল সর্বোচ্চ ১ GB (1024 MB) হতে পারে।' : 'Video file must be under 1 GB (1024 MB).');
       return;
     }
 
@@ -307,7 +306,7 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
       <input
         ref={fileInputRef}
         type="file"
-        accept="video/mp4,video/webm,video/quicktime,video/ogg"
+        accept="video/*,.mkv,.avi,.mov,.flv,.wmv,.3gp,.3g2,.ts,.mts,.m2ts,.m4v,.mpeg,.mpg,.vob,.ogv,.ogg,.f4v,.divx,.rm,.rmvb"
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];

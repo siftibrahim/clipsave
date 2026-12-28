@@ -26,6 +26,7 @@ import {
   Search,
   Share2,
   ShieldAlert,
+  ShieldCheck,
   Sun,
   Trash2,
   Users,
@@ -50,7 +51,7 @@ import { ChannelSupportChatModal } from '../components/ChannelSupportChatModal';
 import { VerificationGate } from '../components/VerificationGate';
 import { VideoCard } from '../components/VideoCard';
 import { mapChannelDoc, mapVideoDoc, tsToMs, useApp } from '../context/AppContext';
-import { db } from '../lib/firebase';
+import { BOOTSTRAPPED_ADMIN_EMAIL, db } from '../lib/firebase';
 import { formatCompactNumber, formatRelativeTime } from '../lib/format';
 import { uploadMediaFile } from '../lib/storage';
 import { fetchServerChannelSubStats } from '../lib/socialApi';
@@ -74,6 +75,8 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
     user,
     profile,
     isAdmin,
+    isFirebaseAdmin,
+    superAdminSession,
     phoneVerified,
     subscriptions,
     isSubscribed,
@@ -133,6 +136,19 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
   const [posting, setPosting] = useState(false);
 
   const isOwner = Boolean(user && user.uid === channelUid);
+  const isSuperAdminOwner = Boolean(
+    isOwner &&
+    user &&
+    isAdmin &&
+    (
+      Boolean(superAdminSession && superAdminSession.expiresAt > Date.now()) ||
+      (
+        isFirebaseAdmin &&
+        user.emailVerified &&
+        (user.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
+      )
+    )
+  );
   const isVerifiedOwner = Boolean(
     isOwner &&
     channel &&
@@ -999,6 +1015,21 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
                       {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
                       <span>{theme === 'dark' ? tr('lightMode') : tr('darkMode')}</span>
                     </button>
+                    {isSuperAdminOwner && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onNavigate('/admin');
+                        }}
+                        className="w-full px-4 py-2.5 flex items-center gap-3 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-left text-neutral-900 dark:text-neutral-100 font-semibold cursor-pointer border-t border-neutral-100 dark:border-neutral-800"
+                      >
+                        <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                        <span className="flex-1 truncate">
+                          {lang === 'bn' ? 'সুপার অ্যাডমিন প্যানেল' : 'Super Admin Panel'}
+                        </span>
+                      </button>
+                    )}
                     {isVerifiedOwner && (
                       <button
                         type="button"
@@ -1006,7 +1037,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
                           setMenuOpen(false);
                           setSupportOpen(true);
                         }}
-                        className="w-full px-4 py-2.5 flex items-center gap-3 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-left text-[#0084FF] font-medium cursor-pointer border-t border-neutral-100 dark:border-neutral-800"
+                        className={`w-full px-4 py-2.5 flex items-center gap-3 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-left text-[#0084FF] font-medium cursor-pointer ${
+                          isSuperAdminOwner ? '' : 'border-t border-neutral-100 dark:border-neutral-800'
+                        }`}
                       >
                         <MessageCircle className="w-4 h-4 shrink-0" />
                         <span className="flex-1 truncate">{lang === 'bn' ? 'সাপোর্ট' : 'Support'}</span>
@@ -1026,7 +1059,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
                           onNavigate('/');
                         }}
                         className={`w-full px-4 py-2.5 flex items-center gap-3 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-left text-rose-600 cursor-pointer ${
-                          isVerifiedOwner ? '' : 'border-t border-neutral-100 dark:border-neutral-800'
+                          isVerifiedOwner || isSuperAdminOwner ? '' : 'border-t border-neutral-100 dark:border-neutral-800'
                         }`}
                       >
                         <LogOut className="w-4 h-4" />

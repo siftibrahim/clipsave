@@ -83,7 +83,7 @@
         "scheduledAt": { "type": "string", "maxLength": 40 },
         "durationSec": { "type": "number" },
         "fileSizeBytes": { "type": "number" },
-        "mimeType": { "type": "string", "enum": ["video/mp4", "video/webm", "video/quicktime", "video/ogg"] },
+        "mimeType": { "type": "string", "maxLength": 100, "pattern": "^(video/[a-zA-Z0-9.+-]+|application/octet-stream)$" },
         "visibility": { "type": "string", "enum": ["public", "unlisted", "private"] },
         "allowDownload": { "type": "boolean" },
         "views": { "type": "number" },

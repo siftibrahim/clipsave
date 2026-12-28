@@ -14,7 +14,7 @@ export type VideoCategory =
   | 'movies';
 
 export type VideoVisibility = 'public' | 'unlisted' | 'private';
-export type VideoMimeType = 'video/mp4' | 'video/webm' | 'video/quicktime' | 'video/ogg';
+export type VideoMimeType = 'video/mp4' | 'video/webm' | 'video/quicktime' | 'video/ogg' | (string & {});
 export type NotifyMode = 'all' | 'personalized' | 'none';
 export type LiveStreamStatus = 'live' | 'scheduled' | 'ended';
 export type UploadKind = 'video' | 'thumbnail' | 'avatar' | 'banner' | 'subtitle' | 'postImage';

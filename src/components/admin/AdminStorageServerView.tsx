@@ -1,5 +1,16 @@
 import React, { useState } from 'react';
-import { Cpu, HardDrive, RefreshCw, Server, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Copy,
+  Cpu,
+  HardDrive,
+  RefreshCw,
+  Server,
+  Trash2,
+  Zap,
+} from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { formatBytes } from '../../lib/format';
 import { adminApi, type ServerHealthPayload, type ServerPlatformState } from '../../lib/adminApi';
@@ -15,7 +26,21 @@ import {
   StatusText,
   ToggleSwitch,
 } from './adminUi';
-import { deleteStoredFile } from '../../lib/storage';
+import { deleteStoredFile, runR2CorsDiagnostic } from '../../lib/storage';
+
+const R2_CORS_POLICY_JSON = JSON.stringify(
+  [
+    {
+      AllowedOrigins: ['*'],
+      AllowedMethods: ['GET', 'PUT', 'HEAD'],
+      AllowedHeaders: ['*'],
+      ExposeHeaders: ['ETag'],
+      MaxAgeSeconds: 3600,
+    },
+  ],
+  null,
+  2
+);
 
 interface Props extends AdminCommonProps {
   overview: AdminOverviewData | null;
@@ -44,7 +69,7 @@ export const AdminStorageServerView: React.FC<Props> = ({
   onAuditLogged,
 }) => {
   const st = platformState?.storage || {
-    maxVideoMb: 250,
+    maxVideoMb: 102400,
     maxImageMb: 10,
     storageProvider: 'local-disk' as const,
     cdnEnabled: false,
@@ -55,6 +80,15 @@ export const AdminStorageServerView: React.FC<Props> = ({
   const [provider, setProvider] = useState<'local-disk' | 'r2'>(st.storageProvider);
   const [cdnEnabled, setCdnEnabled] = useState(st.cdnEnabled);
   const [saving, setSaving] = useState(false);
+  const [testingR2, setTestingR2] = useState(false);
+  const [copiedCors, setCopiedCors] = useState(false);
+  const [r2Diag, setR2Diag] = useState<{
+    ok: boolean;
+    r2Configured: boolean;
+    latencyMs?: number;
+    etagExposed?: boolean;
+    message: string;
+  } | null>(null);
   const [fileToDelete, setFileToDelete] = useState<{ kind: 'video' | 'thumbnail' | 'subtitle'; fileId: string; title: string } | null>(null);
 
   const canManage = can('settings', 'manage');
@@ -80,7 +114,10 @@ export const AdminStorageServerView: React.FC<Props> = ({
           method: 'PATCH',
           body: {
             storage: {
-              maxVideoMb: Math.max(10, Math.min(4096, Number(maxVideoMb) || 250)),
+              maxVideoMb:
+                Number(maxVideoMb) <= 0
+                  ? 0
+                  : Math.max(10, Math.min(102400, Number(maxVideoMb) || 102400)),
               maxImageMb: Math.max(1, Math.min(50, Number(maxImageMb) || 10)),
               storageProvider: provider,
               cdnEnabled,
@@ -96,6 +133,32 @@ export const AdminStorageServerView: React.FC<Props> = ({
       notify(err instanceof Error ? err.message : 'Save failed', 'error');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleTestR2 = async () => {
+    setTestingR2(true);
+    try {
+      const result = await runR2CorsDiagnostic(adminToken);
+      setR2Diag(result);
+      notify(result.ok ? 'Direct R2 upload is working!' : 'R2 direct upload needs CORS fix', result.ok ? 'success' : 'error');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'R2 diagnostic failed';
+      setR2Diag({ ok: false, r2Configured: Boolean(overview?.r2Configured), message: msg });
+      notify(msg, 'error');
+    } finally {
+      setTestingR2(false);
+    }
+  };
+
+  const handleCopyCors = async () => {
+    try {
+      await navigator.clipboard.writeText(R2_CORS_POLICY_JSON);
+      setCopiedCors(true);
+      notify('R2 CORS JSON copied to clipboard', 'success');
+      window.setTimeout(() => setCopiedCors(false), 2000);
+    } catch {
+      notify('Copy failed — please select and copy the JSON manually', 'error');
     }
   };
 
@@ -181,13 +244,97 @@ export const AdminStorageServerView: React.FC<Props> = ({
         </div>
       </div>
 
+      {/* Cloudflare R2 Direct Speed & CORS Diagnostic */}
+      <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold flex items-center gap-2">
+              <Zap className="w-4 h-4 text-amber-500" />
+              {lang === 'bn'
+                ? 'Cloudflare R2 ডিরেক্ট আপলোড স্পিড ও CORS ডায়াগনস্টিক'
+                : 'Cloudflare R2 Direct Speed & CORS Diagnostic'}
+            </h3>
+            <p className="text-xs text-neutral-500 mt-1">
+              {lang === 'bn'
+                ? 'বড় ও ছোট ভিডিও সরাসরি ব্রাউজার থেকে হাই-স্পিডে R2-তে আপলোড হচ্ছে কিনা টেস্ট করুন। CORS ব্লক থাকলে আপলোড স্লো হয়ে সার্ভার রিলেতে যায়।'
+                : 'Verify that browsers can PUT directly to Cloudflare R2 at full speed. Without CORS, uploads fall back to the slower server relay.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={testingR2}
+            onClick={() => void handleTestR2()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900 hover:opacity-90 disabled:opacity-50"
+          >
+            <Zap className={`w-3.5 h-3.5 ${testingR2 ? 'animate-pulse' : ''}`} />
+            {testingR2 ? 'Testing R2…' : 'Test Direct R2 Upload'}
+          </button>
+        </div>
+
+        {r2Diag && (
+          <div
+            className={`rounded-lg border p-3 text-xs flex items-start gap-2.5 ${
+              r2Diag.ok
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
+                : 'border-rose-500/30 bg-rose-500/10 text-rose-800 dark:text-rose-300'
+            }`}
+          >
+            {r2Diag.ok ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            )}
+            <div className="space-y-1">
+              <div className="font-medium">{r2Diag.message}</div>
+              <div className="font-mono opacity-80">
+                R2 Configured: {r2Diag.r2Configured ? 'Yes' : 'No'}
+                {typeof r2Diag.latencyMs === 'number' ? ` · Latency: ${r2Diag.latencyMs}ms` : ''}
+                {typeof r2Diag.etagExposed === 'boolean'
+                  ? ` · ETag Header: ${r2Diag.etagExposed ? 'Exposed' : 'Hidden'}`
+                  : ''}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs text-neutral-600 dark:text-neutral-400">
+              {lang === 'bn'
+                ? 'Cloudflare Dashboard → R2 → clipsave-media → Settings → CORS Policy-তে এটি পেস্ট করুন:'
+                : 'Paste into Cloudflare Dashboard → R2 → clipsave-media → Settings → CORS Policy:'}
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleCopyCors()}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+            >
+              {copiedCors ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedCors ? 'Copied!' : 'Copy CORS JSON'}
+            </button>
+          </div>
+          <pre className="rounded-lg bg-neutral-950 text-neutral-100 p-3 text-[11px] font-mono overflow-x-auto leading-relaxed">
+            {R2_CORS_POLICY_JSON}
+          </pre>
+        </div>
+      </div>
+
       {/* Upload & Provider Config */}
       <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] p-5 space-y-4">
         <h3 className="text-sm font-semibold">Upload Limits & Storage Provider</h3>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
-            <label className="block text-xs text-neutral-500 mb-1">Max Video Size (MB)</label>
-            <input type="number" value={maxVideoMb} onChange={(e) => setMaxVideoMb(e.target.value)} className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-neutral-300 dark:border-neutral-700 bg-transparent" />
+            <label className="block text-xs text-neutral-500 mb-1">
+              {lang === 'bn' ? 'সর্বোচ্চ ভিডিও সাইজ (MB · 0 = আনলিমিটেড)' : 'Max Video Size (MB · 0 = Unlimited)'}
+            </label>
+            <input
+              type="number"
+              min={0}
+              max={102400}
+              value={maxVideoMb}
+              onChange={(e) => setMaxVideoMb(e.target.value)}
+              className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-neutral-300 dark:border-neutral-700 bg-transparent"
+            />
           </div>
           <div>
             <label className="block text-xs text-neutral-500 mb-1">Max Image Size (MB)</label>

@@ -36,6 +36,12 @@ export const BackgroundUploadBanner: React.FC<BackgroundUploadBannerProps> = ({
         const isDone = job.status === 'done';
         const isError = job.status === 'error';
         const speedLabel = job.speedBps > 0 ? `${formatBytes(job.speedBps)}/s` : '';
+        const etaLabel =
+          job.etaSec && job.etaSec > 0
+            ? job.etaSec >= 60
+              ? `~${Math.ceil(job.etaSec / 60)}m`
+              : `~${job.etaSec}s`
+            : '';
 
         return (
           <div
@@ -85,14 +91,22 @@ export const BackgroundUploadBanner: React.FC<BackgroundUploadBannerProps> = ({
                       style={{ width: `${job.progressPct}%` }}
                     />
                   </div>
-                  <div className="mt-1 flex items-center justify-between text-[10px] text-neutral-500 dark:text-neutral-400 font-mono tabular-nums">
+                  <div className="mt-1 flex items-center justify-between gap-1 text-[10px] text-neutral-500 dark:text-neutral-400 font-mono tabular-nums">
                     <span className="truncate font-sans">
                       {job.status === 'processing'
                         ? job.stage
                         : `${formatBytes(job.loadedBytes)} / ${formatBytes(job.totalBytes)}`}
                     </span>
-                    {speedLabel && <span className="shrink-0 ml-1">{speedLabel}</span>}
+                    <span className="shrink-0 ml-1 inline-flex items-center gap-1">
+                      {speedLabel && <span>{speedLabel}</span>}
+                      {etaLabel && <span className="text-neutral-400">· {etaLabel}</span>}
+                    </span>
                   </div>
+                  {job.warning && (
+                    <p className="mt-0.5 text-[10px] text-amber-600 dark:text-amber-400 truncate">
+                      {isBn ? 'সার্ভার রিলে চলছে — দ্রুত আপলোডে R2 CORS চালু করুন' : job.warning}
+                    </p>
+                  )}
                 </>
               ) : isDone ? (
                 <div className="mt-1 flex items-center justify-between gap-2">

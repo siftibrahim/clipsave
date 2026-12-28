@@ -123,8 +123,8 @@ service cloud.firestore {
         && (!('isShort' in data) || data.isShort is bool)
         && (!('scheduledAt' in data) || (data.scheduledAt is string && data.scheduledAt.size() <= 40))
         && data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 86400
-        && data.fileSizeBytes is number && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 1073741824
-        && data.mimeType in ['video/mp4', 'video/webm', 'video/quicktime', 'video/ogg']
+        && data.fileSizeBytes is number && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 1099511627776
+        && data.mimeType is string && data.mimeType.size() >= 6 && data.mimeType.size() <= 100 && (data.mimeType.matches('^video/[a-zA-Z0-9.+-]+$') || data.mimeType == 'application/octet-stream')
         && data.visibility in ['public', 'unlisted', 'private']
         && data.allowDownload is bool
         && data.views is number && data.views >= 0 && data.views <= 10000000000

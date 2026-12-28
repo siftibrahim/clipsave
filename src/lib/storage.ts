@@ -6,6 +6,30 @@ export interface UploadProgress {
   total: number;
   percent: number;
   speedBps: number;
+  etaSec?: number;
+  uploadRoute?: 'r2-parallel' | 'r2-direct' | 'server-relay';
+  warning?: string;
+}
+
+const STALL_TIMEOUT_MS = 25_000;
+
+function createSpeedMeter(total: number) {
+  let lastBytes = 0;
+  let lastTime = Date.now();
+  let emaSpeed = 0;
+  return (loaded: number): { speedBps: number; etaSec: number } => {
+    const now = Date.now();
+    const dt = (now - lastTime) / 1000;
+    if (dt >= 0.25) {
+      const inst = Math.max(0, (loaded - lastBytes) / dt);
+      emaSpeed = emaSpeed > 0 ? emaSpeed * 0.65 + inst * 0.35 : inst;
+      lastBytes = loaded;
+      lastTime = now;
+    }
+    const remaining = Math.max(0, total - loaded);
+    const etaSec = emaSpeed > 1024 ? Math.ceil(remaining / emaSpeed) : 0;
+    return { speedBps: emaSpeed, etaSec };
+  };
 }
 
 let r2EnabledCache: { value: boolean; checkedAt: number } | null = null;
@@ -58,49 +82,81 @@ async function uploadDirectToR2(
     throw new Error(presignData.error || `Failed to prepare R2 upload (HTTP ${presignResp.status})`);
   }
 
-  await new Promise<void>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('PUT', presignData.uploadUrl!, true);
-    xhr.setRequestHeader('Content-Type', presignData.mimeType!);
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    if (signal?.aborted) throw new Error('Upload cancelled.');
+    try {
+      const meter = createSpeedMeter(file.size);
+      await new Promise<void>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('PUT', presignData.uploadUrl!, true);
+        xhr.setRequestHeader('Content-Type', presignData.mimeType!);
 
-    const startedAt = Date.now();
-    xhr.upload.onprogress = (evt) => {
-      if (!evt.lengthComputable || !onProgress) return;
-      const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000);
-      onProgress({
-        loaded: evt.loaded,
-        total: evt.total,
-        percent: Math.min(99, Math.round((evt.loaded / evt.total) * 100)),
-        speedBps: evt.loaded / elapsedSec,
+        let lastActivity = Date.now();
+        const stallTimer = window.setInterval(() => {
+          if (Date.now() - lastActivity > STALL_TIMEOUT_MS) {
+            window.clearInterval(stallTimer);
+            xhr.abort();
+            reject(new Error('Upload stalled (no data sent for 25s).'));
+          }
+        }, 2000);
+
+        xhr.upload.onprogress = (evt) => {
+          lastActivity = Date.now();
+          if (!evt.lengthComputable || !onProgress) return;
+          const { speedBps, etaSec } = meter(evt.loaded);
+          onProgress({
+            loaded: evt.loaded,
+            total: evt.total,
+            percent: Math.min(99, Math.round((evt.loaded / evt.total) * 100)),
+            speedBps,
+            etaSec,
+            uploadRoute: 'r2-direct',
+          });
+        };
+
+        const onAbort = () => {
+          window.clearInterval(stallTimer);
+          xhr.abort();
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        const cleanup = () => {
+          window.clearInterval(stallTimer);
+          signal?.removeEventListener('abort', onAbort);
+        };
+
+        xhr.onload = () => {
+          cleanup();
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve();
+          } else {
+            reject(new Error(`Cloudflare R2 upload failed (HTTP ${xhr.status}). Check R2 CORS settings.`));
+          }
+        };
+        xhr.onerror = () => {
+          cleanup();
+          reject(new Error('Network or CORS error uploading directly to Cloudflare R2.'));
+        };
+        xhr.onabort = () => {
+          cleanup();
+          if (signal?.aborted) reject(new Error('Upload cancelled.'));
+        };
+        xhr.send(file);
       });
-    };
-
-    if (signal?.aborted) {
-      reject(new Error('Upload cancelled.'));
-      return;
-    }
-    const onAbort = () => xhr.abort();
-    signal?.addEventListener('abort', onAbort, { once: true });
-    const cleanupAbort = () => signal?.removeEventListener('abort', onAbort);
-
-    xhr.onload = () => {
-      cleanupAbort();
-      if (xhr.status >= 200 && xhr.status < 300) {
-        resolve();
-      } else {
-        reject(new Error(`Cloudflare R2 upload failed (HTTP ${xhr.status}). Check R2 CORS settings.`));
+      lastErr = null;
+      break;
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : '';
+      // Do not waste time retrying pure CORS rejection — fail over immediately
+      if (/CORS/i.test(msg)) break;
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 400));
       }
-    };
-    xhr.onerror = () => {
-      cleanupAbort();
-      reject(new Error('Network or CORS error uploading directly to Cloudflare R2.'));
-    };
-    xhr.onabort = () => {
-      cleanupAbort();
-      reject(new Error('Upload cancelled.'));
-    };
-    xhr.send(file);
-  });
+    }
+  }
+  if (lastErr) throw lastErr;
 
   const completeResp = await fetch('/api/storage/r2/complete', {
     method: 'POST',
@@ -114,7 +170,7 @@ async function uploadDirectToR2(
   if (!completeResp.ok || !result.fileId || !result.url) {
     throw new Error(result.error || `Failed to finalize R2 upload (HTTP ${completeResp.status})`);
   }
-  onProgress?.({ loaded: file.size, total: file.size, percent: 100, speedBps: 0 });
+  onProgress?.({ loaded: file.size, total: file.size, percent: 100, speedBps: 0, etaSec: 0, uploadRoute: 'r2-direct' });
   return result;
 }
 
@@ -164,21 +220,23 @@ async function uploadMultipartToR2(
   const partDescriptors = initData.parts;
   const loadedByPart = new Array<number>(partDescriptors.length).fill(0);
   const completedParts: { partNumber: number; etag: string }[] = [];
-  const startedAt = Date.now();
+  const meter = createSpeedMeter(file.size);
   let lastEmitAt = 0;
 
   const emitProgress = (force = false) => {
     if (!onProgress) return;
     const now = Date.now();
-    if (!force && now - lastEmitAt < 120) return;
+    if (!force && now - lastEmitAt < 140) return;
     lastEmitAt = now;
     const loaded = loadedByPart.reduce((sum, n) => sum + n, 0);
-    const elapsedSec = Math.max(0.15, (now - startedAt) / 1000);
+    const { speedBps, etaSec } = meter(loaded);
     onProgress({
       loaded,
       total: file.size,
       percent: Math.min(99, Math.round((loaded / Math.max(1, file.size)) * 100)),
-      speedBps: loaded / elapsedSec,
+      speedBps,
+      etaSec,
+      uploadRoute: 'r2-parallel',
     });
   };
 
@@ -206,15 +264,31 @@ async function uploadMultipartToR2(
         const etag = await new Promise<string>((resolve, reject) => {
           const xhr = new XMLHttpRequest();
           xhr.open('PUT', desc.uploadUrl, true);
+          let lastActivity = Date.now();
+          const stallTimer = window.setInterval(() => {
+            if (Date.now() - lastActivity > STALL_TIMEOUT_MS) {
+              window.clearInterval(stallTimer);
+              xhr.abort();
+              reject(new Error(`Part ${desc.partNumber} stalled.`));
+            }
+          }, 2000);
+
           xhr.upload.onprogress = (evt) => {
+            lastActivity = Date.now();
             if (!evt.lengthComputable) return;
             loadedByPart[idx] = Math.min(chunkBlob.size, evt.loaded);
             emitProgress();
           };
 
-          const onAbort = () => xhr.abort();
+          const onAbort = () => {
+            window.clearInterval(stallTimer);
+            xhr.abort();
+          };
           signal?.addEventListener('abort', onAbort, { once: true });
-          const cleanup = () => signal?.removeEventListener('abort', onAbort);
+          const cleanup = () => {
+            window.clearInterval(stallTimer);
+            signal?.removeEventListener('abort', onAbort);
+          };
 
           xhr.onload = () => {
             cleanup();
@@ -233,7 +307,7 @@ async function uploadMultipartToR2(
           };
           xhr.onabort = () => {
             cleanup();
-            reject(new Error('Upload cancelled.'));
+            if (signal?.aborted) reject(new Error('Upload cancelled.'));
           };
           xhr.send(chunkBlob);
         });
@@ -243,6 +317,8 @@ async function uploadMultipartToR2(
         if (signal?.aborted) throw err;
         lastErr = err;
         loadedByPart[idx] = 0;
+        const msg = err instanceof Error ? err.message : '';
+        if (/CORS/i.test(msg)) break;
         if (attempt < MULTIPART_MAX_RETRIES) {
           await new Promise((r) => setTimeout(r, 400 * attempt));
         }
@@ -286,7 +362,7 @@ async function uploadMultipartToR2(
     abortOnServer();
     throw new Error(result.error || `Failed to finalize multipart R2 upload (HTTP ${completeResp.status})`);
   }
-  onProgress?.({ loaded: file.size, total: file.size, percent: 100, speedBps: 0 });
+  onProgress?.({ loaded: file.size, total: file.size, percent: 100, speedBps: 0, etaSec: 0, uploadRoute: 'r2-parallel' });
   return result;
 }
 
@@ -309,31 +385,48 @@ export async function uploadMediaFile(
   // Fast path: Direct browser-to-Cloudflare R2 upload!
   // For files >= 8 MB, upload 4 chunks in parallel via R2 Multipart (3x–5x faster on mobile!).
   // Automatically falls back to single PUT, then server-side R2 streaming upload if CORS/network blocks.
+  let fallbackWarning = '';
   if (kind !== 'subtitle' && (await isR2Enabled())) {
+    const exceedsSinglePutLimit = file.size > 4.5 * 1024 * 1024 * 1024;
     if (kind === 'video' && file.size >= MULTIPART_THRESHOLD_BYTES) {
       try {
         return await uploadMultipartToR2(file, kind, filename, idToken, onProgress, signal);
       } catch (err) {
         if (signal?.aborted) throw err;
         const msg = err instanceof Error ? err.message : '';
-        if (!/CORS|Network|multipart|part|R2/i.test(msg)) {
+        if (exceedsSinglePutLimit) {
+          throw new Error(
+            msg || 'Large video upload (>4.5 GB) requires direct Cloudflare R2 multipart access. Please enable R2 CORS.'
+          );
+        }
+        if (!/CORS|Network|multipart|part|R2|stalled/i.test(msg)) {
           throw err;
         }
-        onProgress?.({ loaded: 0, total: file.size, percent: 0, speedBps: 0 });
+        onProgress?.({ loaded: 0, total: file.size, percent: 0, speedBps: 0, uploadRoute: 'r2-direct' });
       }
     }
-    try {
-      return await uploadDirectToR2(file, kind, filename, idToken, onProgress, signal);
-    } catch (err) {
-      if (signal?.aborted) throw err;
-      const msg = err instanceof Error ? err.message : '';
-      const isDirectR2NetworkOrCors =
-        /CORS|Network|R2 upload failed/i.test(msg);
-      if (!isDirectR2NetworkOrCors) {
-        throw err;
+    if (!exceedsSinglePutLimit) {
+      try {
+        return await uploadDirectToR2(file, kind, filename, idToken, onProgress, signal);
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        const msg = err instanceof Error ? err.message : '';
+        const isDirectR2NetworkOrCors =
+          /CORS|Network|R2 upload failed|stalled/i.test(msg);
+        if (!isDirectR2NetworkOrCors) {
+          throw err;
+        }
+        fallbackWarning = 'R2 direct blocked (check CORS) — relaying via server';
+        // Reset progress cleanly before streaming through ClipSave server into R2
+        onProgress?.({
+          loaded: 0,
+          total: file.size,
+          percent: 0,
+          speedBps: 0,
+          uploadRoute: 'server-relay',
+          warning: fallbackWarning,
+        });
       }
-      // Reset progress cleanly before streaming through ClipSave server into R2
-      onProgress?.({ loaded: 0, total: file.size, percent: 0, speedBps: 0 });
     }
   }
 
@@ -346,31 +439,52 @@ export async function uploadMediaFile(
       xhr.setRequestHeader('Content-Type', file.type);
     }
 
-    const startedAt = Date.now();
+    const meter = createSpeedMeter(file.size);
+    let lastActivity = Date.now();
+    const stallTimer = window.setInterval(() => {
+      if (Date.now() - lastActivity > STALL_TIMEOUT_MS * 1.4) {
+        window.clearInterval(stallTimer);
+        xhr.abort();
+        reject(new Error('Upload stalled on server relay. Check internet or enable Cloudflare R2 CORS.'));
+      }
+    }, 2500);
+
     xhr.upload.onprogress = (evt) => {
+      lastActivity = Date.now();
       if (!evt.lengthComputable || !onProgress) return;
-      const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000);
+      const { speedBps, etaSec } = meter(evt.loaded);
       onProgress({
         loaded: evt.loaded,
         total: evt.total,
-        percent: Math.min(100, Math.round((evt.loaded / evt.total) * 100)),
-        speedBps: evt.loaded / elapsedSec,
+        percent: Math.min(99, Math.round((evt.loaded / evt.total) * 100)),
+        speedBps,
+        etaSec,
+        uploadRoute: 'server-relay',
+        warning: fallbackWarning || undefined,
       });
     };
 
     if (signal?.aborted) {
+      window.clearInterval(stallTimer);
       reject(new Error('Upload cancelled.'));
       return;
     }
-    const onAbort = () => xhr.abort();
+    const onAbort = () => {
+      window.clearInterval(stallTimer);
+      xhr.abort();
+    };
     signal?.addEventListener('abort', onAbort, { once: true });
-    const cleanupAbort = () => signal?.removeEventListener('abort', onAbort);
+    const cleanupAbort = () => {
+      window.clearInterval(stallTimer);
+      signal?.removeEventListener('abort', onAbort);
+    };
 
     xhr.onload = () => {
       cleanupAbort();
       try {
         const data = JSON.parse(xhr.responseText || '{}') as UploadResult & { error?: string };
         if (xhr.status >= 200 && xhr.status < 300 && data.fileId && data.url) {
+          onProgress?.({ loaded: file.size, total: file.size, percent: 100, speedBps: 0, etaSec: 0, uploadRoute: 'server-relay' });
           resolve(data);
         } else {
           reject(new Error(data.error || `Upload failed (HTTP ${xhr.status})`));
@@ -386,9 +500,85 @@ export async function uploadMediaFile(
     };
     xhr.onabort = () => {
       cleanupAbort();
-      reject(new Error('Upload cancelled.'));
+      if (signal?.aborted) reject(new Error('Upload cancelled.'));
     };
     xhr.send(file);
+  });
+}
+
+export async function runR2CorsDiagnostic(superAdminToken?: string): Promise<{
+  ok: boolean;
+  r2Configured: boolean;
+  latencyMs?: number;
+  etagExposed?: boolean;
+  message: string;
+}> {
+  let token = superAdminToken || '';
+  if (!token && auth.currentUser) {
+    token = await auth.currentUser.getIdToken();
+  }
+  const initResp = await fetch('/api/storage/r2/diag-presign', {
+    method: 'POST',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  const initData = (await initResp.json().catch(() => ({}))) as {
+    r2Configured?: boolean;
+    uploadUrl?: string;
+    key?: string;
+    error?: string;
+  };
+  if (!initResp.ok) {
+    return {
+      ok: false,
+      r2Configured: Boolean(initData.r2Configured),
+      message: initData.error || `Diagnostic init failed (HTTP ${initResp.status})`,
+    };
+  }
+  if (!initData.uploadUrl) {
+    return { ok: false, r2Configured: false, message: 'Cloudflare R2 is not configured on this server.' };
+  }
+
+  const startedAt = Date.now();
+  return new Promise((resolve) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', initData.uploadUrl!, true);
+    xhr.setRequestHeader('Content-Type', 'text/plain');
+    xhr.timeout = 12_000;
+    xhr.onload = () => {
+      const latencyMs = Date.now() - startedAt;
+      if (xhr.status >= 200 && xhr.status < 300) {
+        const etag = xhr.getResponseHeader('ETag') || xhr.getResponseHeader('etag');
+        resolve({
+          ok: true,
+          r2Configured: true,
+          latencyMs,
+          etagExposed: Boolean(etag),
+          message: `Direct browser-to-R2 upload OK (${latencyMs}ms)${etag ? ' · ETag exposed' : ' · Add ExposeHeaders:["ETag"] for peak multipart speed'}`,
+        });
+      } else {
+        resolve({
+          ok: false,
+          r2Configured: true,
+          latencyMs,
+          message: `Cloudflare R2 rejected test PUT (HTTP ${xhr.status}). Check R2 bucket CORS policy & API token write permissions.`,
+        });
+      }
+    };
+    xhr.onerror = () => {
+      resolve({
+        ok: false,
+        r2Configured: true,
+        message: 'CORS blocked direct upload to Cloudflare R2! Copy the CORS JSON below and paste it into Cloudflare R2 → Bucket → Settings → CORS Policy.',
+      });
+    };
+    xhr.ontimeout = () => {
+      resolve({
+        ok: false,
+        r2Configured: true,
+        message: 'Timed out contacting Cloudflare R2 endpoint.',
+      });
+    };
+    xhr.send('clipsave-r2-diag-ok');
   });
 }
 

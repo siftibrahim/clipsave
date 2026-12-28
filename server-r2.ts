@@ -27,10 +27,26 @@ const FOLDER_BY_KIND: Record<R2MediaKind, string> = {
 const ALLOWED_EXTENSIONS: Record<R2MediaKind, Record<string, string>> = {
   video: {
     'video/mp4': 'mp4',
+    'video/x-m4v': 'm4v',
     'video/webm': 'webm',
     'video/quicktime': 'mov',
     'video/ogg': 'ogv',
-    'video/x-m4v': 'mp4',
+    'video/x-matroska': 'mkv',
+    'video/matroska': 'mkv',
+    'video/x-msvideo': 'avi',
+    'video/avi': 'avi',
+    'video/msvideo': 'avi',
+    'video/x-flv': 'flv',
+    'video/x-f4v': 'f4v',
+    'video/x-ms-wmv': 'wmv',
+    'video/x-ms-asf': 'asf',
+    'video/x-ms-vob': 'vob',
+    'video/3gpp': '3gp',
+    'video/3gpp2': '3g2',
+    'video/mp2t': 'ts',
+    'video/mpeg': 'mpeg',
+    'video/x-mpeg': 'mpeg',
+    'video/divx': 'divx',
   },
   thumbnail: {
     'image/jpeg': 'jpg',
@@ -56,6 +72,36 @@ const ALLOWED_EXTENSIONS: Record<R2MediaKind, Record<string, string>> = {
     'text/vtt': 'vtt',
     'text/vtt; charset=utf-8': 'vtt',
   },
+};
+
+const VIDEO_EXT_TO_MIME: Record<string, string> = {
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  qt: 'video/quicktime',
+  ogv: 'video/ogg',
+  ogg: 'video/ogg',
+  mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo',
+  flv: 'video/x-flv',
+  f4v: 'video/x-f4v',
+  wmv: 'video/x-ms-wmv',
+  asf: 'video/x-ms-asf',
+  vob: 'video/x-ms-vob',
+  '3gp': 'video/3gpp',
+  '3g2': 'video/3gpp2',
+  ts: 'video/mp2t',
+  mts: 'video/mp2t',
+  m2ts: 'video/mp2t',
+  mpeg: 'video/mpeg',
+  mpg: 'video/mpeg',
+  divx: 'video/divx',
+  rm: 'video/x-pn-realvideo',
+  rmvb: 'video/x-pn-realvideo',
+  hevc: 'video/mp4',
+  h265: 'video/mp4',
+  h264: 'video/mp4',
 };
 
 function sanitizePublicBaseUrl(raw: string): string {
@@ -126,14 +172,30 @@ export function createR2Storage() {
       };
     }
 
-    // Fallback check by safe filename extension (mobile browsers sometimes omit Blob.type)
-    const lowerName = String(rawFilename || '').toLowerCase();
+    const lowerName = String(rawFilename || '').toLowerCase().trim();
+    const dotIdx = lowerName.lastIndexOf('.');
+    const fileExt = dotIdx >= 0 ? lowerName.slice(dotIdx + 1).replace(/[^a-z0-9]/g, '') : '';
+
     if (kind === 'video') {
-      if (lowerName.endsWith('.mp4') || lowerName.endsWith('.m4v')) return { mimeType: 'video/mp4', ext: 'mp4' };
-      if (lowerName.endsWith('.webm')) return { mimeType: 'video/webm', ext: 'webm' };
-      if (lowerName.endsWith('.mov')) return { mimeType: 'video/quicktime', ext: 'mov' };
-      if (lowerName.endsWith('.ogv') || lowerName.endsWith('.ogg')) return { mimeType: 'video/ogg', ext: 'ogv' };
-    } else if (kind === 'subtitle') {
+      // Allow known video extension even when mobile browser omits MIME type
+      if (fileExt && VIDEO_EXT_TO_MIME[fileExt]) {
+        return {
+          mimeType: normMime.startsWith('video/') ? normMime : VIDEO_EXT_TO_MIME[fileExt],
+          ext: fileExt === 'qt' ? 'mov' : fileExt,
+        };
+      }
+      // Allow any valid video/* MIME type safely
+      if (/^video\/[a-z0-9.+-]+$/.test(normMime)) {
+        const safeExt = fileExt && /^[a-z0-9]{2,6}$/.test(fileExt) ? fileExt : 'mp4';
+        const blocked = new Set(['html', 'htm', 'svg', 'js', 'mjs', 'cjs', 'php', 'exe', 'sh', 'bat', 'cmd', 'xml']);
+        if (!blocked.has(safeExt)) {
+          return { mimeType: normMime, ext: safeExt };
+        }
+      }
+      return null;
+    }
+
+    if (kind === 'subtitle') {
       if (lowerName.endsWith('.vtt')) return { mimeType: 'text/vtt; charset=utf-8', ext: 'vtt' };
     } else {
       if (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) return { mimeType: 'image/jpeg', ext: 'jpg' };

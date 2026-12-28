@@ -34,7 +34,7 @@ export interface BackgroundUploadJob {
   isShort: boolean;
   visibility: VideoVisibility;
   isDraft: boolean;
-  status: 'uploading' | 'processing' | 'done' | 'error' | 'cancelled';
+  status: 'uploading' | 'paused' | 'processing' | 'done' | 'error' | 'cancelled';
   stage: string;
   progressPct: number;
   loadedBytes: number;
@@ -43,6 +43,8 @@ export interface BackgroundUploadJob {
   etaSec?: number;
   uploadRoute?: 'r2-parallel' | 'r2-direct' | 'server-relay';
   warning?: string;
+  statusNote?: string;
+  canRetry?: boolean;
   safetyCheck: { state: UploadCheckState; note: string };
   copyrightCheck: { state: UploadCheckState; note: string };
   thumbPreviewUrl: string;
@@ -79,6 +81,7 @@ interface UploadContextValue {
   jobs: BackgroundUploadJob[];
   activeJobsCount: number;
   startBackgroundUpload: (input: StartBackgroundUploadInput) => string | null;
+  retryUpload: (jobId: string) => void;
   cancelUpload: (jobId: string) => void;
   dismissJob: (jobId: string) => void;
 }
@@ -92,9 +95,12 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [jobs, setJobs] = useState<BackgroundUploadJob[]>([]);
   const controllersRef = useRef<Map<string, AbortController>>(new Map());
   const thumbUrlsRef = useRef<Map<string, string>>(new Map());
+  const jobInputsRef = useRef<Map<string, StartBackgroundUploadInput>>(new Map());
 
   const activeJobsCount = useMemo(
-    () => jobs.filter((j) => j.status === 'uploading' || j.status === 'processing').length,
+    () =>
+      jobs.filter((j) => j.status === 'uploading' || j.status === 'paused' || j.status === 'processing')
+        .length,
     [jobs]
   );
 
@@ -164,6 +170,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       thumbUrlsRef.current.delete(jobId);
     }
     controllersRef.current.delete(jobId);
+    jobInputsRef.current.delete(jobId);
     setJobs((prev) => prev.filter((j) => j.id !== jobId));
   }, []);
 
@@ -173,9 +180,12 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (ctrl && !ctrl.signal.aborted) {
         ctrl.abort();
       }
+      jobInputsRef.current.delete(jobId);
       patchJob(jobId, (j) => ({
         ...j,
         status: 'cancelled',
+        canRetry: false,
+        statusNote: undefined,
         stage: isBn ? 'আপলোড বাতিল করা হয়েছে' : 'Upload cancelled',
         speedBps: 0,
       }));
@@ -190,6 +200,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const jobId = `upl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       const controller = new AbortController();
       controllersRef.current.set(jobId, controller);
+      jobInputsRef.current.set(jobId, input);
 
       let thumbPreviewUrl = '';
       if (input.baseThumb) {
@@ -269,20 +280,33 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             'video',
             input.videoFile.name,
             (p) => {
-              patchJob(jobId, (j) =>
-                j.status === 'cancelled'
-                  ? j
-                  : {
-                      ...j,
-                      progressPct: p.percent,
-                      loadedBytes: p.loaded,
-                      totalBytes: p.total,
-                      speedBps: p.speedBps,
-                      etaSec: p.etaSec,
-                      uploadRoute: p.uploadRoute || j.uploadRoute,
-                      warning: p.warning ?? j.warning,
-                    }
-              );
+              patchJob(jobId, (j) => {
+                if (j.status === 'cancelled' || j.status === 'done') return j;
+                const nextPct = p.percent >= 100 ? 100 : Math.max(j.progressPct, p.percent);
+                const nextLoaded = p.percent >= 100 ? p.total : Math.max(j.loadedBytes, p.loaded);
+                const isPaused = Boolean(p.paused);
+                const note = isPaused
+                  ? isBn
+                    ? 'ইন্টারনেট নেই — নেট ফিরলে নিজে থেকেই চালু হবে'
+                    : 'Waiting for internet — auto-resuming…'
+                  : p.retrying
+                    ? isBn
+                      ? 'নেট দুর্বল — আবার সংযোগ হচ্ছে…'
+                      : p.statusNote || 'Reconnecting…'
+                    : undefined;
+                return {
+                  ...j,
+                  status: isPaused ? 'paused' : 'uploading',
+                  progressPct: nextPct,
+                  loadedBytes: nextLoaded,
+                  totalBytes: Math.max(j.totalBytes, p.total),
+                  speedBps: p.speedBps,
+                  etaSec: p.etaSec,
+                  uploadRoute: p.uploadRoute || j.uploadRoute,
+                  warning: p.warning ?? j.warning,
+                  statusNote: note,
+                };
+              });
             },
             controller.signal
           ).then((res) => {
@@ -447,21 +471,41 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             return;
           }
 
-          if (safetySettled.status === 'rejected') {
-            await cleanupOrphans();
-            throw safetySettled.reason;
-          }
-          if (copyrightSettled.status === 'rejected') {
-            await cleanupOrphans();
-            throw copyrightSettled.reason;
-          }
           if (videoSettled.status === 'rejected') {
             await cleanupOrphans();
             throw videoSettled.reason;
           }
 
-          const safetyRes = safetySettled.value;
-          const { sha256, frameHashes } = copyrightSettled.value;
+          // Never abort a finished video upload on slow/offline safety or copyright check glitches.
+          // Real server 'block' verdicts are already handled strictly above.
+          const safetyRes =
+            safetySettled.status === 'fulfilled'
+              ? safetySettled.value
+              : { verdict: 'review' as const, riskScore: 0, ageRestricted: false, warningLabel: '', reason: '' };
+          if (safetySettled.status === 'rejected') {
+            patchJob(jobId, (j) => ({
+              ...j,
+              safetyCheck: {
+                state: 'warn',
+                note: isBn ? 'নেট স্লো — পরে রিভিউ হবে' : 'Slow network — queued for review',
+              },
+            }));
+          }
+
+          const { sha256, frameHashes } =
+            copyrightSettled.status === 'fulfilled'
+              ? copyrightSettled.value
+              : { sha256: '', frameHashes: [] as string[] };
+          if (copyrightSettled.status === 'rejected') {
+            patchJob(jobId, (j) => ({
+              ...j,
+              copyrightCheck: {
+                state: 'warn',
+                note: isBn ? 'নেট স্লো — পরে যাচাই হবে' : 'Slow network — queued for check',
+              },
+            }));
+          }
+
           const uploadedVideo = videoSettled.value;
           const uploadedThumb = thumbSettled.status === 'fulfilled' ? thumbSettled.value : null;
           const uploadedSub = subSettled.status === 'fulfilled' ? subSettled.value : null;
@@ -471,33 +515,40 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             status: 'processing',
             progressPct: 100,
             speedBps: 0,
+            statusNote: undefined,
             stage: tr('savingDetails'),
           }));
 
           const videoId = makeSafeDocId('vid');
 
-          try {
-            await registerVideoFingerprint({
-              videoId,
-              channelName,
-              title: input.title,
-              sha256,
-              frameHashes,
-              durationSec: Math.max(0, Math.round(input.durationSec || 0)),
-              fileSizeBytes: uploadedVideo.sizeBytes,
-              isShort: input.isShort,
-              filterPreset: input.filterPreset,
-              overlayText: input.overlayText.trim().slice(0, 100),
-              location: input.location.trim().slice(0, 100),
-              madeForKids: input.madeForKids,
-              ageRestricted: Boolean(safetyRes.ageRestricted),
-              contentWarning: safetyRes.warningLabel || '',
-              safetyVerdict: safetyRes.verdict,
-              safetyScore: safetyRes.riskScore,
-            });
-          } catch (fpErr) {
-            await cleanupOrphans();
-            throw fpErr;
+          if (sha256 || frameHashes.length > 0) {
+            try {
+              await registerVideoFingerprint({
+                videoId,
+                channelName,
+                title: input.title,
+                sha256,
+                frameHashes,
+                durationSec: Math.max(0, Math.round(input.durationSec || 0)),
+                fileSizeBytes: uploadedVideo.sizeBytes,
+                isShort: input.isShort,
+                filterPreset: input.filterPreset,
+                overlayText: input.overlayText.trim().slice(0, 100),
+                location: input.location.trim().slice(0, 100),
+                madeForKids: input.madeForKids,
+                ageRestricted: Boolean(safetyRes.ageRestricted),
+                contentWarning: safetyRes.warningLabel || '',
+                safetyVerdict: safetyRes.verdict,
+                safetyScore: safetyRes.riskScore,
+              });
+            } catch (fpErr) {
+              const fpMsg = fpErr instanceof Error ? fpErr.message : '';
+              // Only abort on explicit copyright/policy rejection, not transient slow network error
+              if (/copyright|duplicate|already exists|blocked|policy/i.test(fpMsg)) {
+                await cleanupOrphans();
+                throw fpErr;
+              }
+            }
           }
 
           const rawMime = String(uploadedVideo.mimeType || '').toLowerCase().split(';')[0].trim();
@@ -599,11 +650,14 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
           await refreshVideos();
 
+          jobInputsRef.current.delete(jobId);
           patchJob(jobId, (j) => ({
             ...j,
             status: 'done',
             progressPct: 100,
             speedBps: 0,
+            canRetry: false,
+            statusNote: undefined,
             videoId,
             stage: input.isDraft
               ? isBn
@@ -647,11 +701,19 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             await cleanupOrphans();
             return;
           }
-          const msg = err instanceof Error ? err.message : isBn ? 'আপলোড ব্যর্থ হয়েছে।' : 'Upload failed.';
+          const rawMsg = err instanceof Error ? err.message : '';
+          const offlineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
+          const msg = offlineNow || /Network|Failed to fetch|stalled|offline/i.test(rawMsg)
+            ? isBn
+              ? 'ইন্টারনেট সংযোগ দুর্বল বা বিচ্ছিন্ন — আবার চেষ্টা করুন।'
+              : 'Network connection was lost or too slow — tap Retry.'
+            : rawMsg || (isBn ? 'আপলোড ব্যর্থ হয়েছে।' : 'Upload failed.');
           patchJob(jobId, (j) => ({
             ...j,
             status: 'error',
             speedBps: 0,
+            canRetry: jobInputsRef.current.has(jobId),
+            statusNote: undefined,
             error: msg,
             stage: '',
           }));
@@ -670,8 +732,20 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [isBn, myChannel, notify, patchJob, pushNotification, refreshVideos, sendSystemUploadNotification, tr, user]
   );
 
+  const retryUpload = useCallback(
+    (jobId: string) => {
+      const savedInput = jobInputsRef.current.get(jobId);
+      if (!savedInput) return;
+      dismissJob(jobId);
+      startBackgroundUpload(savedInput);
+    },
+    [dismissJob, startBackgroundUpload]
+  );
+
   return (
-    <UploadContext.Provider value={{ jobs, activeJobsCount, startBackgroundUpload, cancelUpload, dismissJob }}>
+    <UploadContext.Provider
+      value={{ jobs, activeJobsCount, startBackgroundUpload, retryUpload, cancelUpload, dismissJob }}
+    >
       {children}
     </UploadContext.Provider>
   );

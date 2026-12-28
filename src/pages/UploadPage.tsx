@@ -11,8 +11,10 @@ import {
   ChevronUp,
   Clapperboard,
   Download,
+  FolderOpen,
   Globe,
   Hash,
+  Image,
   ImagePlus,
   LayoutGrid,
   Layers,
@@ -29,6 +31,7 @@ import {
   Users,
   Volume2,
   VolumeX,
+  WifiOff,
   X,
 } from 'lucide-react';
 import uploadEmptyState from '../assets/images/upload_empty_state_1798189640460.jpg';
@@ -63,6 +66,7 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
   const { startBackgroundUpload } = useUploadManager();
   const isBn = lang === 'bn';
 
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const thumbInputRef = useRef<HTMLInputElement | null>(null);
   const subInputRef = useRef<HTMLInputElement | null>(null);
@@ -78,6 +82,20 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
 
   const [step, setStep] = useState<UploadStep>('select');
   const [dragActive, setDragActive] = useState(false);
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true
+  );
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState('');
@@ -303,10 +321,22 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
 
   const sharedInputs = (
     <>
+      {/* Pure video/* opens Android/iOS native Gallery & Photos video picker directly */}
+      <input
+        ref={galleryInputRef}
+        type="file"
+        accept="video/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          if (f) void acceptVideoFile(f);
+        }}
+      />
+      {/* Unrestricted picker lets users select rare formats (MKV, AVI, FLV, WMV, TS…) from File Manager */}
       <input
         ref={fileInputRef}
         type="file"
-        accept="video/*,.mkv,.avi,.mov,.flv,.wmv,.3gp,.3g2,.ts,.mts,.m2ts,.m4v,.mpeg,.mpg,.vob,.ogv,.ogg,.f4v,.divx,.rm,.rmvb"
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -418,6 +448,17 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
           </div>
         )}
 
+        {!isOnline && (
+          <div className="mb-4 flex items-center gap-2.5 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs sm:text-sm text-amber-800 dark:text-amber-200">
+            <WifiOff className="w-4 h-4 shrink-0" />
+            <span>
+              {isBn
+                ? 'ইন্টারনেট সংযোগ নেই। আপনি এখনই গ্যালারি থেকে ভিডিও নির্বাচন করতে পারবেন — নেট চালু হলে স্বয়ংক্রিয়ভাবে আপলোড হবে।'
+                : 'You are offline. You can still select a video now — uploading will start automatically when internet returns.'}
+            </span>
+          </div>
+        )}
+
         <div
           onDragOver={(e) => {
             e.preventDefault();
@@ -440,19 +481,21 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
             <h1 className="text-base sm:text-lg font-bold tracking-tight">
               {isBn ? 'ভিডিও / শর্ট আপলোড করুন' : 'Upload video or Short'}
             </h1>
-            <span className="text-[11px] font-medium text-neutral-500">MP4 · WebM · MOV</span>
+            <span className="text-[11px] font-medium text-neutral-500">
+              {isBn ? 'সব ফরম্যাট · যেকোনো সাইজ' : 'All formats · Any size'}
+            </span>
           </div>
 
-          <div className="px-6 py-16 sm:py-24 flex flex-col items-center justify-center text-center">
+          <div className="px-6 py-14 sm:py-22 flex flex-col items-center justify-center text-center">
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => galleryInputRef.current?.click()}
               className={`w-28 h-28 sm:w-32 sm:h-32 rounded-full flex items-center justify-center transition-transform cursor-pointer ${
                 dragActive
                   ? 'bg-rose-100 dark:bg-rose-950/50 scale-105'
                   : 'bg-neutral-100 dark:bg-[#161616] hover:bg-neutral-200/80 dark:hover:bg-neutral-800'
               }`}
-              aria-label={isBn ? 'ভিডিও ফাইল নির্বাচন করুন' : 'Select video file'}
+              aria-label={isBn ? 'গ্যালারি থেকে ভিডিও নির্বাচন করুন' : 'Select video from gallery'}
             >
               <Upload
                 className={`w-11 h-11 sm:w-12 sm:h-12 ${
@@ -463,21 +506,32 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
             </button>
 
             <h2 className="mt-6 text-base sm:text-lg font-semibold text-neutral-900 dark:text-white">
-              {isBn ? 'আপলোড করতে ভিডিও ফাইল নির্বাচন করুন' : 'Drag and drop video files to upload'}
+              {isBn ? 'গ্যালারি বা ফাইল থেকে ভিডিও নিন' : 'Choose a video from Gallery or Files'}
             </h2>
             <p className="mt-1.5 text-xs sm:text-sm text-neutral-500 dark:text-neutral-400 max-w-md">
               {isBn
-                ? 'প্রথমেই ফিল্টার ও টেক্সট এডিট করে পরে বিস্তারিত যোগ করে আপলোড করতে পারবেন।'
-                : 'Add filters & captions in our quick editor, then publish.'}
+                ? 'MP4, MKV, AVI, MOV, WebM, FLV, WMV, 3GP সহ যেকোনো সাইজের ভিডিও আপলোড করা যাবে। নেট স্লো হলে অটো-পজ ও রিজিউম হবে।'
+                : 'Supports MP4, MKV, AVI, MOV, WebM, FLV, WMV, 3GP and any file size with auto-pause on slow/offline networks.'}
             </p>
 
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="mt-6 h-10 px-6 rounded-full bg-neutral-900 hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-neutral-900 text-sm font-semibold cursor-pointer transition-colors"
-            >
-              {isBn ? 'ফাইল নির্বাচন করুন' : 'Select files'}
-            </button>
+            <div className="mt-6 flex flex-col sm:flex-row items-center justify-center gap-2.5 w-full max-w-sm">
+              <button
+                type="button"
+                onClick={() => galleryInputRef.current?.click()}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 h-11 px-6 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold cursor-pointer transition-colors"
+              >
+                <Image className="w-4 h-4 shrink-0" />
+                <span>{isBn ? 'গ্যালারি থেকে নিন' : 'Select from Gallery'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 h-11 px-5 rounded-full bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-900 dark:text-white text-sm font-semibold cursor-pointer transition-colors"
+              >
+                <FolderOpen className="w-4 h-4 shrink-0" />
+                <span>{isBn ? 'ফাইল ম্যানেজার' : 'Browse Files'}</span>
+              </button>
+            </div>
 
             {errorMsg && <p className="mt-4 text-sm font-medium text-rose-600 max-w-md">{errorMsg}</p>}
           </div>

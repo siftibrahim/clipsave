@@ -9,9 +9,73 @@ export interface UploadProgress {
   etaSec?: number;
   uploadRoute?: 'r2-parallel' | 'r2-direct' | 'server-relay';
   warning?: string;
+  paused?: boolean;
+  retrying?: boolean;
+  statusNote?: string;
 }
 
-const STALL_TIMEOUT_MS = 25_000;
+const STALL_TIMEOUT_MS = 60_000;
+
+function isBrowserOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+function getRecommendedConcurrency(): number {
+  if (typeof navigator === 'undefined') return 3;
+  const conn = (navigator as Navigator & {
+    connection?: { effectiveType?: string; saveData?: boolean };
+  }).connection;
+  if (conn?.saveData) return 1;
+  const t = conn?.effectiveType || '';
+  if (t === 'slow-2g' || t === '2g') return 1;
+  if (t === '3g') return 2;
+  return 4;
+}
+
+function waitForOnline(signal?: AbortSignal): Promise<void> {
+  if (!isBrowserOffline()) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('Upload cancelled.'));
+      return;
+    }
+    const onOnline = () => {
+      cleanup();
+      resolve();
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(new Error('Upload cancelled.'));
+    };
+    const cleanup = () => {
+      window.removeEventListener('online', onOnline);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    window.addEventListener('online', onOnline, { once: true });
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new Error('Upload cancelled.'));
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new Error('Upload cancelled.'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function getFreshIdToken(forceRefresh = false): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Please sign in before uploading.');
+  return user.getIdToken(forceRefresh);
+}
 
 function createSpeedMeter(total: number) {
   let lastBytes = 0;
@@ -20,9 +84,13 @@ function createSpeedMeter(total: number) {
   return (loaded: number): { speedBps: number; etaSec: number } => {
     const now = Date.now();
     const dt = (now - lastTime) / 1000;
-    if (dt >= 0.25) {
+    if (dt >= 0.35) {
       const inst = Math.max(0, (loaded - lastBytes) / dt);
-      emaSpeed = emaSpeed > 0 ? emaSpeed * 0.65 + inst * 0.35 : inst;
+      if (inst > 0) {
+        emaSpeed = emaSpeed > 0 ? emaSpeed * 0.7 + inst * 0.3 : inst;
+      } else {
+        emaSpeed = emaSpeed * 0.5;
+      }
       lastBytes = loaded;
       lastTime = now;
     }
@@ -51,6 +119,36 @@ async function isR2Enabled(): Promise<boolean> {
   }
 }
 
+async function fetchJsonWithOfflineRetry(
+  url: string,
+  init: RequestInit,
+  signal?: AbortSignal,
+  attempts = 3
+): Promise<Response> {
+  let lastErr: unknown;
+  for (let i = 1; i <= attempts; i += 1) {
+    if (signal?.aborted) throw new Error('Upload cancelled.');
+    if (isBrowserOffline()) {
+      await waitForOnline(signal);
+    }
+    try {
+      const resp = await fetch(url, { ...init, signal });
+      if (resp.status >= 502 && resp.status <= 504 && i < attempts) {
+        await sleepAbortable(800 * i, signal);
+        continue;
+      }
+      return resp;
+    } catch (err) {
+      if (signal?.aborted) throw new Error('Upload cancelled.');
+      lastErr = err;
+      if (i < attempts) {
+        await sleepAbortable(900 * i, signal);
+      }
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Network unavailable.');
+}
+
 async function uploadDirectToR2(
   file: Blob,
   kind: UploadKind,
@@ -59,19 +157,23 @@ async function uploadDirectToR2(
   onProgress?: (p: UploadProgress) => void,
   signal?: AbortSignal
 ): Promise<UploadResult> {
-  const presignResp = await fetch('/api/storage/r2/presign', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
+  const presignResp = await fetchJsonWithOfflineRetry(
+    '/api/storage/r2/presign',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        kind,
+        filename: filename.slice(0, 120),
+        mimeType: file.type || '',
+        sizeBytes: file.size,
+      }),
     },
-    body: JSON.stringify({
-      kind,
-      filename: filename.slice(0, 120),
-      mimeType: file.type || '',
-      sizeBytes: file.size,
-    }),
-  });
+    signal
+  );
   const presignData = (await presignResp.json().catch(() => ({}))) as {
     fileId?: string;
     uploadUrl?: string;
@@ -82,9 +184,25 @@ async function uploadDirectToR2(
     throw new Error(presignData.error || `Failed to prepare R2 upload (HTTP ${presignResp.status})`);
   }
 
+  let highWaterLoaded = 0;
+  let highWaterPct = 0;
   let lastErr: unknown;
-  for (let attempt = 1; attempt <= 2; attempt += 1) {
+
+  for (let attempt = 1; attempt <= 4; attempt += 1) {
     if (signal?.aborted) throw new Error('Upload cancelled.');
+    if (isBrowserOffline()) {
+      onProgress?.({
+        loaded: highWaterLoaded,
+        total: file.size,
+        percent: highWaterPct,
+        speedBps: 0,
+        uploadRoute: 'r2-direct',
+        paused: true,
+        statusNote: 'Waiting for internet…',
+      });
+      await waitForOnline(signal);
+    }
+
     try {
       const meter = createSpeedMeter(file.size);
       await new Promise<void>((resolve, reject) => {
@@ -94,24 +212,35 @@ async function uploadDirectToR2(
 
         let lastActivity = Date.now();
         const stallTimer = window.setInterval(() => {
+          if (isBrowserOffline()) {
+            window.clearInterval(stallTimer);
+            xhr.abort();
+            reject(new Error('Offline — waiting to resume.'));
+            return;
+          }
           if (Date.now() - lastActivity > STALL_TIMEOUT_MS) {
             window.clearInterval(stallTimer);
             xhr.abort();
-            reject(new Error('Upload stalled (no data sent for 25s).'));
+            reject(new Error('Upload stalled on slow connection.'));
           }
-        }, 2000);
+        }, 2500);
 
         xhr.upload.onprogress = (evt) => {
           lastActivity = Date.now();
           if (!evt.lengthComputable || !onProgress) return;
+          highWaterLoaded = Math.max(highWaterLoaded, evt.loaded);
+          const pct = Math.min(99, Math.round((highWaterLoaded / Math.max(1, evt.total)) * 100));
+          highWaterPct = Math.max(highWaterPct, pct);
           const { speedBps, etaSec } = meter(evt.loaded);
           onProgress({
-            loaded: evt.loaded,
+            loaded: highWaterLoaded,
             total: evt.total,
-            percent: Math.min(99, Math.round((evt.loaded / evt.total) * 100)),
+            percent: highWaterPct,
             speedBps,
             etaSec,
             uploadRoute: 'r2-direct',
+            paused: false,
+            retrying: false,
           });
         };
 
@@ -149,23 +278,39 @@ async function uploadDirectToR2(
       if (signal?.aborted) throw err;
       lastErr = err;
       const msg = err instanceof Error ? err.message : '';
-      // Do not waste time retrying pure CORS rejection — fail over immediately
-      if (/CORS/i.test(msg)) break;
-      if (attempt < 2) {
-        await new Promise((r) => setTimeout(r, 400));
+      // Do not waste time retrying pure HTTP 403/400 CORS rejection while online
+      if (!isBrowserOffline() && attempt === 1 && /CORS/i.test(msg)) break;
+      if (attempt < 4) {
+        onProgress?.({
+          loaded: highWaterLoaded,
+          total: file.size,
+          percent: highWaterPct,
+          speedBps: 0,
+          uploadRoute: 'r2-direct',
+          paused: isBrowserOffline(),
+          retrying: true,
+          statusNote: isBrowserOffline() ? 'Waiting for internet…' : 'Reconnecting…',
+        });
+        await waitForOnline(signal);
+        await sleepAbortable(Math.min(8000, 1000 * attempt), signal);
       }
     }
   }
   if (lastErr) throw lastErr;
 
-  const completeResp = await fetch('/api/storage/r2/complete', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
+  const freshToken = await getFreshIdToken().catch(() => idToken);
+  const completeResp = await fetchJsonWithOfflineRetry(
+    '/api/storage/r2/complete',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${freshToken}`,
+      },
+      body: JSON.stringify({ fileId: presignData.fileId }),
     },
-    body: JSON.stringify({ fileId: presignData.fileId }),
-  });
+    signal
+  );
   const result = (await completeResp.json().catch(() => ({}))) as UploadResult & { error?: string };
   if (!completeResp.ok || !result.fileId || !result.url) {
     throw new Error(result.error || `Failed to finalize R2 upload (HTTP ${completeResp.status})`);
@@ -175,8 +320,7 @@ async function uploadDirectToR2(
 }
 
 const MULTIPART_THRESHOLD_BYTES = 8 * 1024 * 1024; // Use parallel multipart for files >= 8 MB
-const MULTIPART_CONCURRENCY = 4;
-const MULTIPART_MAX_RETRIES = 3;
+const MULTIPART_MAX_RETRIES = 6;
 
 async function uploadMultipartToR2(
   file: Blob,
@@ -186,19 +330,23 @@ async function uploadMultipartToR2(
   onProgress?: (p: UploadProgress) => void,
   signal?: AbortSignal
 ): Promise<UploadResult> {
-  const initResp = await fetch('/api/storage/r2/multipart/init', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
+  const initResp = await fetchJsonWithOfflineRetry(
+    '/api/storage/r2/multipart/init',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        kind,
+        filename: filename.slice(0, 120),
+        mimeType: file.type || '',
+        sizeBytes: file.size,
+      }),
     },
-    body: JSON.stringify({
-      kind,
-      filename: filename.slice(0, 120),
-      mimeType: file.type || '',
-      sizeBytes: file.size,
-    }),
-  });
+    signal
+  );
   const initData = (await initResp.json().catch(() => ({}))) as {
     fileId?: string;
     partSize?: number;
@@ -218,37 +366,58 @@ async function uploadMultipartToR2(
   const fileId = initData.fileId;
   const partSize = initData.partSize;
   const partDescriptors = initData.parts;
-  const loadedByPart = new Array<number>(partDescriptors.length).fill(0);
+  const committedBytesByPart = new Array<number>(partDescriptors.length).fill(0);
+  const inFlightBytesByPart = new Array<number>(partDescriptors.length).fill(0);
   const completedParts: { partNumber: number; etag: string }[] = [];
   const meter = createSpeedMeter(file.size);
   let lastEmitAt = 0;
+  let highWaterLoaded = 0;
+  let highWaterPct = 0;
 
-  const emitProgress = (force = false) => {
+  const emitProgress = (opts?: { force?: boolean; paused?: boolean; retrying?: boolean; statusNote?: string }) => {
     if (!onProgress) return;
     const now = Date.now();
-    if (!force && now - lastEmitAt < 140) return;
+    if (!opts?.force && now - lastEmitAt < 180) return;
     lastEmitAt = now;
-    const loaded = loadedByPart.reduce((sum, n) => sum + n, 0);
-    const { speedBps, etaSec } = meter(loaded);
+
+    let rawLoaded = 0;
+    for (let i = 0; i < partDescriptors.length; i += 1) {
+      rawLoaded += Math.max(committedBytesByPart[i], inFlightBytesByPart[i]);
+    }
+    rawLoaded = Math.min(file.size, rawLoaded);
+    // Strict monotonic progress bar: NEVER jump backwards from 8% -> 2%!
+    highWaterLoaded = Math.max(highWaterLoaded, rawLoaded);
+    const rawPct = Math.min(99, Math.round((highWaterLoaded / Math.max(1, file.size)) * 100));
+    highWaterPct = Math.max(highWaterPct, rawPct);
+
+    const { speedBps, etaSec } = opts?.paused || opts?.retrying ? { speedBps: 0, etaSec: 0 } : meter(rawLoaded);
     onProgress({
-      loaded,
+      loaded: highWaterLoaded,
       total: file.size,
-      percent: Math.min(99, Math.round((loaded / Math.max(1, file.size)) * 100)),
+      percent: highWaterPct,
       speedBps,
       etaSec,
       uploadRoute: 'r2-parallel',
+      paused: opts?.paused,
+      retrying: opts?.retrying,
+      statusNote: opts?.statusNote,
     });
   };
 
   const abortOnServer = () => {
-    void fetch('/api/storage/r2/multipart/abort', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`,
-      },
-      body: JSON.stringify({ fileId }),
-    }).catch(() => {});
+    void getFreshIdToken()
+      .catch(() => idToken)
+      .then((tok) =>
+        fetch('/api/storage/r2/multipart/abort', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${tok}`,
+          },
+          body: JSON.stringify({ fileId }),
+        })
+      )
+      .catch(() => {});
   };
 
   const uploadSinglePart = async (idx: number): Promise<void> => {
@@ -260,23 +429,35 @@ async function uploadMultipartToR2(
     let lastErr: unknown;
     for (let attempt = 1; attempt <= MULTIPART_MAX_RETRIES; attempt += 1) {
       if (signal?.aborted) throw new Error('Upload cancelled.');
+
+      if (isBrowserOffline()) {
+        emitProgress({ force: true, paused: true, statusNote: 'Waiting for internet…' });
+        await waitForOnline(signal);
+      }
+
       try {
         const etag = await new Promise<string>((resolve, reject) => {
           const xhr = new XMLHttpRequest();
           xhr.open('PUT', desc.uploadUrl, true);
           let lastActivity = Date.now();
           const stallTimer = window.setInterval(() => {
+            if (isBrowserOffline()) {
+              window.clearInterval(stallTimer);
+              xhr.abort();
+              reject(new Error(`Part ${desc.partNumber} paused (offline).`));
+              return;
+            }
             if (Date.now() - lastActivity > STALL_TIMEOUT_MS) {
               window.clearInterval(stallTimer);
               xhr.abort();
               reject(new Error(`Part ${desc.partNumber} stalled.`));
             }
-          }, 2000);
+          }, 2500);
 
           xhr.upload.onprogress = (evt) => {
             lastActivity = Date.now();
             if (!evt.lengthComputable) return;
-            loadedByPart[idx] = Math.min(chunkBlob.size, evt.loaded);
+            inFlightBytesByPart[idx] = Math.min(chunkBlob.size, evt.loaded);
             emitProgress();
           };
 
@@ -293,8 +474,9 @@ async function uploadMultipartToR2(
           xhr.onload = () => {
             cleanup();
             if (xhr.status >= 200 && xhr.status < 300) {
-              loadedByPart[idx] = chunkBlob.size;
-              emitProgress();
+              committedBytesByPart[idx] = chunkBlob.size;
+              inFlightBytesByPart[idx] = chunkBlob.size;
+              emitProgress({ force: true });
               const headerEtag = xhr.getResponseHeader('ETag') || xhr.getResponseHeader('etag') || '';
               resolve(headerEtag.replace(/"/g, '').trim());
             } else {
@@ -316,11 +498,23 @@ async function uploadMultipartToR2(
       } catch (err) {
         if (signal?.aborted) throw err;
         lastErr = err;
-        loadedByPart[idx] = 0;
+        // Reset only in-flight tracker internally; emitted progress stays strictly monotonic!
+        inFlightBytesByPart[idx] = 0;
         const msg = err instanceof Error ? err.message : '';
-        if (/CORS/i.test(msg)) break;
+        if (!isBrowserOffline() && attempt === 1 && highWaterLoaded === 0 && /CORS/i.test(msg)) {
+          break;
+        }
         if (attempt < MULTIPART_MAX_RETRIES) {
-          await new Promise((r) => setTimeout(r, 400 * attempt));
+          emitProgress({
+            force: true,
+            paused: isBrowserOffline(),
+            retrying: true,
+            statusNote: isBrowserOffline()
+              ? 'Waiting for internet…'
+              : `Weak network — retrying (${attempt}/${MULTIPART_MAX_RETRIES})…`,
+          });
+          await waitForOnline(signal);
+          await sleepAbortable(Math.min(10_000, 1000 * attempt), signal);
         }
       }
     }
@@ -329,7 +523,7 @@ async function uploadMultipartToR2(
 
   try {
     let cursor = 0;
-    const workerCount = Math.min(MULTIPART_CONCURRENCY, partDescriptors.length);
+    const workerCount = Math.min(getRecommendedConcurrency(), partDescriptors.length);
     const workers = Array.from({ length: workerCount }, async () => {
       while (true) {
         const myIdx = cursor;
@@ -344,19 +538,24 @@ async function uploadMultipartToR2(
     throw err;
   }
 
-  emitProgress(true);
+  emitProgress({ force: true });
 
-  const completeResp = await fetch('/api/storage/r2/multipart/complete', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
+  const freshToken = await getFreshIdToken().catch(() => idToken);
+  const completeResp = await fetchJsonWithOfflineRetry(
+    '/api/storage/r2/multipart/complete',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${freshToken}`,
+      },
+      body: JSON.stringify({
+        fileId,
+        parts: completedParts.sort((a, b) => a.partNumber - b.partNumber),
+      }),
     },
-    body: JSON.stringify({
-      fileId,
-      parts: completedParts.sort((a, b) => a.partNumber - b.partNumber),
-    }),
-  });
+    signal
+  );
   const result = (await completeResp.json().catch(() => ({}))) as UploadResult & { error?: string };
   if (!completeResp.ok || !result.fileId || !result.url) {
     abortOnServer();
@@ -376,21 +575,51 @@ export async function uploadMediaFile(
   if (signal?.aborted) {
     throw new Error('Upload cancelled.');
   }
-  const user = auth.currentUser;
-  if (!user) {
+  if (!auth.currentUser) {
     throw new Error('Please sign in before uploading.');
   }
-  const idToken = await user.getIdToken();
 
-  // Fast path: Direct browser-to-Cloudflare R2 upload!
-  // For files >= 8 MB, upload 4 chunks in parallel via R2 Multipart (3x–5x faster on mobile!).
-  // Automatically falls back to single PUT, then server-side R2 streaming upload if CORS/network blocks.
+  // Wait calmly if user tapped Upload with no mobile data yet
+  if (isBrowserOffline()) {
+    onProgress?.({
+      loaded: 0,
+      total: file.size,
+      percent: 0,
+      speedBps: 0,
+      paused: true,
+      statusNote: 'Waiting for internet…',
+    });
+    await waitForOnline(signal);
+  }
+
+  const idToken = await getFreshIdToken();
+
+  // Outer monotonic wrapper so progress NEVER drops backwards across fallback transitions
+  let globalHighWaterLoaded = 0;
+  let globalHighWaterPct = 0;
+  const emitSafe = (p: UploadProgress) => {
+    if (!onProgress) return;
+    if (p.percent >= 100) {
+      globalHighWaterLoaded = p.total;
+      globalHighWaterPct = 100;
+      onProgress(p);
+      return;
+    }
+    globalHighWaterLoaded = Math.max(globalHighWaterLoaded, p.loaded);
+    globalHighWaterPct = Math.max(globalHighWaterPct, p.percent);
+    onProgress({
+      ...p,
+      loaded: globalHighWaterLoaded,
+      percent: globalHighWaterPct,
+    });
+  };
+
   let fallbackWarning = '';
   if (kind !== 'subtitle' && (await isR2Enabled())) {
     const exceedsSinglePutLimit = file.size > 4.5 * 1024 * 1024 * 1024;
     if (kind === 'video' && file.size >= MULTIPART_THRESHOLD_BYTES) {
       try {
-        return await uploadMultipartToR2(file, kind, filename, idToken, onProgress, signal);
+        return await uploadMultipartToR2(file, kind, filename, idToken, emitSafe, signal);
       } catch (err) {
         if (signal?.aborted) throw err;
         const msg = err instanceof Error ? err.message : '';
@@ -399,111 +628,163 @@ export async function uploadMediaFile(
             msg || 'Large video upload (>4.5 GB) requires direct Cloudflare R2 multipart access. Please enable R2 CORS.'
           );
         }
-        if (!/CORS|Network|multipart|part|R2|stalled/i.test(msg)) {
+        if (!/CORS|Network|multipart|part|R2|stalled|offline/i.test(msg)) {
           throw err;
         }
-        onProgress?.({ loaded: 0, total: file.size, percent: 0, speedBps: 0, uploadRoute: 'r2-direct' });
+        emitSafe({
+          loaded: globalHighWaterLoaded,
+          total: file.size,
+          percent: globalHighWaterPct,
+          speedBps: 0,
+          uploadRoute: 'r2-direct',
+          retrying: true,
+          statusNote: 'Switching upload route…',
+        });
       }
     }
     if (!exceedsSinglePutLimit) {
       try {
-        return await uploadDirectToR2(file, kind, filename, idToken, onProgress, signal);
+        return await uploadDirectToR2(file, kind, filename, idToken, emitSafe, signal);
       } catch (err) {
         if (signal?.aborted) throw err;
         const msg = err instanceof Error ? err.message : '';
         const isDirectR2NetworkOrCors =
-          /CORS|Network|R2 upload failed|stalled/i.test(msg);
+          /CORS|Network|R2 upload failed|stalled|offline/i.test(msg);
         if (!isDirectR2NetworkOrCors) {
           throw err;
         }
         fallbackWarning = 'R2 direct blocked (check CORS) — relaying via server';
-        // Reset progress cleanly before streaming through ClipSave server into R2
-        onProgress?.({
-          loaded: 0,
+        emitSafe({
+          loaded: globalHighWaterLoaded,
           total: file.size,
-          percent: 0,
+          percent: globalHighWaterPct,
           speedBps: 0,
           uploadRoute: 'server-relay',
           warning: fallbackWarning,
+          retrying: true,
+          statusNote: 'Switching to server relay…',
         });
       }
     }
   }
 
-  return new Promise<UploadResult>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    const qs = new URLSearchParams({ kind, name: filename.slice(0, 100) });
-    xhr.open('POST', `/api/storage/upload?${qs.toString()}`, true);
-    xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
-    if (file.type) {
-      xhr.setRequestHeader('Content-Type', file.type);
-    }
-
-    const meter = createSpeedMeter(file.size);
-    let lastActivity = Date.now();
-    const stallTimer = window.setInterval(() => {
-      if (Date.now() - lastActivity > STALL_TIMEOUT_MS * 1.4) {
-        window.clearInterval(stallTimer);
-        xhr.abort();
-        reject(new Error('Upload stalled on server relay. Check internet or enable Cloudflare R2 CORS.'));
-      }
-    }, 2500);
-
-    xhr.upload.onprogress = (evt) => {
-      lastActivity = Date.now();
-      if (!evt.lengthComputable || !onProgress) return;
-      const { speedBps, etaSec } = meter(evt.loaded);
-      onProgress({
-        loaded: evt.loaded,
-        total: evt.total,
-        percent: Math.min(99, Math.round((evt.loaded / evt.total) * 100)),
-        speedBps,
-        etaSec,
+  let relayLastErr: unknown;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    if (signal?.aborted) throw new Error('Upload cancelled.');
+    if (isBrowserOffline()) {
+      emitSafe({
+        loaded: globalHighWaterLoaded,
+        total: file.size,
+        percent: globalHighWaterPct,
+        speedBps: 0,
         uploadRoute: 'server-relay',
+        paused: true,
+        statusNote: 'Waiting for internet…',
         warning: fallbackWarning || undefined,
       });
-    };
-
-    if (signal?.aborted) {
-      window.clearInterval(stallTimer);
-      reject(new Error('Upload cancelled.'));
-      return;
+      await waitForOnline(signal);
     }
-    const onAbort = () => {
-      window.clearInterval(stallTimer);
-      xhr.abort();
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
-    const cleanupAbort = () => {
-      window.clearInterval(stallTimer);
-      signal?.removeEventListener('abort', onAbort);
-    };
 
-    xhr.onload = () => {
-      cleanupAbort();
-      try {
-        const data = JSON.parse(xhr.responseText || '{}') as UploadResult & { error?: string };
-        if (xhr.status >= 200 && xhr.status < 300 && data.fileId && data.url) {
-          onProgress?.({ loaded: file.size, total: file.size, percent: 100, speedBps: 0, etaSec: 0, uploadRoute: 'server-relay' });
-          resolve(data);
-        } else {
-          reject(new Error(data.error || `Upload failed (HTTP ${xhr.status})`));
+    const tok = attempt === 1 ? idToken : await getFreshIdToken().catch(() => idToken);
+    try {
+      return await new Promise<UploadResult>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        const qs = new URLSearchParams({ kind, name: filename.slice(0, 100) });
+        xhr.open('POST', `/api/storage/upload?${qs.toString()}`, true);
+        xhr.setRequestHeader('Authorization', `Bearer ${tok}`);
+        if (file.type) {
+          xhr.setRequestHeader('Content-Type', file.type);
         }
-      } catch {
-        reject(new Error(`Upload failed (HTTP ${xhr.status})`));
-      }
-    };
 
-    xhr.onerror = () => {
-      cleanupAbort();
-      reject(new Error('Network error during upload.'));
-    };
-    xhr.onabort = () => {
-      cleanupAbort();
-      if (signal?.aborted) reject(new Error('Upload cancelled.'));
-    };
-    xhr.send(file);
-  });
+        const meter = createSpeedMeter(file.size);
+        let lastActivity = Date.now();
+        const stallTimer = window.setInterval(() => {
+          if (isBrowserOffline()) {
+            window.clearInterval(stallTimer);
+            xhr.abort();
+            reject(new Error('Paused — waiting for internet.'));
+            return;
+          }
+          if (Date.now() - lastActivity > STALL_TIMEOUT_MS * 1.5) {
+            window.clearInterval(stallTimer);
+            xhr.abort();
+            reject(new Error('Upload stalled on slow connection. Please retry or enable R2 CORS.'));
+          }
+        }, 3000);
+
+        xhr.upload.onprogress = (evt) => {
+          lastActivity = Date.now();
+          if (!evt.lengthComputable) return;
+          const { speedBps, etaSec } = meter(evt.loaded);
+          emitSafe({
+            loaded: evt.loaded,
+            total: evt.total,
+            percent: Math.min(99, Math.round((evt.loaded / evt.total) * 100)),
+            speedBps,
+            etaSec,
+            uploadRoute: 'server-relay',
+            warning: fallbackWarning || undefined,
+            paused: false,
+            retrying: false,
+          });
+        };
+
+        const onAbort = () => {
+          window.clearInterval(stallTimer);
+          xhr.abort();
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        const cleanupAbort = () => {
+          window.clearInterval(stallTimer);
+          signal?.removeEventListener('abort', onAbort);
+        };
+
+        xhr.onload = () => {
+          cleanupAbort();
+          try {
+            const data = JSON.parse(xhr.responseText || '{}') as UploadResult & { error?: string };
+            if (xhr.status >= 200 && xhr.status < 300 && data.fileId && data.url) {
+              emitSafe({ loaded: file.size, total: file.size, percent: 100, speedBps: 0, etaSec: 0, uploadRoute: 'server-relay' });
+              resolve(data);
+            } else {
+              reject(new Error(data.error || `Upload failed (HTTP ${xhr.status})`));
+            }
+          } catch {
+            reject(new Error(`Upload failed (HTTP ${xhr.status})`));
+          }
+        };
+
+        xhr.onerror = () => {
+          cleanupAbort();
+          reject(new Error('Network error during upload.'));
+        };
+        xhr.onabort = () => {
+          cleanupAbort();
+          if (signal?.aborted) reject(new Error('Upload cancelled.'));
+        };
+        xhr.send(file);
+      });
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      relayLastErr = err;
+      if (attempt < 3) {
+        emitSafe({
+          loaded: globalHighWaterLoaded,
+          total: file.size,
+          percent: globalHighWaterPct,
+          speedBps: 0,
+          uploadRoute: 'server-relay',
+          retrying: true,
+          paused: isBrowserOffline(),
+          warning: fallbackWarning || undefined,
+          statusNote: isBrowserOffline() ? 'Waiting for internet…' : `Reconnecting (${attempt}/3)…`,
+        });
+        await waitForOnline(signal);
+        await sleepAbortable(1500 * attempt, signal);
+      }
+    }
+  }
+  throw relayLastErr instanceof Error ? relayLastErr : new Error('Upload failed. Check your internet connection.');
 }
 
 export async function runR2CorsDiagnostic(superAdminToken?: string): Promise<{

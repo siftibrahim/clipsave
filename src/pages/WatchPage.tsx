@@ -8,6 +8,7 @@ import {
   Flag,
   Heart,
   ListPlus,
+  MapPin,
   Pin,
   Send,
   Share2,
@@ -1109,13 +1110,23 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                   </div>
                 </div>
               )}
-              {video.tags.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
+              {(video.tags.length > 0 || video.location) && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {video.location && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(`/search?location=${encodeURIComponent(video.location || '')}`)}
+                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-neutral-200/80 dark:bg-neutral-800 text-[11px] font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-300 dark:hover:bg-neutral-700 cursor-pointer"
+                    >
+                      <MapPin className="w-3 h-3 text-emerald-600 shrink-0" />
+                      <span>{video.location}</span>
+                    </button>
+                  )}
                   {video.tags.map((tag) => (
                     <button
                       key={tag}
                       type="button"
-                      onClick={() => onNavigate(`/search?q=${encodeURIComponent(`#${tag}`)}`)}
+                      onClick={() => onNavigate(`/search?tag=${encodeURIComponent(tag)}`)}
                       className="text-xs font-medium text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
                     >
                       #{tag}

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   AlignLeft,
@@ -40,6 +40,11 @@ import { useApp } from '../context/AppContext';
 import { useUploadManager } from '../context/UploadContext';
 import { VIDEO_CATEGORIES } from '../lib/categories';
 import { formatBytes, formatDuration } from '../lib/format';
+import {
+  getLocationSuggestions,
+  getTagSuggestions,
+  rememberLocation,
+} from '../lib/searchSuggestions';
 import { extractVideoMetaAndFrames } from '../lib/storage';
 import { computeFileSha256, computeImageDHash } from '../lib/trustApi';
 import {
@@ -62,7 +67,7 @@ const MAX_TITLE_LEN = 100;
 const MAX_DESC_LEN = 3000;
 
 export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, onNavigate }) => {
-  const { lang, tr, user, isAdmin, phoneVerified, myChannel, openAuthModal, notify } = useApp();
+  const { lang, tr, user, isAdmin, phoneVerified, myChannel, videos, openAuthModal, notify } = useApp();
   const { startBackgroundUpload } = useUploadManager();
   const isBn = lang === 'bn';
 
@@ -121,6 +126,8 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
   const [showAudienceSheet, setShowAudienceSheet] = useState(false);
   const [showDescField, setShowDescField] = useState(false);
   const [showLocationField, setShowLocationField] = useState(false);
+  const [locationFocused, setLocationFocused] = useState(false);
+  const [tagFocused, setTagFocused] = useState(false);
   const [showMoreOptions, setShowMoreOptions] = useState(false);
 
   const [title, setTitle] = useState('');
@@ -135,6 +142,89 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
   const [allowDownload, setAllowDownload] = useState(true);
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const parsedTags = useMemo(
+    () =>
+      tagsRaw
+        .split(',')
+        .map((t) => t.trim().replace(/^#/, '').slice(0, 30))
+        .filter(Boolean)
+        .slice(0, 10),
+    [tagsRaw]
+  );
+
+  const currentTagQuery = useMemo(() => {
+    const parts = tagsRaw.split(',');
+    return (parts[parts.length - 1] || '').trim().replace(/^#/, '');
+  }, [tagsRaw]);
+
+  const locationSuggestions = useMemo(
+    () => getLocationSuggestions(location, videos, lang, 8),
+    [lang, location, videos]
+  );
+
+  const tagSuggestions = useMemo(
+    () =>
+      getTagSuggestions({
+        query: currentTagQuery,
+        category,
+        title,
+        videos,
+        lang,
+        exclude: parsedTags,
+        maxItems: 10,
+      }),
+    [category, currentTagQuery, lang, parsedTags, title, videos]
+  );
+
+  const quickTagChips = useMemo(
+    () =>
+      getTagSuggestions({
+        category,
+        title,
+        videos,
+        lang,
+        maxItems: 12,
+      }),
+    [category, lang, title, videos]
+  );
+
+  const addTag = (rawTag: string) => {
+    const clean = rawTag.trim().replace(/^#/, '').slice(0, 30);
+    if (!clean) return;
+    const parts = tagsRaw
+      .split(',')
+      .map((t) => t.trim().replace(/^#/, ''))
+      .filter(Boolean);
+    // Replace partial last fragment if it matches prefix of clean tag
+    if (parts.length > 0 && currentTagQuery && clean.toLowerCase().startsWith(currentTagQuery.toLowerCase())) {
+      parts.pop();
+    }
+    if (parts.some((p) => p.toLowerCase() === clean.toLowerCase())) {
+      setTagsRaw(parts.join(', '));
+      return;
+    }
+    if (parts.length >= 10) {
+      notify(isBn ? 'সর্বোচ্চ ১০টি ট্যাগ দেওয়া যাবে।' : 'Maximum 10 tags allowed.', 'info');
+      return;
+    }
+    parts.push(clean);
+    setTagsRaw(parts.join(', ') + ', ');
+  };
+
+  const toggleTag = (rawTag: string) => {
+    const clean = rawTag.trim().replace(/^#/, '').slice(0, 30);
+    if (!clean) return;
+    const exists = parsedTags.some((t) => t.toLowerCase() === clean.toLowerCase());
+    if (exists) {
+      const next = parsedTags.filter((t) => t.toLowerCase() !== clean.toLowerCase());
+      setTagsRaw(next.join(', '));
+    } else if (parsedTags.length >= 10) {
+      notify(isBn ? 'সর্বোচ্চ ১০টি ট্যাগ দেওয়া যাবে।' : 'Maximum 10 tags allowed.', 'info');
+    } else {
+      setTagsRaw([...parsedTags, clean].join(', '));
+    }
+  };
 
   const isPortrait = videoHeight >= videoWidth;
 
@@ -260,9 +350,13 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
     const finalVisibility: VideoVisibility = overrideVisibility || visibility;
     const tags = tagsRaw
       .split(',')
-      .map((t) => t.trim().slice(0, 30))
+      .map((t) => t.trim().replace(/^#/, '').slice(0, 30))
       .filter(Boolean)
       .slice(0, 10);
+
+    if (location.trim()) {
+      rememberLocation(location.trim());
+    }
 
     const baseThumb = customThumb
       ? { blob: customThumb.blob, name: customThumb.name }
@@ -1163,15 +1257,81 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
               />
             </button>
             {showLocationField && (
-              <div className="px-4 pb-3.5 pl-13">
-                <input
-                  type="text"
-                  maxLength={100}
-                  value={location}
-                  onChange={(e) => setLocation(e.target.value)}
-                  placeholder={isBn ? 'যেমন: ঢাকা, বাংলাদেশ' : 'e.g. Dhaka, Bangladesh'}
-                  className="w-full h-10 px-3 rounded-xl bg-neutral-100 dark:bg-neutral-900 text-sm outline-none"
-                />
+              <div className="px-4 pb-3.5 pl-13 space-y-2.5">
+                <div className="relative">
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={location}
+                    onFocus={() => setLocationFocused(true)}
+                    onBlur={() => window.setTimeout(() => setLocationFocused(false), 150)}
+                    onChange={(e) => {
+                      setLocation(e.target.value);
+                      setLocationFocused(true);
+                    }}
+                    placeholder={isBn ? 'শহর বা দেশ লিখুন (যেমন: ঢাকা)' : 'Search city or country (e.g. Dhaka)'}
+                    className="w-full h-10 pl-3 pr-9 rounded-xl bg-neutral-100 dark:bg-neutral-900 text-sm outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  />
+                  {location && (
+                    <button
+                      type="button"
+                      onClick={() => setLocation('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-700 cursor-pointer"
+                      aria-label={isBn ? 'মুছুন' : 'Clear'}
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+
+                  {locationFocused && locationSuggestions.length > 0 && (
+                    <div className="absolute left-0 right-0 top-[calc(100%+4px)] z-30 rounded-xl bg-white dark:bg-[#1c1c1c] border border-neutral-200 dark:border-neutral-700 shadow-xl max-h-56 overflow-y-auto py-1">
+                      {locationSuggestions.map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setLocation(opt.value);
+                            setLocationFocused(false);
+                          }}
+                          className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                            <span className="truncate">{isBn ? opt.labelBn : opt.labelEn}</span>
+                          </span>
+                          {opt.count && opt.count > 0 ? (
+                            <span className="text-[11px] text-neutral-400 shrink-0">
+                              {isBn ? `${opt.count}টি ভিডিও` : `${opt.count} videos`}
+                            </span>
+                          ) : null}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* 1-Tap Popular Location Chips */}
+                <div className="flex flex-wrap gap-1.5">
+                  {locationSuggestions.slice(0, 6).map((opt) => {
+                    const active = location.trim().toLowerCase() === opt.value.toLowerCase();
+                    return (
+                      <button
+                        key={`chip-${opt.value}`}
+                        type="button"
+                        onClick={() => setLocation(active ? '' : opt.value)}
+                        className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-xs font-medium cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200 dark:hover:bg-neutral-700'
+                        }`}
+                      >
+                        <MapPin className="w-3 h-3" />
+                        <span>{isBn ? opt.labelBn.split(',')[0] : opt.labelEn.split(',')[0]}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>
@@ -1198,18 +1358,79 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
           {/* Expandable "Show more / Show less" Options (exact Screenshot 2!) */}
           {showMoreOptions && (
             <>
-              <div className="flex items-center gap-4 px-4 py-3.5">
-                <Hash className="w-5 h-5 text-neutral-700 dark:text-neutral-200 shrink-0" />
-                <div className="min-w-0 flex-1 space-y-1">
-                  <p className="text-xs text-neutral-500">{isBn ? 'ট্যাগ (কমা দিয়ে আলাদা করুন)' : 'Tags'}</p>
-                  <input
-                    type="text"
-                    value={tagsRaw}
-                    onChange={(e) => setTagsRaw(e.target.value)}
-                    placeholder={isBn ? 'যেমন: বিনোদন, নাটক, বাংলা' : 'e.g. viral, music, bangla'}
-                    className="w-full bg-transparent text-sm outline-none"
-                  />
+              <div className="px-4 py-3.5 space-y-2.5">
+                <div className="flex items-start gap-4">
+                  <Hash className="w-5 h-5 text-neutral-700 dark:text-neutral-200 shrink-0 mt-1" />
+                  <div className="min-w-0 flex-1 space-y-1.5 relative">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs text-neutral-500">
+                        {isBn ? 'ট্যাগ (কমা দিয়ে আলাদা করুন বা নিচ থেকে ট্যাপ করুন)' : 'Tags (comma separated or tap below)'}
+                      </p>
+                      <span className="text-[11px] font-mono text-neutral-400">{parsedTags.length}/10</span>
+                    </div>
+                    <input
+                      type="text"
+                      value={tagsRaw}
+                      onFocus={() => setTagFocused(true)}
+                      onBlur={() => window.setTimeout(() => setTagFocused(false), 150)}
+                      onChange={(e) => {
+                        setTagsRaw(e.target.value);
+                        setTagFocused(true);
+                      }}
+                      placeholder={isBn ? 'যেমন: বিনোদন, নাটক, বাংলা' : 'e.g. viral, music, bangla'}
+                      className="w-full h-9 px-3 rounded-xl bg-neutral-100 dark:bg-neutral-900 text-sm outline-none focus:ring-2 focus:ring-rose-500/40"
+                    />
+
+                    {/* Live Tag Autocomplete while typing */}
+                    {tagFocused && currentTagQuery && tagSuggestions.length > 0 && (
+                      <div className="absolute left-0 right-0 top-[calc(100%+4px)] z-30 rounded-xl bg-white dark:bg-[#1c1c1c] border border-neutral-200 dark:border-neutral-700 shadow-xl p-2 flex flex-wrap gap-1.5">
+                        {tagSuggestions.map((opt) => (
+                          <button
+                            key={`sug-${opt.tag}`}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              addTag(opt.tag);
+                            }}
+                            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/70 text-xs font-medium cursor-pointer"
+                          >
+                            <span>#{opt.tag}</span>
+                            {opt.count > 0 && <span className="text-[10px] opacity-70">{opt.count}</span>}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
+
+                {/* Smart Suggested Tag Chips based on Category, Title & Trending */}
+                {quickTagChips.length > 0 && (
+                  <div className="pl-9 space-y-1.5">
+                    <p className="text-[11px] font-medium text-neutral-500">
+                      {isBn ? 'সাজেস্টেড ট্যাগ:' : 'Suggested tags:'}
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {quickTagChips.map((opt) => {
+                        const selected = parsedTags.some((t) => t.toLowerCase() === opt.tag.toLowerCase());
+                        return (
+                          <button
+                            key={`chip-tag-${opt.tag}`}
+                            type="button"
+                            onClick={() => toggleTag(opt.tag)}
+                            className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-xs font-medium cursor-pointer transition-colors ${
+                              selected
+                                ? 'bg-rose-600 text-white'
+                                : 'bg-rose-50 dark:bg-rose-950/35 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/60'
+                            }`}
+                          >
+                            <span>#{opt.tag}</span>
+                            {selected && <Check className="w-3 h-3" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center gap-4 px-4 py-3.5">

@@ -294,6 +294,10 @@ export function mapVideoDoc(id: string, data: Record<string, unknown>): VideoRec
           ? 'safe'
           : undefined,
     safetyScore: Number.isFinite(Number(data.safetyScore)) ? Number(data.safetyScore) : undefined,
+    filterPreset: data.filterPreset ? String(data.filterPreset) : undefined,
+    location: data.location ? String(data.location) : undefined,
+    madeForKids: typeof data.madeForKids === 'boolean' ? data.madeForKids : undefined,
+    overlayText: data.overlayText ? String(data.overlayText) : undefined,
     createdAtMs: tsToMs(data.createdAt),
     updatedAtMs: tsToMs(data.updatedAt),
   };

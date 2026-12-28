@@ -246,6 +246,13 @@ function ClipSaveRouter() {
     content = (
       <SearchPage
         queryText={params.get('q') || ''}
+        initialType={params.get('type') || undefined}
+        initialCategory={params.get('cat') || undefined}
+        initialLocation={params.get('location') || undefined}
+        initialTag={params.get('tag') || undefined}
+        initialDate={params.get('date') || undefined}
+        initialDuration={params.get('dur') || undefined}
+        initialSort={params.get('sort') || undefined}
         onNavigate={navigate}
         onSearchSubmit={handleSearchSubmit}
       />

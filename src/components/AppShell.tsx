@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Bell,
   BellRing,
@@ -28,6 +28,7 @@ import { useApp } from '../context/AppContext';
 import { formatRelativeTime } from '../lib/format';
 import { AuthModal } from './AuthModal';
 import { BrandLogo } from './BrandLogo';
+import { SearchBar } from './SearchBar';
 
 interface AppShellProps {
   currentPath: string;
@@ -67,17 +68,17 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
 
+  useEffect(() => {
+    if (currentPath.startsWith('/search')) {
+      const sp = new URLSearchParams(window.location.search);
+      const qParam = sp.get('q') || '';
+      if (qParam) setSearchInput(qParam);
+    }
+  }, [currentPath]);
+
   const isWatchPage = currentPath.startsWith('/watch/');
   const isShortsPage = currentPath.startsWith('/shorts');
   const isChannelPage = currentPath.startsWith('/channel/');
-
-  const handleSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = searchInput.trim();
-    if (!q) return;
-    setMobileSearchOpen(false);
-    onSearchSubmit(q);
-  };
 
   const navItems = [
     { path: '/', label: tr('navHome'), icon: Home },
@@ -114,7 +115,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         }`}
       >
         {mobileSearchOpen ? (
-          <form onSubmit={handleSearch} className="flex items-center gap-2 w-full sm:hidden">
+          <div className="flex items-center gap-2 w-full sm:hidden">
             <button
               type="button"
               onClick={() => setMobileSearchOpen(false)}
@@ -123,22 +124,16 @@ export const AppShell: React.FC<AppShellProps> = ({
             >
               ←
             </button>
-            <input
-              type="text"
+            <SearchBar
+              variant="mobile"
               autoFocus
               value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder={tr('searchPlaceholder')}
-              className="flex-1 h-10 px-4 rounded-full bg-neutral-100 dark:bg-neutral-800 text-sm outline-none focus:ring-2 focus:ring-rose-500"
+              onChange={setSearchInput}
+              onSubmitQuery={onSearchSubmit}
+              onNavigate={onNavigate}
+              onCloseMobile={() => setMobileSearchOpen(false)}
             />
-            <button
-              type="submit"
-              className="w-10 h-10 rounded-full bg-neutral-100 dark:bg-neutral-800 flex items-center justify-center shrink-0 cursor-pointer"
-              aria-label={tr('searchBtn')}
-            >
-              <Search className="w-4 h-4" />
-            </button>
-          </form>
+          </div>
         ) : (
           <>
             {/* Left: Menu (desktop) + BrandLogo */}
@@ -161,26 +156,14 @@ export const AppShell: React.FC<AppShellProps> = ({
               </button>
             </div>
 
-            {/* Center: Desktop Search Bar */}
-            <form
-              onSubmit={handleSearch}
-              className="hidden sm:flex items-center flex-1 max-w-[580px] mx-2"
-            >
-              <input
-                type="text"
-                value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
-                placeholder={tr('searchPlaceholder')}
-                className="flex-1 h-10 pl-4 pr-3 rounded-l-full bg-neutral-50 dark:bg-[#121212] border border-neutral-300 dark:border-neutral-700 focus:border-rose-500 dark:focus:border-rose-500 text-sm outline-none transition-colors"
-              />
-              <button
-                type="submit"
-                className="h-10 px-5 rounded-r-full bg-neutral-100 dark:bg-neutral-800 border border-l-0 border-neutral-300 dark:border-neutral-700 hover:bg-neutral-200 dark:hover:bg-neutral-700 flex items-center justify-center cursor-pointer transition-colors"
-                aria-label={tr('searchBtn')}
-              >
-                <Search className="w-4 h-4 text-neutral-700 dark:text-neutral-200" />
-              </button>
-            </form>
+            {/* Center: Desktop Smart Search Bar with Auto-Filter, Tag & Location Suggestions */}
+            <SearchBar
+              variant="desktop"
+              value={searchInput}
+              onChange={setSearchInput}
+              onSubmitQuery={onSearchSubmit}
+              onNavigate={onNavigate}
+            />
 
             {/* Right: Ultra-clean mobile Search + Notifications; full controls on desktop */}
             <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">

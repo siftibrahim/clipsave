@@ -139,15 +139,15 @@ export const VideoCard: React.FC<VideoCardProps> = ({
     setLocalVideoReaction(video.videoId, nextLiked ? 'like' : null);
     patchVideoCounts(video.videoId, { likesCount: nextCount });
     setLikeBusy(true);
-    try {
+    const runCardLikeTx = async () => {
       const rRef = doc(db, 'videos', video.videoId, 'likes', user.uid);
       const vRef = doc(db, 'videos', video.videoId);
-      const res = await runTransaction(db, async (tx) => {
+      return runTransaction(db, async (tx) => {
         const [vSnap, rSnap] = await Promise.all([tx.get(vRef), tx.get(rRef)]);
         if (!vSnap.exists()) throw new Error('Video not found');
         const vData = vSnap.data() as Record<string, unknown>;
-        const curLikes = Number(vData.likesCount || 0);
-        const curDislikes = Number(vData.dislikesCount || 0);
+        const curLikes = Math.max(0, Math.round(Number(vData.likesCount || 0) || 0));
+        const curDislikes = Math.max(0, Math.round(Number(vData.dislikesCount || 0) || 0));
         const prevSrv = rSnap.exists()
           ? (rSnap.data().reaction === 'dislike' ? 'dislike' : 'like')
           : null;
@@ -167,6 +167,24 @@ export const VideoCard: React.FC<VideoCardProps> = ({
         tx.update(vRef, patch);
         return { liked: true, likesCount: likesNext, dislikesCount: dislikesNext };
       });
+    };
+
+    try {
+      let res: { liked: boolean; likesCount: number; dislikesCount: number };
+      try {
+        res = await runCardLikeTx();
+      } catch (firstErr) {
+        const firstCode =
+          typeof firstErr === 'object' && firstErr && 'code' in firstErr
+            ? String((firstErr as { code?: unknown }).code || '')
+            : '';
+        if (firstCode === 'permission-denied') {
+          await user.getIdToken(true).catch(() => {});
+          res = await runCardLikeTx();
+        } else {
+          throw firstErr;
+        }
+      }
       setLocalVideoReaction(video.videoId, res.liked ? 'like' : null);
       patchVideoCounts(video.videoId, { likesCount: res.likesCount, dislikesCount: res.dislikesCount });
     } catch (err) {

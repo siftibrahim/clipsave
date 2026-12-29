@@ -513,15 +513,15 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     setVideo((prev) => (prev ? { ...prev, likesCount: nextLikes, dislikesCount: nextDislikes } : prev));
     patchVideoCounts(video.videoId, { likesCount: nextLikes, dislikesCount: nextDislikes });
 
-    try {
+    const runReactionTx = async () => {
       const rRef = doc(db, 'videos', video.videoId, 'likes', user.uid);
       const vRef = doc(db, 'videos', video.videoId);
-      const txResult = await runTransaction(db, async (tx) => {
+      return runTransaction(db, async (tx) => {
         const [vSnap, rSnap] = await Promise.all([tx.get(vRef), tx.get(rRef)]);
         if (!vSnap.exists()) throw new Error('Video not found');
         const vData = vSnap.data() as Record<string, unknown>;
-        const curLikes = Number(vData.likesCount || 0);
-        const curDislikes = Number(vData.dislikesCount || 0);
+        const curLikes = Math.max(0, Math.round(Number(vData.likesCount || 0) || 0));
+        const curDislikes = Math.max(0, Math.round(Number(vData.dislikesCount || 0) || 0));
         const prevSrv: 'like' | 'dislike' | null = rSnap.exists()
           ? (rSnap.data().reaction === 'dislike' ? 'dislike' : 'like')
           : null;
@@ -553,6 +553,24 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
         });
         return { reaction: kind, likesCount: likesNext, dislikesCount: dislikesNext, addedLike: kind === 'like' };
       });
+    };
+
+    try {
+      let txResult: { reaction: 'like' | 'dislike' | null; likesCount: number; dislikesCount: number; addedLike: boolean };
+      try {
+        txResult = await runReactionTx();
+      } catch (firstErr) {
+        const firstCode =
+          typeof firstErr === 'object' && firstErr && 'code' in firstErr
+            ? String((firstErr as { code?: unknown }).code || '')
+            : '';
+        if (firstCode === 'permission-denied') {
+          await user.getIdToken(true).catch(() => {});
+          txResult = await runReactionTx();
+        } else {
+          throw firstErr;
+        }
+      }
 
       setReaction(txResult.reaction);
       setLocalVideoReaction(video.videoId, txResult.reaction);
@@ -570,7 +588,14 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
       }
     } catch (err) {
       const code = typeof err === 'object' && err && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
-      console.warn('Reaction update failed:', code || err);
+      let evFlag = '';
+      try {
+        const tok = await user.getIdTokenResult();
+        evFlag = tok.claims.email_verified ? 'ev1' : 'ev0';
+      } catch {
+        evFlag = 'ev?';
+      }
+      console.warn('Reaction update failed:', code || err, evFlag);
       // Revert cleanly if Firestore rejects
       setReaction(prevReaction);
       setLocalVideoReaction(video.videoId, prevReaction);
@@ -579,8 +604,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
       const msg =
         code === 'permission-denied'
           ? lang === 'bn'
-            ? 'লাইক পারমিশন পাওয়া যায়নি। আবার লগইন করে চেষ্টা করুন।'
-            : 'Permission denied updating reaction. Please sign in again.'
+            ? `লাইক পারমিশন পাওয়া যায়নি (${evFlag})। লগআউট করে আবার লগইন করুন।`
+            : `Permission denied updating reaction (${evFlag}). Please sign out and sign in again.`
           : lang === 'bn'
             ? 'লাইক আপডেট করা যায়নি, আবার চেষ্টা করুন।'
             : 'Could not update reaction. Please try again.';

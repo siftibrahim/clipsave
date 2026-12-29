@@ -384,15 +384,15 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
       setLikeDeltaMap((p) => ({ ...p, [video.videoId]: (p[video.videoId] || 0) + optimisticDelta }));
     }
 
-    try {
+    const runShortTx = async () => {
       const rRef = doc(db, 'videos', video.videoId, 'likes', user.uid);
       const vRef = doc(db, 'videos', video.videoId);
-      const txRes = await runTransaction(db, async (tx) => {
+      return runTransaction(db, async (tx) => {
         const [vSnap, rSnap] = await Promise.all([tx.get(vRef), tx.get(rRef)]);
         if (!vSnap.exists()) throw new Error('Video not found');
         const vData = vSnap.data() as Record<string, unknown>;
-        const curLikes = Number(vData.likesCount || 0);
-        const curDislikes = Number(vData.dislikesCount || 0);
+        const curLikes = Math.max(0, Math.round(Number(vData.likesCount || 0) || 0));
+        const curDislikes = Math.max(0, Math.round(Number(vData.dislikesCount || 0) || 0));
         const prevSrv: 'like' | 'dislike' | null = rSnap.exists()
           ? (rSnap.data().reaction === 'dislike' ? 'dislike' : 'like')
           : null;
@@ -416,6 +416,24 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
         tx.update(vRef, { likesCount: likesNext, dislikesCount: dislikesNext, updatedAt: serverTimestamp() });
         return { reaction: kind, likesCount: likesNext, dislikesCount: dislikesNext };
       });
+    };
+
+    try {
+      let txRes: { reaction: 'like' | 'dislike' | null; likesCount: number; dislikesCount: number };
+      try {
+        txRes = await runShortTx();
+      } catch (firstErr) {
+        const firstCode =
+          typeof firstErr === 'object' && firstErr && 'code' in firstErr
+            ? String((firstErr as { code?: unknown }).code || '')
+            : '';
+        if (firstCode === 'permission-denied') {
+          await user.getIdToken(true).catch(() => {});
+          txRes = await runShortTx();
+        } else {
+          throw firstErr;
+        }
+      }
 
       setReactionMap((p) => ({ ...p, [video.videoId]: txRes.reaction }));
       setLocalVideoReaction(video.videoId, txRes.reaction);
@@ -432,8 +450,8 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
       const msg =
         code === 'permission-denied'
           ? isBn
-            ? 'লাইক পারমিশন পাওয়া যায়নি। আবার লগইন করে চেষ্টা করুন।'
-            : 'Permission denied updating reaction. Please sign in again.'
+            ? 'লাইক পারমিশন পাওয়া যায়নি। লগআউট করে আবার লগইন করুন।'
+            : 'Permission denied updating reaction. Please sign out and sign in again.'
           : isBn
             ? 'লাইক আপডেট করা যায়নি, আবার চেষ্টা করুন।'
             : 'Could not update reaction. Please try again.';

@@ -643,7 +643,13 @@ service cloud.firestore {
             && incoming().views == (('views' in existing() && existing().views is number) ? existing().views : 0) + 1
           ) ||
           (
-            isVerified()
+            isSignedIn()
+            && (
+              existing().visibility == 'public'
+              || existing().visibility == 'unlisted'
+              || isOwner(existing().ownerUid)
+              || isAdmin()
+            )
             && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'dislikesCount', 'updatedAt'])
             && incoming().likesCount is number
             && incoming().likesCount >= 0
@@ -676,14 +682,14 @@ service cloud.firestore {
       match /likes/{uid} {
         allow get: if isValidId(videoId) && isValidId(uid);
         allow list: if isSignedIn() && isValidId(videoId) && resource.data.uid == request.auth.uid;
-        allow create: if isVerified() && isValidId(videoId) && isValidId(uid) && isOwner(uid)
+        allow create: if isSignedIn() && isValidId(videoId) && isValidId(uid) && isOwner(uid)
           && isValidLike(incoming(), uid)
           && incoming().likedAt == request.time;
-        allow update: if isVerified() && isValidId(videoId) && isValidId(uid) && isOwner(uid)
+        allow update: if isSignedIn() && isValidId(videoId) && isValidId(uid) && isOwner(uid)
           && isValidLike(incoming(), uid)
           && incoming().likedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'reaction', 'likedAt']);
-        allow delete: if isVerified() && isValidId(videoId) && isValidId(uid) && (isOwner(uid) || isAdmin());
+        allow delete: if isSignedIn() && isValidId(videoId) && isValidId(uid) && (isOwner(uid) || isAdmin());
       }
 
       match /comments/{commentId} {
@@ -696,11 +702,12 @@ service cloud.firestore {
           && (!('hearted' in incoming()) || incoming().hearted == false)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
-        allow update: if isVerified() && isValidId(videoId) && isValidId(commentId)
+        allow update: if isSignedIn() && isValidId(videoId) && isValidId(commentId)
           && incoming().updatedAt == request.time
           && (
             (
-              isValidComment(incoming(), commentId, videoId)
+              isVerified()
+              && isValidComment(incoming(), commentId, videoId)
               && incoming().commentId == existing().commentId
               && incoming().videoId == existing().videoId
               && incoming().authorUid == existing().authorUid
@@ -739,11 +746,11 @@ service cloud.firestore {
         match /likes/{uid} {
           allow get: if isValidId(videoId) && isValidId(commentId) && isValidId(uid);
           allow list: if isSignedIn() && isValidId(videoId) && isValidId(commentId) && resource.data.uid == request.auth.uid;
-          allow create: if isVerified() && isValidId(videoId) && isValidId(commentId) && isValidId(uid) && isOwner(uid)
+          allow create: if isSignedIn() && isValidId(videoId) && isValidId(commentId) && isValidId(uid) && isOwner(uid)
             && isValidCommentLike(incoming(), uid)
             && incoming().likedAt == request.time;
           allow update: if false;
-          allow delete: if isVerified() && isValidId(videoId) && isValidId(commentId) && isValidId(uid) && (isOwner(uid) || isAdmin());
+          allow delete: if isSignedIn() && isValidId(videoId) && isValidId(commentId) && isValidId(uid) && (isOwner(uid) || isAdmin());
         }
       }
     }

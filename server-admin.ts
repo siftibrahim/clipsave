@@ -97,6 +97,7 @@ export interface PlatformState {
     monetizationEnabled: boolean;
     newChannelsEnabled: boolean;
     publicSharingEnabled: boolean;
+    youtubeEmbedsEnabled?: boolean;
     maintenanceMode: boolean;
     temporaryShutdown: boolean;
     emergencyLockdown: boolean;
@@ -688,6 +689,7 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
       monetizationEnabled: true,
       newChannelsEnabled: true,
       publicSharingEnabled: true,
+      youtubeEmbedsEnabled: true,
       maintenanceMode: false,
       temporaryShutdown: false,
       emergencyLockdown: false,
@@ -2719,6 +2721,7 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
           'monetizationEnabled',
           'newChannelsEnabled',
           'publicSharingEnabled',
+          'youtubeEmbedsEnabled',
           'maintenanceMode',
           'temporaryShutdown',
           'emergencyLockdown',

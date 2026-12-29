@@ -57,6 +57,20 @@ import {
 } from '../lib/socialApi';
 import { fetchVideoTrustStats, reportViewProgress } from '../lib/trustApi';
 import { trackViralEvent } from '../lib/viralApi';
+import {
+  extractLiveYouTubeId,
+  fetchYouTubeApiVideo,
+  getVideoYouTubeId,
+  getYouTubeEmbedUrl,
+  isExternalChannelUid,
+  isLiveYouTubeVideoId,
+  isYouTubeEmbedVideo,
+  searchYouTubeApiVideos,
+} from '../lib/youtube';
+import {
+  findStarterPackVideoByYtId,
+  getStarterPackVideoRecords,
+} from '../lib/youtubeStarterPack';
 import type { Channel, NotifyMode, VideoComment, VideoRecord } from '../types/media';
 
 interface WatchPageProps {
@@ -71,6 +85,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     user,
     myChannel,
     isAdmin,
+    settings,
     videos,
     watchHistory,
     isSaved,
@@ -132,6 +147,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   const [qualifiedViews, setQualifiedViews] = useState(0);
   const [ageConfirmedForId, setAgeConfirmedForId] = useState<string>('');
   const [seekRequest, setSeekRequest] = useState<{ sec: number; nonce: number } | null>(null);
+  const [liveRelated, setLiveRelated] = useState<VideoRecord[]>([]);
+  const isLiveApiVideo = isLiveYouTubeVideoId(videoId);
 
   useEffect(() => {
     activeWatchRef.current = null;
@@ -230,6 +247,78 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     viewCountedRef.current = false;
     viewVisitIdRef.current += 1;
     window.scrollTo({ top: 0, behavior: 'auto' });
+
+    // Live API embed video: skip Firestore listeners/writes so playback is instant with zero errors
+    if (isLiveYouTubeVideoId(videoId)) {
+      const ytId = extractLiveYouTubeId(videoId);
+      setComments([]);
+      fsCommentsRef.current = [];
+      srvCommentsRef.current = [];
+      if (!ytId) {
+        setVideo(null);
+        setLoading(false);
+        return () => {
+          active = false;
+        };
+      }
+      const starterHit = findStarterPackVideoByYtId(ytId);
+      if (starterHit) {
+        setVideo(starterHit);
+        setLoading(false);
+        const sameCat = getStarterPackVideoRecords(starterHit.category).filter(
+          (x) => x.externalVideoId !== ytId
+        );
+        const otherCat = getStarterPackVideoRecords('all').filter(
+          (x) => x.externalVideoId !== ytId && x.category !== starterHit.category
+        );
+        setLiveRelated([...sameCat, ...otherCat].slice(0, 12));
+      } else {
+        setLoading(true);
+      }
+      void fetchYouTubeApiVideo(ytId).then((loaded) => {
+        if (!active) return;
+        const resolved = loaded
+          ? {
+              ...starterHit,
+              ...loaded,
+              title: loaded.title || starterHit?.title || `Video ${ytId}`,
+              description: loaded.description || starterHit?.description || '',
+              category:
+                loaded.category === 'entertainment' && starterHit?.category
+                  ? starterHit.category
+                  : loaded.category,
+            }
+          : starterHit;
+        setVideo(resolved);
+        setLoading(false);
+        if (resolved && settings.youtubeEmbedsEnabled !== false) {
+          void searchYouTubeApiVideos({
+            q: resolved.title.split(/\s+/).slice(0, 4).join(' '),
+            category: resolved.category,
+            maxResults: 10,
+          }).then((rel) => {
+            if (!active) return;
+            const liveItems = rel.videos.filter((x) => x.externalVideoId !== ytId);
+            if (liveItems.length > 0) {
+              setLiveRelated(liveItems);
+            } else if (!starterHit) {
+              const sameCat = getStarterPackVideoRecords(resolved.category).filter(
+                (x) => x.externalVideoId !== ytId
+              );
+              const otherCat = getStarterPackVideoRecords('all').filter(
+                (x) => x.externalVideoId !== ytId && x.category !== resolved.category
+              );
+              setLiveRelated([...sameCat, ...otherCat].slice(0, 12));
+            }
+          });
+        }
+      });
+      return () => {
+        active = false;
+      };
+    }
+
+    setLiveRelated([]);
 
     // Real-time Firestore listener so views, likes, dislikes & comments update live like YouTube
     let metaFetched = false;
@@ -840,6 +929,20 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     );
   }
 
+  const isEmbedVideo = isYouTubeEmbedVideo(video);
+  const embedYtId = isEmbedVideo ? getVideoYouTubeId(video) : null;
+  const embedSrc = embedYtId ? getYouTubeEmbedUrl(embedYtId) : '';
+  if (isEmbedVideo && settings.youtubeEmbedsEnabled === false && !isAdmin) {
+    return (
+      <div className="py-24 text-center space-y-4">
+        <p className="text-neutral-500">{tr('videoNotFound')}</p>
+        <button type="button" onClick={() => onNavigate('/')} className="h-10 px-5 rounded-full bg-rose-600 text-white text-sm font-semibold cursor-pointer">
+          {tr('navHome')}
+        </button>
+      </div>
+    );
+  }
+
   const saved = isSaved(video.videoId);
   const subbed = isSubscribed(video.ownerUid);
   const liveVideoChannel = resolveChannelMeta(video.ownerUid, {
@@ -968,6 +1071,18 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                 </button>
               </div>
             </div>
+          ) : isEmbedVideo && embedSrc ? (
+            <div className="relative w-full aspect-video max-h-[75vh] bg-black">
+              <iframe
+                key={video.videoId}
+                src={embedSrc}
+                title={video.title}
+                className="w-full h-full border-0"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                allowFullScreen
+                referrerPolicy="strict-origin-when-cross-origin"
+              />
+            </div>
           ) : (
             <VideoPlayer
               key={video.videoId}
@@ -1041,6 +1156,18 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                     </button>
                   </div>
                 </div>
+              ) : isEmbedVideo && embedSrc ? (
+                <div className="relative w-full aspect-video bg-black">
+                  <iframe
+                    key={video.videoId}
+                    src={embedSrc}
+                    title={video.title}
+                    className="w-full h-full border-0"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                    allowFullScreen
+                    referrerPolicy="strict-origin-when-cross-origin"
+                  />
+                </div>
               ) : (
                 <VideoPlayer
                   key={video.videoId}
@@ -1103,7 +1230,11 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
               <div className="flex items-center gap-3 min-w-0">
                 <button
                   type="button"
-                  onClick={() => onNavigate(`/channel/${encodeURIComponent(video.ownerUid)}`)}
+                  onClick={() =>
+                    isExternalChannelUid(video.ownerUid)
+                      ? onNavigate(`/search?q=${encodeURIComponent(liveChannelName)}`)
+                      : onNavigate(`/channel/${encodeURIComponent(video.ownerUid)}`)
+                  }
                   className="w-10 h-10 rounded-full overflow-hidden bg-rose-600 text-white font-bold flex items-center justify-center shrink-0 cursor-pointer"
                 >
                   {liveChannelAvatar ? (
@@ -1115,18 +1246,24 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                 <div className="min-w-0">
                   <button
                     type="button"
-                    onClick={() => onNavigate(`/channel/${encodeURIComponent(video.ownerUid)}`)}
+                    onClick={() =>
+                      isExternalChannelUid(video.ownerUid)
+                        ? onNavigate(`/search?q=${encodeURIComponent(liveChannelName)}`)
+                        : onNavigate(`/channel/${encodeURIComponent(video.ownerUid)}`)
+                    }
                     className="font-semibold text-sm flex items-center gap-1 hover:underline truncate cursor-pointer"
                   >
                     {liveChannelName}
-                    {Boolean(channel?.verified || isChannelVerified(video.ownerUid)) && (
+                    {!isExternalChannelUid(video.ownerUid) && Boolean(channel?.verified || isChannelVerified(video.ownerUid)) && (
                       <BadgeCheck className="w-4 h-4 text-sky-500 shrink-0" />
                     )}
                   </button>
-                  <p className="text-xs text-neutral-500">{displaySubscribers} {tr('subscribers')}</p>
+                  {!isLiveApiVideo && (
+                    <p className="text-xs text-neutral-500">{displaySubscribers} {tr('subscribers')}</p>
+                  )}
                 </div>
 
-                {!isOwner && (
+                {!isOwner && !isLiveApiVideo && (
                   <div className="flex items-center gap-1.5 relative shrink-0">
                     <button
                       type="button"
@@ -1198,48 +1335,52 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
               </div>
 
               <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-                <div className="inline-flex items-center rounded-full bg-neutral-100 dark:bg-neutral-800 overflow-hidden shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => void handleReact('like')}
-                    className={`inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-semibold cursor-pointer ${
-                      reaction === 'like' ? 'bg-rose-600 text-white' : 'hover:bg-neutral-200 dark:hover:bg-neutral-700'
-                    }`}
-                  >
-                    <ThumbsUp className="w-4 h-4" />
-                    {video.likesCount}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleReact('dislike')}
-                    className={`inline-flex items-center h-9 px-3 border-l border-neutral-200 dark:border-neutral-700 cursor-pointer ${
-                      reaction === 'dislike' ? 'bg-neutral-700 text-white' : 'hover:bg-neutral-200 dark:hover:bg-neutral-700'
-                    }`}
-                    aria-label={tr('dislike')}
-                  >
-                    <ThumbsDown className="w-4 h-4" />
-                  </button>
-                </div>
+                {!isLiveApiVideo && (
+                  <>
+                    <div className="inline-flex items-center rounded-full bg-neutral-100 dark:bg-neutral-800 overflow-hidden shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void handleReact('like')}
+                        className={`inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-semibold cursor-pointer ${
+                          reaction === 'like' ? 'bg-rose-600 text-white' : 'hover:bg-neutral-200 dark:hover:bg-neutral-700'
+                        }`}
+                      >
+                        <ThumbsUp className="w-4 h-4" />
+                        {video.likesCount}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleReact('dislike')}
+                        className={`inline-flex items-center h-9 px-3 border-l border-neutral-200 dark:border-neutral-700 cursor-pointer ${
+                          reaction === 'dislike' ? 'bg-neutral-700 text-white' : 'hover:bg-neutral-200 dark:hover:bg-neutral-700'
+                        }`}
+                        aria-label={tr('dislike')}
+                      >
+                        <ThumbsDown className="w-4 h-4" />
+                      </button>
+                    </div>
 
-                <button
-                  type="button"
-                  onClick={() => void toggleSave(video)}
-                  className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-semibold shrink-0 cursor-pointer ${
-                    saved ? 'bg-rose-600 text-white' : 'bg-neutral-100 dark:bg-neutral-800'
-                  }`}
-                >
-                  <Bookmark className="w-4 h-4" fill={saved ? 'currentColor' : 'none'} />
-                  {saved ? tr('saved') : tr('save')}
-                </button>
+                    <button
+                      type="button"
+                      onClick={() => void toggleSave(video)}
+                      className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-semibold shrink-0 cursor-pointer ${
+                        saved ? 'bg-rose-600 text-white' : 'bg-neutral-100 dark:bg-neutral-800'
+                      }`}
+                    >
+                      <Bookmark className="w-4 h-4" fill={saved ? 'currentColor' : 'none'} />
+                      {saved ? tr('saved') : tr('save')}
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => setPlaylistModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-xs font-semibold shrink-0 cursor-pointer"
-                >
-                  <ListPlus className="w-4 h-4" />
-                  {tr('saveToPlaylist')}
-                </button>
+                    <button
+                      type="button"
+                      onClick={() => setPlaylistModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-xs font-semibold shrink-0 cursor-pointer"
+                    >
+                      <ListPlus className="w-4 h-4" />
+                      {tr('saveToPlaylist')}
+                    </button>
+                  </>
+                )}
 
                 <button
                   type="button"
@@ -1255,7 +1396,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                   {tr('share')}
                 </button>
 
-                {video.allowDownload && (
+                {video.allowDownload && !isEmbedVideo && (
                   <a
                     href={`${video.videoUrl}?download=1&filename=${encodeURIComponent(video.title)}`}
                     download={`${video.title}.mp4`}
@@ -1280,7 +1421,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
             {/* Description Box */}
             <div className="rounded-2xl bg-neutral-100 dark:bg-[#1a1a1a] p-4 space-y-2 text-sm">
               <p className="font-semibold text-xs text-neutral-700 dark:text-neutral-300 tabular-nums">
-                {formatViews(Math.max(video.views, qualifiedViews), lang)} · {formatRelativeTime(video.createdAtMs, lang)} · {formatBytes(video.fileSizeBytes)}
+                {formatViews(Math.max(video.views, qualifiedViews), lang)} · {formatRelativeTime(video.createdAtMs, lang)}{!isEmbedVideo ? ` · ${formatBytes(video.fileSizeBytes)}` : ''}
               </p>
               <p className={`whitespace-pre-wrap leading-relaxed ${descExpanded ? '' : 'line-clamp-3'}`}>
                 {video.description ? renderDescriptionText(video.description) : tr('descPlaceholder')}
@@ -1338,40 +1479,42 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
               )}
             </div>
 
-            {/* Comments Section */}
-            <section className="pt-2 space-y-4">
-              <h2 className="text-base font-bold">{comments.length} {tr('comments')}</h2>
-              <form onSubmit={handlePostComment} className="space-y-2">
-                {replyTo && (
-                  <div className="flex items-center justify-between text-xs bg-neutral-100 dark:bg-neutral-800 px-3 py-1.5 rounded-lg">
-                    <span>{tr('reply')} → <strong>{replyTo.authorName}</strong></span>
-                    <button type="button" onClick={() => setReplyTo(null)} className="underline cursor-pointer">{tr('cancel')}</button>
+            {/* Comments Section (native/saved videos) */}
+            {!isLiveApiVideo && (
+              <section className="pt-2 space-y-4">
+                <h2 className="text-base font-bold">{comments.length} {tr('comments')}</h2>
+                <form onSubmit={handlePostComment} className="space-y-2">
+                  {replyTo && (
+                    <div className="flex items-center justify-between text-xs bg-neutral-100 dark:bg-neutral-800 px-3 py-1.5 rounded-lg">
+                      <span>{tr('reply')} → <strong>{replyTo.authorName}</strong></span>
+                      <button type="button" onClick={() => setReplyTo(null)} className="underline cursor-pointer">{tr('cancel')}</button>
+                    </div>
+                  )}
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={commentText}
+                      onChange={(e) => setCommentText(e.target.value)}
+                      placeholder={tr('addComment')}
+                      maxLength={1000}
+                      className="flex-1 h-10 px-4 rounded-full bg-neutral-100 dark:bg-[#1a1a1a] text-sm focus:outline-none focus:ring-2 focus:ring-rose-500"
+                    />
+                    <button type="submit" disabled={postingComment} className="h-10 px-4 rounded-full bg-rose-600 text-white text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60">
+                      <Send className="w-4 h-4" />
+                      <span className="hidden sm:inline">{tr('postComment')}</span>
+                    </button>
                   </div>
-                )}
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={commentText}
-                    onChange={(e) => setCommentText(e.target.value)}
-                    placeholder={tr('addComment')}
-                    maxLength={1000}
-                    className="flex-1 h-10 px-4 rounded-full bg-neutral-100 dark:bg-[#1a1a1a] text-sm focus:outline-none focus:ring-2 focus:ring-rose-500"
-                  />
-                  <button type="submit" disabled={postingComment} className="h-10 px-4 rounded-full bg-rose-600 text-white text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60">
-                    <Send className="w-4 h-4" />
-                    <span className="hidden sm:inline">{tr('postComment')}</span>
-                  </button>
-                </div>
-              </form>
+                </form>
 
-              <div className="space-y-4 pt-2">
-                {rootComments.length === 0 ? (
-                  <p className="text-sm text-neutral-500">{tr('noComments')}</p>
-                ) : (
-                  rootComments.map((c) => renderComment(c))
-                )}
-              </div>
-            </section>
+                <div className="space-y-4 pt-2">
+                  {rootComments.length === 0 ? (
+                    <p className="text-sm text-neutral-500">{tr('noComments')}</p>
+                  ) : (
+                    rootComments.map((c) => renderComment(c))
+                  )}
+                </div>
+              </section>
+            )}
           </div>
         </div>
 
@@ -1398,15 +1541,26 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
             </label>
           </div>
           <div className="space-y-2">
-            {upNext.map((v) => (
-              <VideoCard
-                key={v.videoId}
-                video={v}
-                variant="row"
-                onOpen={(vid) => onNavigate(`/watch/${encodeURIComponent(vid.videoId)}`)}
-                onOpenChannel={(uid) => onNavigate(`/channel/${encodeURIComponent(uid)}`)}
-              />
-            ))}
+            {[
+              ...upNext,
+              ...liveRelated.filter(
+                (rv) => !upNext.some((u) => u.externalVideoId && u.externalVideoId === rv.externalVideoId)
+              ),
+            ]
+              .slice(0, 14)
+              .map((v) => (
+                <VideoCard
+                  key={v.videoId}
+                  video={v}
+                  variant="row"
+                  onOpen={(vid) => onNavigate(`/watch/${encodeURIComponent(vid.videoId)}`)}
+                  onOpenChannel={(uid) =>
+                    isExternalChannelUid(uid)
+                      ? onNavigate(`/search?q=${encodeURIComponent(v.channelName)}`)
+                      : onNavigate(`/channel/${encodeURIComponent(uid)}`)
+                  }
+                />
+              ))}
           </div>
         </aside>
       </div>

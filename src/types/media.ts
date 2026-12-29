@@ -145,6 +145,8 @@ export interface VideoRecord {
   madeForKids?: boolean;
   overlayText?: string;
   ownerVerified?: boolean;
+  sourceType?: 'native' | 'youtube';
+  externalVideoId?: string;
   publishOrigin?: PublishOriginRecord;
   publishHistory?: PublishOriginRecord[];
   source?: 'firestore' | 'server_directory';
@@ -305,6 +307,7 @@ export interface SiteSettingsItem {
   monetizationEnabled?: boolean;
   newChannelsEnabled?: boolean;
   publicSharingEnabled?: boolean;
+  youtubeEmbedsEnabled?: boolean;
   temporaryShutdown?: boolean;
   emergencyLockdown?: boolean;
 }

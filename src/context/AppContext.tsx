@@ -44,6 +44,7 @@ import { sanitizeHandle } from '../lib/format';
 import { t, type TranslationKey } from '../lib/i18n';
 import { evaluatePasswordStrength } from '../lib/passwordPolicy';
 import { deleteStoredFile } from '../lib/storage';
+import { isYouTubeEmbedVideo } from '../lib/youtube';
 import {
   removeVideoFromDirectory,
   syncCurrentUserToDirectory,
@@ -145,6 +146,7 @@ interface AppContextValue {
   updateSettings: (patch: Partial<SiteSettingsItem>) => Promise<void>;
 
   videos: VideoRecord[];
+  allVideos: VideoRecord[];
   videosLoading: boolean;
   refreshVideos: () => Promise<void>;
   patchVideoCounts: (
@@ -242,6 +244,7 @@ const DEFAULT_SETTINGS: SiteSettingsItem = {
   monetizationEnabled: true,
   newChannelsEnabled: true,
   publicSharingEnabled: true,
+  youtubeEmbedsEnabled: true,
   temporaryShutdown: false,
   emergencyLockdown: false,
 };
@@ -307,6 +310,8 @@ export function mapVideoDoc(id: string, data: Record<string, unknown>): VideoRec
     location: data.location ? String(data.location) : undefined,
     madeForKids: typeof data.madeForKids === 'boolean' ? data.madeForKids : undefined,
     overlayText: data.overlayText ? String(data.overlayText) : undefined,
+    sourceType: data.sourceType === 'youtube' ? 'youtube' : data.sourceType === 'native' ? 'native' : undefined,
+    externalVideoId: data.externalVideoId ? String(data.externalVideoId) : undefined,
     createdAtMs: tsToMs(data.createdAt),
     updatedAtMs: tsToMs(data.updatedAt),
   };
@@ -629,6 +634,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           monetizationEnabled: d.monetizationEnabled !== undefined ? Boolean(d.monetizationEnabled) : prev.monetizationEnabled,
           newChannelsEnabled: d.newChannelsEnabled !== undefined ? Boolean(d.newChannelsEnabled) : prev.newChannelsEnabled,
           publicSharingEnabled: d.publicSharingEnabled !== undefined ? Boolean(d.publicSharingEnabled) : prev.publicSharingEnabled,
+          youtubeEmbedsEnabled: d.youtubeEmbedsEnabled !== undefined ? Boolean(d.youtubeEmbedsEnabled) : prev.youtubeEmbedsEnabled,
           temporaryShutdown: d.temporaryShutdown !== undefined ? Boolean(d.temporaryShutdown) : prev.temporaryShutdown,
           emergencyLockdown: d.emergencyLockdown !== undefined ? Boolean(d.emergencyLockdown) : prev.emergencyLockdown,
         }));
@@ -2436,6 +2442,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         'monetizationEnabled',
         'newChannelsEnabled',
         'publicSharingEnabled',
+        'youtubeEmbedsEnabled',
         'temporaryShutdown',
         'emergencyLockdown',
       ];
@@ -3008,7 +3015,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateMyChannel,
         settings,
         updateSettings,
-        videos: enrichedVideos,
+        videos: settings.youtubeEmbedsEnabled === false
+          ? enrichedVideos.filter((v) => !isYouTubeEmbedVideo(v))
+          : enrichedVideos,
+        allVideos: enrichedVideos,
         videosLoading,
         refreshVideos,
         patchVideoCounts,

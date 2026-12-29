@@ -30,7 +30,13 @@ import {
   scoreChannelMatch,
   scoreVideoMatch,
 } from '../lib/searchSuggestions';
-import type { Channel, VideoCategory } from '../types/media';
+import {
+  isExternalChannelUid,
+  isYouTubeEmbedVideo,
+  searchYouTubeApiVideos,
+} from '../lib/youtube';
+import { getStarterPackVideoRecords } from '../lib/youtubeStarterPack';
+import type { Channel, VideoCategory, VideoRecord } from '../types/media';
 
 interface SearchPageProps {
   queryText: string;
@@ -84,8 +90,13 @@ export const SearchPage: React.FC<SearchPageProps> = ({
   onNavigate,
   onSearchSubmit,
 }) => {
-  const { videos, watchHistory, subscriptions, user, tr, lang, isChannelVerified, resolveChannelMeta } = useApp();
+  const { videos, settings, watchHistory, subscriptions, user, tr, lang, isChannelVerified, resolveChannelMeta } = useApp();
   const isBn = lang === 'bn';
+
+  const [liveApiVideos, setLiveApiVideos] = useState<VideoRecord[]>([]);
+  const [liveApiNextToken, setLiveApiNextToken] = useState<string>('');
+  const [liveApiLoading, setLiveApiLoading] = useState(false);
+  const [liveApiLoadingMore, setLiveApiLoadingMore] = useState(false);
 
   const [channels, setChannels] = useState<Channel[]>([]);
   const [typeFilter, setTypeFilter] = useState<TypeFilter>(() => parseType(initialType));
@@ -360,10 +371,19 @@ export const SearchPage: React.FC<SearchPageProps> = ({
       })
       .filter((x): x is { v: (typeof videos)[number]; relevance: number } => x !== null);
 
-    if (sortBy === 'views') return scored.sort((a, b) => b.v.views - a.v.views).map((x) => x.v);
-    if (sortBy === 'latest') return scored.sort((a, b) => b.v.createdAtMs - a.v.createdAtMs).map((x) => x.v);
-    if (q) return scored.sort((a, b) => b.relevance - a.relevance || b.v.views - a.v.views).map((x) => x.v);
-    return scored.map((x) => x.v);
+    const byNativeFirst = (cmp: (a: typeof scored[number], b: typeof scored[number]) => number) =>
+      scored
+        .sort((a, b) => {
+          const ae = isYouTubeEmbedVideo(a.v);
+          const be = isYouTubeEmbedVideo(b.v);
+          if (ae !== be) return ae ? 1 : -1;
+          return cmp(a, b);
+        })
+        .map((x) => x.v);
+    if (sortBy === 'views') return byNativeFirst((a, b) => b.v.views - a.v.views);
+    if (sortBy === 'latest') return byNativeFirst((a, b) => b.v.createdAtMs - a.v.createdAtMs);
+    if (q) return byNativeFirst((a, b) => b.relevance - a.relevance || b.v.views - a.v.views);
+    return byNativeFirst((a, b) => b.v.createdAtMs - a.v.createdAtMs);
   }, [
     categoryFilter,
     cleanLocFilter,
@@ -374,6 +394,116 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     q,
     resolveChannelMeta,
     sortBy,
+    typeFilter,
+    videos,
+  ]);
+
+  const embedsEnabled = settings.youtubeEmbedsEnabled !== false;
+
+  // Fetch unlimited live embed videos from server proxy when switch is ON
+  useEffect(() => {
+    if (!embedsEnabled || !hasAnyFilterOrQuery || typeFilter === 'channels' || cleanLocFilter) {
+      setLiveApiVideos([]);
+      setLiveApiNextToken('');
+      setLiveApiLoading(false);
+      return;
+    }
+    let active = true;
+    const effectiveQ = queryText.trim() || (cleanTagFilter ? cleanTagFilter : '');
+    const timer = window.setTimeout(async () => {
+      setLiveApiLoading(true);
+      const res = await searchYouTubeApiVideos({
+        q: effectiveQ || undefined,
+        category: categoryFilter !== 'all' ? categoryFilter : undefined,
+        order: sortBy === 'views' ? 'viewCount' : sortBy === 'latest' ? 'date' : 'relevance',
+        videoDuration: durationFilter,
+        isShort: typeFilter === 'shorts',
+        maxResults: 12,
+      });
+      if (!active) return;
+      if (res.enabled && res.configured && res.videos.length > 0) {
+        setLiveApiVideos(res.videos);
+        setLiveApiNextToken(res.nextPageToken || '');
+      } else {
+        setLiveApiVideos([]);
+        setLiveApiNextToken('');
+      }
+      setLiveApiLoading(false);
+    }, 250);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [
+    categoryFilter,
+    cleanLocFilter,
+    cleanTagFilter,
+    durationFilter,
+    embedsEnabled,
+    hasAnyFilterOrQuery,
+    queryText,
+    sortBy,
+    typeFilter,
+  ]);
+
+  const handleLoadMoreLiveVideos = async () => {
+    if (!liveApiNextToken || liveApiLoadingMore || !embedsEnabled) return;
+    setLiveApiLoadingMore(true);
+    const effectiveQ = queryText.trim() || (cleanTagFilter ? cleanTagFilter : '');
+    const res = await searchYouTubeApiVideos({
+      q: effectiveQ || undefined,
+      category: categoryFilter !== 'all' ? categoryFilter : undefined,
+      order: sortBy === 'views' ? 'viewCount' : sortBy === 'latest' ? 'date' : 'relevance',
+      videoDuration: durationFilter,
+      isShort: typeFilter === 'shorts',
+      pageToken: liveApiNextToken,
+      maxResults: 12,
+    });
+    if (res.videos.length > 0) {
+      setLiveApiVideos((prev) => {
+        const seen = new Set(prev.map((x) => x.externalVideoId || x.videoId));
+        return [...prev, ...res.videos.filter((x) => !seen.has(x.externalVideoId || x.videoId))];
+      });
+    }
+    setLiveApiNextToken(res.nextPageToken || '');
+    setLiveApiLoadingMore(false);
+  };
+
+  const combinedVideos = useMemo(() => {
+    if (!embedsEnabled) return matchedVideos;
+    const effectiveQ = queryText.trim() || (cleanTagFilter ? cleanTagFilter : '');
+    const starterExtras =
+      liveApiVideos.length === 0 &&
+      hasAnyFilterOrQuery &&
+      typeFilter !== 'channels' &&
+      typeFilter !== 'shorts' &&
+      !cleanLocFilter &&
+      dateFilter === 'any' &&
+      durationFilter === 'any'
+        ? getStarterPackVideoRecords(categoryFilter, effectiveQ)
+        : [];
+    const candidateExtras = liveApiVideos.length > 0 ? liveApiVideos : starterExtras;
+    if (candidateExtras.length === 0) return matchedVideos;
+    const existingYtIds = new Set<string>();
+    for (const v of videos) {
+      if (v.externalVideoId) existingYtIds.add(v.externalVideoId);
+    }
+    for (const v of matchedVideos) {
+      if (v.externalVideoId) existingYtIds.add(v.externalVideoId);
+    }
+    const extra = candidateExtras.filter((v) => !v.externalVideoId || !existingYtIds.has(v.externalVideoId));
+    return [...matchedVideos, ...extra];
+  }, [
+    categoryFilter,
+    cleanLocFilter,
+    cleanTagFilter,
+    dateFilter,
+    durationFilter,
+    embedsEnabled,
+    hasAnyFilterOrQuery,
+    liveApiVideos,
+    matchedVideos,
+    queryText,
     typeFilter,
     videos,
   ]);
@@ -923,33 +1053,67 @@ export const SearchPage: React.FC<SearchPageProps> = ({
         </section>
       )}
 
-      {/* Matched Videos */}
-      {hasAnyFilterOrQuery && matchedVideos.length > 0 && (
-        <section className="space-y-3">
+      {/* Matched Videos (TwingBox native uploads strictly first, followed by live API embeds) */}
+      {hasAnyFilterOrQuery && combinedVideos.length > 0 && (
+        <section className="space-y-4">
           <h2 className="text-sm font-bold text-neutral-500 uppercase tracking-wider">
-            {tr('videosHeading')} ({matchedVideos.length})
+            {tr('videosHeading')} ({combinedVideos.length}{liveApiNextToken ? '+' : ''})
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-            {matchedVideos.map((v) => (
+            {combinedVideos.map((v) => (
               <VideoCard
                 key={v.videoId}
                 video={v}
-                verified={isChannelVerified(v.ownerUid)}
+                verified={!isExternalChannelUid(v.ownerUid) && isChannelVerified(v.ownerUid)}
                 onOpen={(vid) =>
                   onNavigate(
-                    vid.isShort
+                    vid.isShort && !vid.videoId.startsWith('ytlive_')
                       ? `/shorts?id=${encodeURIComponent(vid.videoId)}`
                       : `/watch/${encodeURIComponent(vid.videoId)}`
                   )
                 }
-                onOpenChannel={(uid) => onNavigate(`/channel/${encodeURIComponent(uid)}`)}
+                onOpenChannel={(uid) =>
+                  isExternalChannelUid(uid)
+                    ? onNavigate(`/search?q=${encodeURIComponent(v.channelName)}`)
+                    : onNavigate(`/channel/${encodeURIComponent(uid)}`)
+                }
               />
             ))}
           </div>
+          {liveApiNextToken && (
+            <div className="flex justify-center pt-2">
+              <button
+                type="button"
+                disabled={liveApiLoadingMore}
+                onClick={() => void handleLoadMoreLiveVideos()}
+                className="h-10 px-6 rounded-full bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                {liveApiLoadingMore
+                  ? isBn
+                    ? 'লোড হচ্ছে...'
+                    : 'Loading…'
+                  : isBn
+                    ? 'আরও ভিডিও দেখুন'
+                    : 'Load more videos'}
+              </button>
+            </div>
+          )}
         </section>
       )}
 
-      {hasAnyFilterOrQuery && matchedChannels.length === 0 && matchedVideos.length === 0 && (
+      {hasAnyFilterOrQuery && liveApiLoading && combinedVideos.length === 0 && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <div key={i} className="animate-pulse space-y-2.5">
+              <div className="w-full aspect-video rounded-xl bg-neutral-200 dark:bg-neutral-800" />
+              <div className="h-4 bg-neutral-200 dark:bg-neutral-800 rounded w-5/6" />
+              <div className="h-3 bg-neutral-200 dark:bg-neutral-800 rounded w-1/2" />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {hasAnyFilterOrQuery && !liveApiLoading && matchedChannels.length === 0 && combinedVideos.length === 0 && (
         <div className="py-16 text-center space-y-3">
           <p className="text-sm text-neutral-500">{tr('noSearchResults')}</p>
           {activeFilterCount > 0 && (

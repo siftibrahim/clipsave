@@ -758,6 +758,7 @@ async function startServer() {
         rtmpConfigured: RTMP_CONFIGURED,
         adsenseConfigured: ADSENSE_CONFIGURED,
         bulksmsConfigured: getBulkSmsConfig().configured,
+        youtubeApiConfigured: Boolean(String(process.env.YOUTUBE_API_KEY || '').trim()),
       },
     });
   });
@@ -767,6 +768,423 @@ async function startServer() {
       configured: getBulkSmsConfig().configured,
       superAdminMaskedPhone: maskPhone(SUPER_ADMIN_PHONE),
     });
+  });
+
+  app.get('/api/youtube/oembed', rateLimit(60), async (req, res) => {
+    const id = String(req.query.id || '').trim();
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(id)) {
+      res.status(400).json({ ok: false, error: 'Invalid YouTube video ID' });
+      return;
+    }
+    const thumb = `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      const oembedRes = await fetch(
+        `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${id}`)}&format=json`,
+        { signal: controller.signal }
+      );
+      clearTimeout(timer);
+      if (!oembedRes.ok) {
+        res.json({ ok: true, id, title: '', authorName: '', thumbnailUrl: thumb });
+        return;
+      }
+      const data = (await oembedRes.json()) as {
+        title?: unknown;
+        author_name?: unknown;
+        thumbnail_url?: unknown;
+      };
+      res.json({
+        ok: true,
+        id,
+        title: String(data.title || '').slice(0, 140),
+        authorName: String(data.author_name || '').slice(0, 80),
+        thumbnailUrl: String(data.thumbnail_url || thumb).slice(0, 500),
+      });
+    } catch {
+      res.json({ ok: true, id, title: '', authorName: '', thumbnailUrl: thumb });
+    }
+  });
+
+  // Server-only YouTube Data API v3 proxy (never leaks YOUTUBE_API_KEY, respects admin master switch, caches to protect quota)
+  const YT_CATEGORY_MAP: Record<string, string> = {
+    entertainment: '24',
+    music: '10',
+    education: '27',
+    tutorials: '26',
+    gaming: '20',
+    vlog: '22',
+    technology: '28',
+    sports: '17',
+    news: '25',
+    movies: '1',
+  };
+  const YT_CAT_ID_TO_SLUG = new Map<string, string>(
+    Object.entries(YT_CATEGORY_MAP).map(([slug, catId]) => [catId, slug])
+  );
+  interface CachedYtResponse<T> {
+    data: T;
+    expiresAt: number;
+  }
+  const ytSearchCache = new Map<string, CachedYtResponse<Record<string, unknown>>>();
+  const ytVideoCache = new Map<string, CachedYtResponse<Record<string, unknown>>>();
+
+  const getYouTubeApiKey = (): string => String(process.env.YOUTUBE_API_KEY || '').trim();
+  const isYoutubeApiEnabledServer = (): boolean =>
+    adminSub.getPlatformState().controls.youtubeEmbedsEnabled !== false;
+
+  const parseIsoDurationToSec = (iso: unknown): number => {
+    const s = String(iso || '');
+    const m = /^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/i.exec(s);
+    if (!m) return 0;
+    const h = Number(m[1] || 0);
+    const min = Number(m[2] || 0);
+    const sec = Number(m[3] || 0);
+    const total = h * 3600 + min * 60 + sec;
+    return Number.isFinite(total) && total >= 0 ? Math.min(86400, total) : 0;
+  };
+
+  const pickYtThumb = (thumbs?: Record<string, { url?: string }>): string => {
+    const candidate =
+      thumbs?.maxres?.url ||
+      thumbs?.high?.url ||
+      thumbs?.medium?.url ||
+      thumbs?.default?.url ||
+      '';
+    if (typeof candidate === 'string' && /^https:\/\/i\d*\.ytimg\.com\//i.test(candidate)) {
+      return candidate.slice(0, 500);
+    }
+    return '';
+  };
+
+  const pruneYtCache = <T,>(cache: Map<string, CachedYtResponse<T>>, maxSize: number) => {
+    const now = Date.now();
+    for (const [k, v] of cache) {
+      if (v.expiresAt <= now) cache.delete(k);
+    }
+    while (cache.size > maxSize) {
+      const oldest = cache.keys().next().value;
+      if (!oldest) break;
+      cache.delete(oldest);
+    }
+  };
+
+  app.get('/api/youtube/status', rateLimit(60), (_req, res) => {
+    res.json({
+      ok: true,
+      configured: Boolean(getYouTubeApiKey()),
+      enabled: isYoutubeApiEnabledServer(),
+    });
+  });
+
+  app.get('/api/youtube/search', rateLimit(40), async (req, res) => {
+    const apiKey = getYouTubeApiKey();
+    const enabled = isYoutubeApiEnabledServer();
+    if (!enabled) {
+      res.json({ ok: true, configured: Boolean(apiKey), enabled: false, videos: [] });
+      return;
+    }
+    if (!apiKey) {
+      res.json({ ok: true, configured: false, enabled: true, videos: [] });
+      return;
+    }
+
+    const q = String(req.query.q || '').trim().slice(0, 100);
+    const rawCat = String(req.query.category || '').trim().toLowerCase();
+    const categorySlug = YT_CATEGORY_MAP[rawCat] ? rawCat : '';
+    const ytCategoryId = categorySlug ? YT_CATEGORY_MAP[categorySlug] : '';
+    const rawMax = Number(req.query.maxResults);
+    const maxResults = Number.isFinite(rawMax) ? Math.max(1, Math.min(24, Math.floor(rawMax))) : 12;
+    const rawPageToken = String(req.query.pageToken || '').trim();
+    const pageToken = /^[a-zA-Z0-9_-]{1,32}$/.test(rawPageToken) ? rawPageToken : '';
+    const rawOrder = String(req.query.order || 'relevance').trim();
+    const order = ['relevance', 'viewCount', 'date'].includes(rawOrder) ? rawOrder : 'relevance';
+    const rawDur = String(req.query.videoDuration || 'any').trim();
+    const videoDuration = ['any', 'short', 'medium', 'long'].includes(rawDur) ? rawDur : 'any';
+    const rawRegion = String(req.query.regionCode || 'BD').trim().toUpperCase();
+    const regionCode = /^[A-Z]{2}$/.test(rawRegion) ? rawRegion : 'BD';
+    const isShortFlag = req.query.isShort === '1' || req.query.isShort === 'true';
+
+    const cacheKey = JSON.stringify({
+      q: q.toLowerCase(),
+      ytCategoryId,
+      maxResults,
+      pageToken,
+      order,
+      videoDuration,
+      regionCode,
+      isShortFlag,
+    });
+    const cached = ytSearchCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json(cached.data);
+      return;
+    }
+
+    try {
+      let nextPageToken = '';
+      let videoIds: string[] = [];
+      let rawItems: Array<{
+        id?: string | { videoId?: string };
+        snippet?: {
+          title?: string;
+          description?: string;
+          channelId?: string;
+          channelTitle?: string;
+          categoryId?: string;
+          publishedAt?: string;
+          tags?: string[];
+          thumbnails?: Record<string, { url?: string }>;
+        };
+        contentDetails?: { duration?: string };
+        statistics?: { viewCount?: string; likeCount?: string; commentCount?: string };
+      }> = [];
+
+      if (!q) {
+        // Use ultra-cheap videos.list chart=mostPopular (1 quota unit instead of 100!)
+        const params = new URLSearchParams({
+          part: 'snippet,contentDetails,statistics',
+          chart: 'mostPopular',
+          regionCode,
+          maxResults: String(maxResults),
+          key: apiKey,
+        });
+        if (ytCategoryId) params.set('videoCategoryId', ytCategoryId);
+        if (pageToken) params.set('pageToken', pageToken);
+        const resp = await fetch(`https://www.googleapis.com/youtube/v3/videos?${params.toString()}`, {
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!resp.ok) {
+          res.json({ ok: false, configured: true, enabled: true, videos: [], error: resp.status === 403 ? 'quota_or_key_restricted' : `upstream_${resp.status}` });
+          return;
+        }
+        const json = (await resp.json()) as {
+          nextPageToken?: string;
+          items?: typeof rawItems;
+        };
+        nextPageToken = typeof json.nextPageToken === 'string' ? json.nextPageToken : '';
+        rawItems = Array.isArray(json.items) ? json.items : [];
+      } else {
+        const searchParams = new URLSearchParams({
+          part: 'snippet',
+          type: 'video',
+          videoEmbeddable: 'true',
+          safeSearch: 'moderate',
+          maxResults: String(maxResults),
+          order,
+          q,
+          regionCode,
+          key: apiKey,
+        });
+        if (ytCategoryId) searchParams.set('videoCategoryId', ytCategoryId);
+        if (videoDuration !== 'any') searchParams.set('videoDuration', videoDuration);
+        if (isShortFlag && videoDuration === 'any') searchParams.set('videoDuration', 'short');
+        if (pageToken) searchParams.set('pageToken', pageToken);
+
+        const sResp = await fetch(`https://www.googleapis.com/youtube/v3/search?${searchParams.toString()}`, {
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!sResp.ok) {
+          res.json({ ok: false, configured: true, enabled: true, videos: [], error: sResp.status === 403 ? 'quota_or_key_restricted' : `upstream_${sResp.status}` });
+          return;
+        }
+        const sJson = (await sResp.json()) as {
+          nextPageToken?: string;
+          items?: Array<{ id?: { videoId?: string } }>;
+        };
+        nextPageToken = typeof sJson.nextPageToken === 'string' ? sJson.nextPageToken : '';
+        videoIds = (Array.isArray(sJson.items) ? sJson.items : [])
+          .map((it) => String(it?.id?.videoId || '').trim())
+          .filter((id) => /^[a-zA-Z0-9_-]{11}$/.test(id));
+
+        if (videoIds.length > 0) {
+          const vParams = new URLSearchParams({
+            part: 'snippet,contentDetails,statistics',
+            id: videoIds.join(','),
+            key: apiKey,
+          });
+          const vResp = await fetch(`https://www.googleapis.com/youtube/v3/videos?${vParams.toString()}`, {
+            signal: AbortSignal.timeout(8000),
+          });
+          if (vResp.ok) {
+            const vJson = (await vResp.json()) as { items?: typeof rawItems };
+            rawItems = Array.isArray(vJson.items) ? vJson.items : [];
+          }
+        }
+      }
+
+      const videos = rawItems
+        .map((item) => {
+          const id = typeof item.id === 'string' ? item.id : String(item.id?.videoId || '');
+          if (!/^[a-zA-Z0-9_-]{11}$/.test(id)) return null;
+          const sn = item.snippet || {};
+          const st = item.statistics || {};
+          const durationSec = parseIsoDurationToSec(item.contentDetails?.duration);
+          const publishedMs = sn.publishedAt ? Date.parse(sn.publishedAt) : Date.now();
+          const mappedCat = categorySlug || YT_CAT_ID_TO_SLUG.get(String(sn.categoryId || '')) || 'entertainment';
+          return {
+            id,
+            title: String(sn.title || '').trim().slice(0, 140),
+            description: String(sn.description || '').trim().slice(0, 3000),
+            channelId: String(sn.channelId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64),
+            channelName: String(sn.channelTitle || 'TWING BOX').trim().slice(0, 80),
+            thumbnailUrl: pickYtThumb(sn.thumbnails) || `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+            category: mappedCat,
+            tags: Array.isArray(sn.tags)
+              ? sn.tags.map((t) => String(t).trim().slice(0, 30)).filter(Boolean).slice(0, 8)
+              : [],
+            durationSec,
+            views: Math.max(0, Math.floor(Number(st.viewCount || 0) || 0)),
+            likesCount: Math.max(0, Math.floor(Number(st.likeCount || 0) || 0)),
+            commentsCount: Math.max(0, Math.floor(Number(st.commentCount || 0) || 0)),
+            isShort: isShortFlag || (durationSec > 0 && durationSec <= 60),
+            createdAtMs: Number.isFinite(publishedMs) && publishedMs > 0 ? publishedMs : Date.now(),
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x && x.title));
+
+      const payload: Record<string, unknown> = {
+        ok: true,
+        configured: true,
+        enabled: true,
+        videos,
+        ...(nextPageToken ? { nextPageToken } : {}),
+      };
+      pruneYtCache(ytSearchCache, 250);
+      ytSearchCache.set(cacheKey, { data: payload, expiresAt: Date.now() + 10 * 60_000 });
+      res.json(payload);
+    } catch {
+      res.json({ ok: false, configured: true, enabled: true, videos: [], error: 'network_error' });
+    }
+  });
+
+  app.get('/api/youtube/video', rateLimit(60), async (req, res) => {
+    const id = String(req.query.id || '').trim();
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(id)) {
+      res.status(400).json({ ok: false, error: 'Invalid video ID' });
+      return;
+    }
+    const apiKey = getYouTubeApiKey();
+    const enabled = isYoutubeApiEnabledServer();
+    if (!enabled) {
+      res.json({ ok: false, configured: Boolean(apiKey), enabled: false });
+      return;
+    }
+
+    const cached = ytVideoCache.get(id);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json(cached.data);
+      return;
+    }
+
+    if (apiKey) {
+      try {
+        const params = new URLSearchParams({
+          part: 'snippet,contentDetails,statistics',
+          id,
+          key: apiKey,
+        });
+        const resp = await fetch(`https://www.googleapis.com/youtube/v3/videos?${params.toString()}`, {
+          signal: AbortSignal.timeout(7000),
+        });
+        if (resp.ok) {
+          const json = (await resp.json()) as {
+            items?: Array<{
+              id?: string;
+              snippet?: {
+                title?: string;
+                description?: string;
+                channelId?: string;
+                channelTitle?: string;
+                categoryId?: string;
+                publishedAt?: string;
+                tags?: string[];
+                thumbnails?: Record<string, { url?: string }>;
+              };
+              contentDetails?: { duration?: string };
+              statistics?: { viewCount?: string; likeCount?: string; commentCount?: string };
+            }>;
+          };
+          const item = Array.isArray(json.items) ? json.items[0] : null;
+          if (item) {
+            const sn = item.snippet || {};
+            const st = item.statistics || {};
+            const durationSec = parseIsoDurationToSec(item.contentDetails?.duration);
+            const publishedMs = sn.publishedAt ? Date.parse(sn.publishedAt) : Date.now();
+            const payload: Record<string, unknown> = {
+              ok: true,
+              configured: true,
+              enabled: true,
+              video: {
+                id,
+                title: String(sn.title || '').trim().slice(0, 140),
+                description: String(sn.description || '').trim().slice(0, 3000),
+                channelId: String(sn.channelId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64),
+                channelName: String(sn.channelTitle || 'TWING BOX').trim().slice(0, 80),
+                thumbnailUrl: pickYtThumb(sn.thumbnails) || `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+                category: YT_CAT_ID_TO_SLUG.get(String(sn.categoryId || '')) || 'entertainment',
+                tags: Array.isArray(sn.tags)
+                  ? sn.tags.map((t) => String(t).trim().slice(0, 30)).filter(Boolean).slice(0, 8)
+                  : [],
+                durationSec,
+                views: Math.max(0, Math.floor(Number(st.viewCount || 0) || 0)),
+                likesCount: Math.max(0, Math.floor(Number(st.likeCount || 0) || 0)),
+                commentsCount: Math.max(0, Math.floor(Number(st.commentCount || 0) || 0)),
+                isShort: durationSec > 0 && durationSec <= 60,
+                createdAtMs: Number.isFinite(publishedMs) && publishedMs > 0 ? publishedMs : Date.now(),
+              },
+            };
+            pruneYtCache(ytVideoCache, 400);
+            ytVideoCache.set(id, { data: payload, expiresAt: Date.now() + 30 * 60_000 });
+            res.json(payload);
+            return;
+          }
+        }
+      } catch {
+        // Fall through to oEmbed fallback
+      }
+    }
+
+    // Fallback to free oEmbed metadata if YOUTUBE_API_KEY is unset or quota exceeded
+    const thumb = `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+    try {
+      const oembedRes = await fetch(
+        `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${id}`)}&format=json`,
+        { signal: AbortSignal.timeout(5000) }
+      );
+      if (oembedRes.ok) {
+        const d = (await oembedRes.json()) as {
+          title?: unknown;
+          author_name?: unknown;
+          thumbnail_url?: unknown;
+        };
+        res.json({
+          ok: true,
+          configured: Boolean(apiKey),
+          enabled: true,
+          video: {
+            id,
+            title: String(d.title || `Video ${id}`).trim().slice(0, 140),
+            description: '',
+            channelId: '',
+            channelName: String(d.author_name || 'TWING BOX').trim().slice(0, 80),
+            thumbnailUrl: String(d.thumbnail_url || thumb).slice(0, 500),
+            category: 'entertainment',
+            tags: [],
+            durationSec: 0,
+            views: 0,
+            likesCount: 0,
+            commentsCount: 0,
+            isShort: false,
+            createdAtMs: Date.now(),
+          },
+        });
+        return;
+      }
+    } catch {
+      // ignore
+    }
+    res.json({ ok: false, configured: Boolean(apiKey), enabled: true });
   });
 
   const buildStorageStats = () => {

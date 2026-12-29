@@ -127,6 +127,7 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
     signInGoogle,
     settings,
     updateSettings,
+    myChannel,
     notify,
   } = useApp();
 
@@ -1087,6 +1088,25 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
               {...commonProps}
               videos={mergedVideos}
               reports={reports}
+              youtubeEmbedsEnabled={settings.youtubeEmbedsEnabled !== false}
+              onToggleYoutubeEmbeds={(next) => {
+                void updateSettings({ youtubeEmbedsEnabled: next });
+                if (adminToken || isFirebaseAdmin) {
+                  void adminApi<{ state?: ServerPlatformState }>('/api/admin/platform-state', {
+                    method: 'PATCH',
+                    body: { controls: { youtubeEmbedsEnabled: next } },
+                    token: adminToken || undefined,
+                  })
+                    .then((res) => {
+                      if (res?.state) setPlatformState(res.state);
+                    })
+                    .catch(() => {});
+                }
+              }}
+              currentUserUid={user?.uid}
+              currentChannelName={myChannel?.name || user?.displayName || 'TWING BOX'}
+              currentChannelHandle={myChannel?.handle || ''}
+              currentChannelAvatar={myChannel?.avatarUrl || user?.photoURL || ''}
               onRefresh={() => void refreshAll()}
             />
           ) : section === 'shorts' ? (

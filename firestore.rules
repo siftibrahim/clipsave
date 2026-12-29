@@ -104,7 +104,7 @@ service cloud.firestore {
 
     function isValidVideo(data, videoId) {
       return data.keys().hasAll(['videoId', 'ownerUid', 'channelName', 'title', 'description', 'category', 'tags', 'videoFileId', 'videoUrl', 'thumbnailUrl', 'durationSec', 'fileSizeBytes', 'mimeType', 'visibility', 'allowDownload', 'views', 'likesCount', 'commentsCount', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['videoId', 'ownerUid', 'channelName', 'channelHandle', 'channelAvatar', 'title', 'description', 'category', 'tags', 'videoFileId', 'videoUrl', 'thumbnailFileId', 'thumbnailUrl', 'subtitleFileId', 'subtitleUrl', 'isShort', 'scheduledAt', 'durationSec', 'fileSizeBytes', 'mimeType', 'visibility', 'allowDownload', 'views', 'likesCount', 'dislikesCount', 'commentsCount', 'pinnedCommentId', 'softDeleted', 'moderationNote', 'ageRestricted', 'contentWarning', 'safetyVerdict', 'safetyScore', 'filterPreset', 'location', 'madeForKids', 'overlayText', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['videoId', 'ownerUid', 'channelName', 'channelHandle', 'channelAvatar', 'title', 'description', 'category', 'tags', 'videoFileId', 'videoUrl', 'thumbnailFileId', 'thumbnailUrl', 'subtitleFileId', 'subtitleUrl', 'isShort', 'scheduledAt', 'durationSec', 'fileSizeBytes', 'mimeType', 'visibility', 'allowDownload', 'views', 'likesCount', 'dislikesCount', 'commentsCount', 'pinnedCommentId', 'softDeleted', 'moderationNote', 'ageRestricted', 'contentWarning', 'safetyVerdict', 'safetyScore', 'filterPreset', 'location', 'madeForKids', 'overlayText', 'sourceType', 'externalVideoId', 'createdAt', 'updatedAt'])
         && data.videoId is string && data.videoId == videoId && isValidId(data.videoId)
         && data.ownerUid is string && isValidId(data.ownerUid)
         && data.channelName is string && data.channelName.size() >= 1 && data.channelName.size() <= 80
@@ -116,7 +116,17 @@ service cloud.firestore {
         && data.tags is list && data.tags.size() <= 10
         && (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 30))
         && data.videoFileId is string && data.videoFileId.size() >= 8 && data.videoFileId.size() <= 64 && data.videoFileId.matches('^[a-zA-Z0-9_\\-]+$')
-        && isValidMediaUrl(data.videoUrl, 500) && data.videoUrl.matches('^/api/media/video/.*')
+        && isValidMediaUrl(data.videoUrl, 500)
+        && (
+          data.videoUrl.matches('^/api/media/video/.*') ||
+          (
+            'sourceType' in data
+            && data.sourceType == 'youtube'
+            && data.videoUrl.matches('^https://www\\.youtube-nocookie\\.com/embed/[a-zA-Z0-9_\\-]{11}(\\?.*)?$')
+          )
+        )
+        && (!('sourceType' in data) || data.sourceType in ['native', 'youtube'])
+        && (!('externalVideoId' in data) || (data.externalVideoId is string && data.externalVideoId.size() <= 32))
         && (!('thumbnailFileId' in data) || (data.thumbnailFileId is string && data.thumbnailFileId.size() <= 64))
         && isValidMediaUrl(data.thumbnailUrl, 500)
         && (!('subtitleFileId' in data) || (data.subtitleFileId is string && data.subtitleFileId.size() <= 64))
@@ -317,7 +327,7 @@ service cloud.firestore {
 
     function isValidSiteSettings(data) {
       return data.keys().hasAll(['siteName', 'seoTitle', 'seoDescription', 'maintenanceMode', 'updatedAt'])
-        && data.keys().hasOnly(['siteName', 'seoTitle', 'seoDescription', 'maintenanceMode', 'platformCommissionPct', 'logoUrl', 'faviconUrl', 'homepageLayout', 'defaultTheme', 'defaultLanguage', 'uploadMaxMb', 'registrationEnabled', 'uploadEnabled', 'shortsEnabled', 'liveEnabled', 'commentsEnabled', 'communityEnabled', 'adsEnabled', 'monetizationEnabled', 'newChannelsEnabled', 'publicSharingEnabled', 'temporaryShutdown', 'emergencyLockdown', 'updatedAt'])
+        && data.keys().hasOnly(['siteName', 'seoTitle', 'seoDescription', 'maintenanceMode', 'platformCommissionPct', 'logoUrl', 'faviconUrl', 'homepageLayout', 'defaultTheme', 'defaultLanguage', 'uploadMaxMb', 'registrationEnabled', 'uploadEnabled', 'shortsEnabled', 'liveEnabled', 'commentsEnabled', 'communityEnabled', 'adsEnabled', 'monetizationEnabled', 'newChannelsEnabled', 'publicSharingEnabled', 'youtubeEmbedsEnabled', 'temporaryShutdown', 'emergencyLockdown', 'updatedAt'])
         && data.siteName is string && data.siteName.size() >= 1 && data.siteName.size() <= 80
         && data.seoTitle is string && data.seoTitle.size() <= 120
         && data.seoDescription is string && data.seoDescription.size() <= 240
@@ -339,6 +349,7 @@ service cloud.firestore {
         && (!('monetizationEnabled' in data) || data.monetizationEnabled is bool)
         && (!('newChannelsEnabled' in data) || data.newChannelsEnabled is bool)
         && (!('publicSharingEnabled' in data) || data.publicSharingEnabled is bool)
+        && (!('youtubeEmbedsEnabled' in data) || data.youtubeEmbedsEnabled is bool)
         && (!('temporaryShutdown' in data) || data.temporaryShutdown is bool)
         && (!('emergencyLockdown' in data) || data.emergencyLockdown is bool)
         && data.updatedAt is timestamp;
@@ -601,6 +612,7 @@ service cloud.firestore {
       allow create: if isVerified() && isValidId(videoId)
         && isValidVideo(incoming(), videoId)
         && incoming().ownerUid == request.auth.uid
+        && (!('sourceType' in incoming()) || incoming().sourceType == 'native' || isAdmin())
         && (!('safetyVerdict' in incoming()) || incoming().safetyVerdict != 'block')
         && incoming().views == 0
         && incoming().likesCount == 0
@@ -916,7 +928,7 @@ service cloud.firestore {
       allow update: if isValidId(settingId) && settingId == 'site' && isAdmin()
         && isValidSiteSettings(incoming())
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['siteName', 'seoTitle', 'seoDescription', 'maintenanceMode', 'platformCommissionPct', 'logoUrl', 'faviconUrl', 'homepageLayout', 'defaultTheme', 'defaultLanguage', 'uploadMaxMb', 'registrationEnabled', 'uploadEnabled', 'shortsEnabled', 'liveEnabled', 'commentsEnabled', 'communityEnabled', 'adsEnabled', 'monetizationEnabled', 'newChannelsEnabled', 'publicSharingEnabled', 'temporaryShutdown', 'emergencyLockdown', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['siteName', 'seoTitle', 'seoDescription', 'maintenanceMode', 'platformCommissionPct', 'logoUrl', 'faviconUrl', 'homepageLayout', 'defaultTheme', 'defaultLanguage', 'uploadMaxMb', 'registrationEnabled', 'uploadEnabled', 'shortsEnabled', 'liveEnabled', 'commentsEnabled', 'communityEnabled', 'adsEnabled', 'monetizationEnabled', 'newChannelsEnabled', 'publicSharingEnabled', 'youtubeEmbedsEnabled', 'temporaryShutdown', 'emergencyLockdown', 'updatedAt']);
       allow delete: if false;
     }
 

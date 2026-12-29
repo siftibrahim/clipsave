@@ -14,8 +14,15 @@ import {
 } from 'lucide-react';
 import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { useApp } from '../context/AppContext';
+import { getCategoryLabel } from '../lib/categories';
 import { db } from '../lib/firebase';
 import { formatDuration, formatRelativeTime, formatViews } from '../lib/format';
+import {
+  getVideoYouTubeId,
+  getYouTubeMaxResThumbnailUrl,
+  getYouTubeThumbnailUrl,
+  isYouTubeEmbedVideo,
+} from '../lib/youtube';
 import type { VideoRecord } from '../types/media';
 
 interface VideoCardProps {
@@ -60,6 +67,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
     resolveChannelMeta,
   } = useApp();
   const [thumbErr, setThumbErr] = useState(false);
+  const [ytThumbTier, setYtThumbTier] = useState<'maxres' | 'hq'>('maxres');
   const [videoThumbErr, setVideoThumbErr] = useState(false);
   const [previewReady, setPreviewReady] = useState(false);
   const [previewPct, setPreviewPct] = useState(0);
@@ -68,6 +76,11 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   const [menuOpen, setMenuOpen] = useState(false);
   const [likeBusy, setLikeBusy] = useState(false);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    setThumbErr(false);
+    setYtThumbTier('maxres');
+  }, [video.videoId, video.thumbnailUrl]);
 
   useEffect(() => {
     if (user && video.videoId) {
@@ -79,8 +92,28 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   const saved = isSaved(video.videoId);
   const effectiveDuration = video.durationSec > 0 ? video.durationSec : detectedDuration;
   const durationText = effectiveDuration > 0 ? formatDuration(effectiveDuration) : '';
-  const hasImageThumb = Boolean(video.thumbnailUrl && !thumbErr);
-  const canUseVideoFrame = Boolean(video.videoUrl && !videoThumbErr);
+  const isEmbed = isYouTubeEmbedVideo(video);
+  const embedYtId = isEmbed ? getVideoYouTubeId(video) : null;
+  const effectiveThumbUrl = embedYtId
+    ? ytThumbTier === 'maxres'
+      ? getYouTubeMaxResThumbnailUrl(embedYtId)
+      : getYouTubeThumbnailUrl(embedYtId)
+    : video.thumbnailUrl || '';
+  const handleThumbError = () => {
+    if (embedYtId && ytThumbTier === 'maxres') {
+      setYtThumbTier('hq');
+      return;
+    }
+    setThumbErr(true);
+  };
+  const handleThumbLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
+    // YouTube returns a 120x90 placeholder image when maxresdefault.jpg is unavailable
+    if (embedYtId && ytThumbTier === 'maxres' && e.currentTarget.naturalWidth <= 120) {
+      setYtThumbTier('hq');
+    }
+  };
+  const hasImageThumb = Boolean(effectiveThumbUrl && !thumbErr);
+  const canUseVideoFrame = Boolean(!isEmbed && video.videoUrl && !videoThumbErr);
   const handleMetaLoaded = (e: React.SyntheticEvent<HTMLVideoElement>) => {
     const d = e.currentTarget.duration;
     if (Number.isFinite(d) && d > 0) {
@@ -89,6 +122,10 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   };
   const viewsText = formatViews(video.views, lang);
   const relTime = formatRelativeTime(video.createdAtMs, lang);
+  const metaLineText =
+    isEmbed && video.views === 0
+      ? getCategoryLabel(video.category, lang)
+      : `${viewsText} · ${relTime}`;
   const liveChannel = resolveChannelMeta(video.ownerUid, {
     name: video.channelName,
     handle: video.channelHandle,
@@ -226,11 +263,12 @@ export const VideoCard: React.FC<VideoCardProps> = ({
         <div className="relative aspect-[9/16] rounded-2xl overflow-hidden bg-neutral-200 dark:bg-neutral-800">
           {hasImageThumb ? (
             <img
-              src={video.thumbnailUrl}
+              src={effectiveThumbUrl}
               alt={video.title}
               loading="lazy"
               referrerPolicy="no-referrer"
-              onError={() => setThumbErr(true)}
+              onLoad={handleThumbLoad}
+              onError={handleThumbError}
               className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
             />
           ) : canUseVideoFrame ? (
@@ -250,7 +288,9 @@ export const VideoCard: React.FC<VideoCardProps> = ({
           )}
           <div className="absolute inset-x-0 bottom-0 p-2.5 bg-gradient-to-t from-black/80 via-black/30 to-transparent text-white">
             <p className="text-xs font-semibold line-clamp-2 leading-snug">{video.title}</p>
-            <p className="text-[11px] text-white/80 mt-0.5 tabular-nums">{viewsText}</p>
+            {(!isEmbed || video.views > 0) && (
+              <p className="text-[11px] text-white/80 mt-0.5 tabular-nums">{viewsText}</p>
+            )}
           </div>
         </div>
       </article>
@@ -273,12 +313,13 @@ export const VideoCard: React.FC<VideoCardProps> = ({
         >
           {hasImageThumb ? (
             <img
-              src={video.thumbnailUrl}
+              src={effectiveThumbUrl}
               alt={video.title}
               loading="lazy"
               referrerPolicy="no-referrer"
-              onError={() => setThumbErr(true)}
-              className="w-full h-full object-contain"
+              onLoad={handleThumbLoad}
+              onError={handleThumbError}
+              className={`w-full h-full ${isEmbed ? 'object-cover' : 'object-contain'}`}
             />
           ) : canUseVideoFrame ? (
             <video
@@ -326,11 +367,11 @@ export const VideoCard: React.FC<VideoCardProps> = ({
               {verified && <BadgeCheck className="w-3.5 h-3.5 text-sky-500 shrink-0" />}
             </button>
             <p className="text-[11.5px] text-neutral-500 dark:text-neutral-400 truncate tabular-nums">
-              {viewsText} · {relTime}
+              {metaLineText}
             </p>
           </div>
           <div className="flex items-center gap-1 mt-1">
-            {video.allowDownload && (
+            {video.allowDownload && !isEmbed && (
               <button
                 type="button"
                 onClick={handleDownload}
@@ -387,10 +428,10 @@ export const VideoCard: React.FC<VideoCardProps> = ({
         }}
         className="relative w-full aspect-video rounded-none md:rounded-xl overflow-hidden bg-black cursor-pointer md:transition-[border-radius] md:duration-150 md:group-hover:rounded-lg"
       >
-        {/* Subtle blurred ambient backdrop prevents harsh black sidebars for portrait/square videos */}
-        {hasImageThumb && (
+        {/* Subtle blurred ambient backdrop only for non-16:9 native uploads (not needed for full-bleed embeds) */}
+        {hasImageThumb && !isEmbed && (
           <img
-            src={video.thumbnailUrl}
+            src={effectiveThumbUrl}
             alt=""
             aria-hidden="true"
             loading="lazy"
@@ -401,12 +442,15 @@ export const VideoCard: React.FC<VideoCardProps> = ({
 
         {hasImageThumb ? (
           <img
-            src={video.thumbnailUrl}
+            src={effectiveThumbUrl}
             alt={video.title}
             loading="lazy"
             referrerPolicy="no-referrer"
-            onError={() => setThumbErr(true)}
-            className="relative z-[1] w-full h-full object-contain"
+            onLoad={handleThumbLoad}
+            onError={handleThumbError}
+            className={`relative z-[1] w-full h-full ${
+              isEmbed ? 'object-cover' : 'object-contain'
+            }`}
           />
         ) : canUseVideoFrame && !autoplayPreview ? (
           <video
@@ -531,7 +575,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             {verified && <BadgeCheck className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400 shrink-0" />}
           </button>
           <p className="text-[13px] text-neutral-600 dark:text-neutral-400 truncate tabular-nums">
-            {viewsText} · {relTime}
+            {metaLineText}
           </p>
         </div>
 
@@ -572,7 +616,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
                   <Share2 className="w-4 h-4" />
                   {tr('share')}
                 </button>
-                {video.allowDownload && (
+                {video.allowDownload && !isEmbed && (
                   <button
                     type="button"
                     onClick={handleDownload}
@@ -632,7 +676,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
                 {verified && <BadgeCheck className="w-3.5 h-3.5 text-sky-500 shrink-0" />}
               </button>
               <p className="text-[12px] text-neutral-500 dark:text-neutral-400 truncate tabular-nums">
-                {viewsText} · {relTime}
+                {metaLineText}
               </p>
             </div>
           </div>
@@ -718,7 +762,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
                       <Share2 className="w-4 h-4" />
                       {tr('share')}
                     </button>
-                    {video.allowDownload && (
+                    {video.allowDownload && !isEmbed && (
                       <button
                         type="button"
                         onClick={handleDownload}

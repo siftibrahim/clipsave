@@ -61,6 +61,7 @@ export interface ServerPlatformState {
     monetizationEnabled: boolean;
     newChannelsEnabled: boolean;
     publicSharingEnabled: boolean;
+    youtubeEmbedsEnabled?: boolean;
     maintenanceMode: boolean;
     temporaryShutdown: boolean;
     emergencyLockdown: boolean;

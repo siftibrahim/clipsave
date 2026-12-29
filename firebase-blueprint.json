@@ -102,6 +102,8 @@
         "location": { "type": "string", "maxLength": 100 },
         "madeForKids": { "type": "boolean" },
         "overlayText": { "type": "string", "maxLength": 100 },
+        "sourceType": { "type": "string", "enum": ["native", "youtube"] },
+        "externalVideoId": { "type": "string", "maxLength": 32 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -340,6 +342,7 @@
         "monetizationEnabled": { "type": "boolean" },
         "newChannelsEnabled": { "type": "boolean" },
         "publicSharingEnabled": { "type": "boolean" },
+        "youtubeEmbedsEnabled": { "type": "boolean" },
         "temporaryShutdown": { "type": "boolean" },
         "emergencyLockdown": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }

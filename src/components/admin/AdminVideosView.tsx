@@ -1,10 +1,20 @@
-import React, { useMemo, useState } from 'react';
-import { deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
-import { ArchiveRestore, Eye, Globe, MapPin, Pencil, Play, Search, Smartphone, Trash2, EyeOff } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { collection, deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { ArchiveRestore, Eye, Globe, Link2, MapPin, Pencil, Play, Plus, Power, Search, Smartphone, Sparkles, Trash2, EyeOff } from 'lucide-react';
 import { db } from '../../lib/firebase';
 import { formatBytes, formatDuration } from '../../lib/format';
 import { deleteStoredFile } from '../../lib/storage';
 import { adminApi, exportToCsv } from '../../lib/adminApi';
+import {
+  extractYouTubeId,
+  fetchYouTubeApiStatus,
+  fetchYouTubeMeta,
+  getVideoYouTubeId,
+  getYouTubeEmbedUrl,
+  getYouTubeThumbnailUrl,
+  isYouTubeEmbedVideo,
+} from '../../lib/youtube';
+import { STARTER_YOUTUBE_EMBEDS } from '../../lib/youtubeStarterPack';
 import type { ReportItem, VideoCategory, VideoRecord, VideoVisibility } from '../../types/media';
 import {
   type AdminCommonProps,
@@ -36,6 +46,12 @@ interface Props extends AdminCommonProps {
   videos: VideoRecord[];
   reports: ReportItem[];
   onRefresh: () => void;
+  youtubeEmbedsEnabled?: boolean;
+  onToggleYoutubeEmbeds?: (next: boolean) => void;
+  currentUserUid?: string;
+  currentChannelName?: string;
+  currentChannelHandle?: string;
+  currentChannelAvatar?: string;
 }
 
 export const AdminVideosView: React.FC<Props> = ({
@@ -51,6 +67,12 @@ export const AdminVideosView: React.FC<Props> = ({
   reports,
   onRefresh,
   onAuditLogged,
+  youtubeEmbedsEnabled = true,
+  onToggleYoutubeEmbeds,
+  currentUserUid,
+  currentChannelName,
+  currentChannelHandle,
+  currentChannelAvatar,
 }) => {
   const [search, setSearch] = useState('');
   const [visFilter, setVisFilter] = useState<'all' | 'public' | 'unlisted' | 'private' | 'removed'>('all');
@@ -69,6 +91,66 @@ export const AdminVideosView: React.FC<Props> = ({
 
   const [permDelete, setPermDelete] = useState<VideoRecord | null>(null);
   const [originTarget, setOriginTarget] = useState<VideoRecord | null>(null);
+
+  const [embedOpen, setEmbedOpen] = useState(false);
+  const [embedUrlInput, setEmbedUrlInput] = useState('');
+  const [embedId, setEmbedId] = useState('');
+  const [embedTitle, setEmbedTitle] = useState('');
+  const [embedDesc, setEmbedDesc] = useState('');
+  const [embedChannel, setEmbedChannel] = useState('');
+  const [embedThumb, setEmbedThumb] = useState('');
+  const [embedCategory, setEmbedCategory] = useState<VideoCategory>('entertainment');
+  const [embedVis, setEmbedVis] = useState<VideoVisibility>('public');
+  const [embedIsShort, setEmbedIsShort] = useState(false);
+  const [embedFetching, setEmbedFetching] = useState(false);
+  const [embedSaving, setEmbedSaving] = useState(false);
+  const [starterBusy, setStarterBusy] = useState(false);
+  const [starterProgress, setStarterProgress] = useState<{ done: number; total: number } | null>(null);
+  const [removeAllEmbedsOpen, setRemoveAllEmbedsOpen] = useState(false);
+  const [ytApiConfigured, setYtApiConfigured] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetchYouTubeApiStatus().then((st) => {
+      if (active) setYtApiConfigured(st.configured);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const embedVideos = useMemo(() => videos.filter((v) => isYouTubeEmbedVideo(v)), [videos]);
+
+  const existingEmbedIds = useMemo(() => {
+    const s = new Set<string>();
+    for (const v of videos) {
+      const id = getVideoYouTubeId(v);
+      if (id) s.add(id);
+    }
+    return s;
+  }, [videos]);
+
+  const missingStarterEmbeds = useMemo(
+    () => STARTER_YOUTUBE_EMBEDS.filter((item) => !existingEmbedIds.has(item.id)),
+    [existingEmbedIds]
+  );
+
+  const bulkParsedIds = useMemo(() => {
+    const tokens = embedUrlInput
+      .split(/[\s,;]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const tok of tokens) {
+      const id = extractYouTubeId(tok);
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    return out;
+  }, [embedUrlInput]);
 
   const canEdit = can('videos', 'edit');
   const canDelete = can('videos', 'delete');
@@ -273,39 +355,450 @@ export const AdminVideosView: React.FC<Props> = ({
     }
   };
 
+  const handleFetchEmbedMeta = async () => {
+    const id = extractYouTubeId(embedUrlInput);
+    if (!id) {
+      notify(lang === 'bn' ? 'সঠিক YouTube লিংক দিন।' : 'Please enter a valid YouTube link or video ID.', 'error');
+      return;
+    }
+    setEmbedId(id);
+    setEmbedThumb(getYouTubeThumbnailUrl(id));
+    setEmbedFetching(true);
+    try {
+      const meta = await fetchYouTubeMeta(id);
+      if (meta) {
+        if (meta.title && !embedTitle.trim()) setEmbedTitle(meta.title.slice(0, 140));
+        if (meta.authorName && !embedChannel.trim()) setEmbedChannel(currentChannelName || meta.authorName.slice(0, 80));
+        if (meta.thumbnailUrl) setEmbedThumb(meta.thumbnailUrl);
+      }
+      if (!embedChannel.trim() && currentChannelName) setEmbedChannel(currentChannelName);
+      notify(lang === 'bn' ? 'ভিডিওর তথ্য লোড হয়েছে।' : 'Video details loaded.', 'success');
+    } finally {
+      setEmbedFetching(false);
+    }
+  };
+
+  const handleSaveEmbed = async () => {
+    if (!canEdit) return;
+    if (!isFirebaseAdmin || !currentUserUid) {
+      notify(
+        lang === 'bn'
+          ? 'ভিডিও অ্যাড করতে Google/Firebase অ্যাডমিন অ্যাকাউন্ট দিয়ে লগইন করুন।'
+          : 'Please sign in with your Firebase admin account to add embedded videos.',
+        'error'
+      );
+      return;
+    }
+    const id = extractYouTubeId(embedId || embedUrlInput);
+    if (!id) {
+      notify(lang === 'bn' ? 'সঠিক YouTube লিংক দিন।' : 'Please enter a valid YouTube URL.', 'error');
+      return;
+    }
+    const finalTitle = embedTitle.trim().slice(0, 140);
+    if (!finalTitle) {
+      notify(lang === 'bn' ? 'ভিডিওর টাইটেল লিখুন।' : 'Please enter a video title.', 'error');
+      return;
+    }
+    const finalChannel = (embedChannel.trim() || currentChannelName || 'TWING BOX').slice(0, 80);
+    const videoId = `yt_${id}_${Date.now().toString(36)}`;
+    const thumb = (embedThumb.trim() || getYouTubeThumbnailUrl(id)).slice(0, 500);
+    const embedPlayUrl = getYouTubeEmbedUrl(id);
+    setEmbedSaving(true);
+    try {
+      await setDoc(doc(collection(db, 'videos'), videoId), {
+        videoId,
+        ownerUid: currentUserUid,
+        channelName: finalChannel,
+        channelHandle: (currentChannelHandle || '').slice(0, 40),
+        channelAvatar: (currentChannelAvatar || '').slice(0, 500),
+        title: finalTitle,
+        description: embedDesc.trim().slice(0, 3000),
+        category: embedCategory,
+        tags: [],
+        videoFileId: `yt_${id}`,
+        videoUrl: embedPlayUrl,
+        thumbnailUrl: thumb,
+        isShort: embedIsShort,
+        durationSec: 0,
+        fileSizeBytes: 0,
+        mimeType: 'video/mp4',
+        visibility: embedVis,
+        allowDownload: false,
+        views: 0,
+        likesCount: 0,
+        dislikesCount: 0,
+        commentsCount: 0,
+        sourceType: 'youtube',
+        externalVideoId: id,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await logClientAudit({
+        adminToken,
+        isFirebaseAdmin,
+        actorUid,
+        actorRole,
+        actorLabel,
+        action: 'video.embed_add',
+        targetType: 'video',
+        targetId: videoId,
+        newValue: `${finalTitle} (embed:${id})`,
+      });
+      notify(lang === 'bn' ? 'ভিডিওটি সফলভাবে যোগ করা হয়েছে!' : 'Embedded video added!', 'success');
+      setEmbedOpen(false);
+      setEmbedUrlInput('');
+      setEmbedId('');
+      setEmbedTitle('');
+      setEmbedDesc('');
+      setEmbedThumb('');
+      setEmbedChannel(currentChannelName || '');
+      setEmbedIsShort(false);
+      onRefresh();
+      onAuditLogged?.();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to save embedded video', 'error');
+    } finally {
+      setEmbedSaving(false);
+    }
+  };
+
+  const handleImportStarterPack = async () => {
+    if (!canEdit || missingStarterEmbeds.length === 0) return;
+    if (!isFirebaseAdmin || !currentUserUid) {
+      notify(
+        lang === 'bn'
+          ? 'স্টার্টার প্যাক যোগ করতে Google/Firebase অ্যাডমিন অ্যাকাউন্ট দিয়ে লগইন করুন।'
+          : 'Please sign in with your Firebase admin account to import the starter pack.',
+        'error'
+      );
+      return;
+    }
+    const items = [...missingStarterEmbeds];
+    const channelLabel = (currentChannelName || 'TWING BOX').slice(0, 80);
+    const channelHandle = (currentChannelHandle || '').slice(0, 40);
+    const channelAvatar = (currentChannelAvatar || '').slice(0, 500);
+    setStarterBusy(true);
+    setStarterProgress({ done: 0, total: items.length });
+    let added = 0;
+    let failed = 0;
+    try {
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const videoId = `yt_${item.id}`;
+        try {
+          await setDoc(doc(collection(db, 'videos'), videoId), {
+            videoId,
+            ownerUid: currentUserUid,
+            channelName: channelLabel,
+            channelHandle,
+            channelAvatar,
+            title: item.title.slice(0, 140),
+            description: item.description.slice(0, 3000),
+            category: item.category,
+            tags: [],
+            videoFileId: `yt_${item.id}`,
+            videoUrl: getYouTubeEmbedUrl(item.id),
+            thumbnailUrl: getYouTubeThumbnailUrl(item.id),
+            isShort: Boolean(item.isShort),
+            durationSec: 0,
+            fileSizeBytes: 0,
+            mimeType: 'video/mp4',
+            visibility: 'public',
+            allowDownload: false,
+            views: 0,
+            likesCount: 0,
+            dislikesCount: 0,
+            commentsCount: 0,
+            sourceType: 'youtube',
+            externalVideoId: item.id,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          added += 1;
+        } catch {
+          failed += 1;
+        }
+        setStarterProgress({ done: i + 1, total: items.length });
+      }
+      await logClientAudit({
+        adminToken,
+        isFirebaseAdmin,
+        actorUid,
+        actorRole,
+        actorLabel,
+        action: 'video.embed_starter_import',
+        targetType: 'video',
+        targetId: 'starter_pack',
+        newValue: `added:${added},failed:${failed}`,
+      });
+      if (added > 0) {
+        notify(
+          lang === 'bn'
+            ? `${added}টি ভিডিও সফলভাবে TWING BOX-এ যোগ করা হয়েছে!`
+            : `Imported ${added} curated video(s) into TWING BOX!`,
+          'success'
+        );
+      } else {
+        notify(
+          lang === 'bn'
+            ? 'কোনো ভিডিও যোগ করা যায়নি। আপনার অ্যাডমিন লগইন চেক করুন।'
+            : 'No videos could be imported. Please verify your admin sign-in.',
+          'error'
+        );
+      }
+      onRefresh();
+      onAuditLogged?.();
+    } finally {
+      setStarterBusy(false);
+      setStarterProgress(null);
+    }
+  };
+
+  const handleBulkSaveEmbeds = async () => {
+    if (!canEdit || bulkParsedIds.length < 2) return;
+    if (!isFirebaseAdmin || !currentUserUid) {
+      notify(
+        lang === 'bn'
+          ? 'ভিডিও অ্যাড করতে Google/Firebase অ্যাডমিন অ্যাকাউন্ট দিয়ে লগইন করুন।'
+          : 'Please sign in with your Firebase admin account to add embedded videos.',
+        'error'
+      );
+      return;
+    }
+    const toAdd = bulkParsedIds.filter((id) => !existingEmbedIds.has(id));
+    if (toAdd.length === 0) {
+      notify(lang === 'bn' ? 'এই লিংকগুলো আগে থেকেই যোগ করা আছে।' : 'All pasted links are already added.', 'success');
+      return;
+    }
+    const finalChannel = (embedChannel.trim() || currentChannelName || 'TWING BOX').slice(0, 80);
+    setEmbedSaving(true);
+    let added = 0;
+    try {
+      for (const id of toAdd) {
+        const meta = await fetchYouTubeMeta(id);
+        const title = (meta?.title || `Video ${id}`).slice(0, 140);
+        const thumb = (meta?.thumbnailUrl || getYouTubeThumbnailUrl(id)).slice(0, 500);
+        const videoId = `yt_${id}`;
+        try {
+          await setDoc(doc(collection(db, 'videos'), videoId), {
+            videoId,
+            ownerUid: currentUserUid,
+            channelName: finalChannel,
+            channelHandle: (currentChannelHandle || '').slice(0, 40),
+            channelAvatar: (currentChannelAvatar || '').slice(0, 500),
+            title,
+            description: embedDesc.trim().slice(0, 3000),
+            category: embedCategory,
+            tags: [],
+            videoFileId: `yt_${id}`,
+            videoUrl: getYouTubeEmbedUrl(id),
+            thumbnailUrl: thumb,
+            isShort: embedIsShort,
+            durationSec: 0,
+            fileSizeBytes: 0,
+            mimeType: 'video/mp4',
+            visibility: embedVis,
+            allowDownload: false,
+            views: 0,
+            likesCount: 0,
+            dislikesCount: 0,
+            commentsCount: 0,
+            sourceType: 'youtube',
+            externalVideoId: id,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          added += 1;
+        } catch {
+          // Skip individual failed item
+        }
+      }
+      await logClientAudit({
+        adminToken,
+        isFirebaseAdmin,
+        actorUid,
+        actorRole,
+        actorLabel,
+        action: 'video.embed_bulk_add',
+        targetType: 'video',
+        targetId: 'bulk_embed',
+        newValue: `added:${added}`,
+      });
+      notify(
+        lang === 'bn'
+          ? `${added}টি ভিডিও একসাথে যোগ করা হয়েছে!`
+          : `Added ${added} embedded video(s)!`,
+        'success'
+      );
+      setEmbedOpen(false);
+      setEmbedUrlInput('');
+      setEmbedId('');
+      setEmbedTitle('');
+      setEmbedDesc('');
+      setEmbedThumb('');
+      setEmbedIsShort(false);
+      onRefresh();
+      onAuditLogged?.();
+    } finally {
+      setEmbedSaving(false);
+    }
+  };
+
+  const handleRemoveAllEmbeds = async () => {
+    if (!canDelete || embedVideos.length === 0) return;
+    setBusy(true);
+    let removed = 0;
+    try {
+      for (const v of embedVideos) {
+        await adminApi(`/api/admin/directory/videos/${encodeURIComponent(v.videoId)}`, {
+          method: 'DELETE',
+          token: adminToken,
+        }).catch(() => {});
+        if (isFirebaseAdmin) {
+          await deleteDoc(doc(db, 'videos', v.videoId)).catch(() => {});
+        }
+        removed += 1;
+      }
+      await logClientAudit({
+        adminToken,
+        isFirebaseAdmin,
+        actorUid,
+        actorRole,
+        actorLabel,
+        action: 'video.embed_bulk_delete',
+        targetType: 'video',
+        targetId: 'all_embeds',
+        newValue: `removed:${removed}`,
+      });
+      notify(
+        lang === 'bn'
+          ? `${removed}টি এমবেড ভিডিও সরিয়ে দেওয়া হয়েছে।`
+          : `Removed ${removed} embedded video(s).`,
+        'success'
+      );
+      setRemoveAllEmbedsOpen(false);
+      onRefresh();
+      onAuditLogged?.();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Bulk remove failed', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <SectionHeader
         title={lang === 'bn' ? 'ভিডিও ব্যবস্থাপনা' : 'Video Management'}
-        description="Preview, edit, publish/unpublish, soft-delete, restore, or permanently remove videos."
+        description="Preview, edit, publish/unpublish, add/toggle/remove curated embeds, or permanently remove videos."
         actions={
-          <button
-            type="button"
-            onClick={() =>
-              exportToCsv(
-                'twingbox-videos.csv',
-                ['VideoID', 'Title', 'Channel', 'Category', 'Visibility', 'Views', 'Likes', 'SizeBytes', 'PublishIP', 'PublishLocation', 'PublishDevice'],
-                filtered.map((v) => [
-                  v.videoId,
-                  v.title,
-                  v.channelName,
-                  v.category,
-                  v.softDeleted ? 'removed' : v.visibility,
-                  v.views,
-                  v.likesCount,
-                  v.fileSizeBytes,
-                  v.publishOrigin?.ip || '',
-                  v.publishOrigin?.locationLabel || '',
-                  v.publishOrigin ? `${v.publishOrigin.deviceType} · ${v.publishOrigin.os} · ${v.publishOrigin.browser}` : '',
-                ])
-              )
-            }
-            className="px-3 py-1.5 text-xs font-medium rounded-lg border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-          >
-            Export CSV
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {onToggleYoutubeEmbeds && canEdit && (
+              <button
+                type="button"
+                onClick={() => onToggleYoutubeEmbeds(!youtubeEmbedsEnabled)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer transition-colors ${
+                  youtubeEmbedsEnabled
+                    ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                    : 'border-neutral-300 dark:border-neutral-700 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400'
+                }`}
+                title="Show or hide all embedded videos across TWING BOX"
+              >
+                <Power className="w-3.5 h-3.5" />
+                {lang === 'bn'
+                  ? `এমবেড: ${youtubeEmbedsEnabled ? 'চালু' : 'বন্ধ'} (${embedVideos.length})`
+                  : `Embeds: ${youtubeEmbedsEnabled ? 'ON' : 'OFF'} (${embedVideos.length})`}
+              </button>
+            )}
+            {canEdit && missingStarterEmbeds.length > 0 && (
+              <button
+                type="button"
+                disabled={starterBusy}
+                onClick={() => void handleImportStarterPack()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer disabled:opacity-60"
+                title="Import verified curated videos across all categories in one click"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                {starterBusy && starterProgress
+                  ? lang === 'bn'
+                    ? `যোগ হচ্ছে ${starterProgress.done}/${starterProgress.total}...`
+                    : `Importing ${starterProgress.done}/${starterProgress.total}…`
+                  : lang === 'bn'
+                    ? `স্টার্টার প্যাক যোগ করুন (${missingStarterEmbeds.length})`
+                    : `Add Starter Pack (${missingStarterEmbeds.length})`}
+              </button>
+            )}
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEmbedChannel(currentChannelName || 'TWING BOX');
+                  setEmbedOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {lang === 'bn' ? 'YouTube লিংক যোগ করুন' : 'Add YouTube Embed'}
+              </button>
+            )}
+            {canDelete && embedVideos.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setRemoveAllEmbedsOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-rose-300 dark:border-rose-800 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {lang === 'bn' ? 'সব এমবেড মুছুন' : 'Remove All Embeds'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                exportToCsv(
+                  'twingbox-videos.csv',
+                  ['VideoID', 'Title', 'Channel', 'Category', 'Visibility', 'Views', 'Likes', 'SizeBytes', 'PublishIP', 'PublishLocation', 'PublishDevice'],
+                  filtered.map((v) => [
+                    v.videoId,
+                    v.title,
+                    v.channelName,
+                    v.category,
+                    v.softDeleted ? 'removed' : v.visibility,
+                    v.views,
+                    v.likesCount,
+                    v.fileSizeBytes,
+                    v.publishOrigin?.ip || '',
+                    v.publishOrigin?.locationLabel || '',
+                    v.publishOrigin ? `${v.publishOrigin.deviceType} · ${v.publishOrigin.os} · ${v.publishOrigin.browser}` : '',
+                  ])
+                )
+              }
+              className="px-3 py-1.5 text-xs font-medium rounded-lg border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+            >
+              Export CSV
+            </button>
+          </div>
         }
       />
+
+      {ytApiConfigured !== null && (
+        <div
+          className={`rounded-xl border px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+            ytApiConfigured
+              ? 'border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/25 text-emerald-800 dark:text-emerald-200'
+              : 'border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/25 text-amber-800 dark:text-amber-200'
+          }`}
+        >
+          <span>
+            {ytApiConfigured
+              ? lang === 'bn'
+                ? 'লাইভ YouTube Embed API সংযুক্ত আছে — উপরের সুইচ চালু থাকলে সার্চ ও হোম পেজে সব এমবেড ভিডিও স্বয়ংক্রিয়ভাবে দেখাবে (নিজস্ব আপলোড সবার আগে)।'
+                : 'Live YouTube Embed API is connected — when the switch above is ON, search and home feeds automatically include embeddable videos (native uploads always rank first).'
+              : lang === 'bn'
+                ? 'লাইভ সার্চের জন্য সার্ভারে (Render Environment Variables-এ) YOUTUBE_API_KEY যুক্ত করুন। এরপর উপরের সুইচ দিয়ে যেকোনো সময় চালু/বন্ধ করতে পারবেন।'
+                : 'Set YOUTUBE_API_KEY in your server environment variables (Render / Secrets) to unlock unlimited live embedded video search and browsing.'}
+          </span>
+        </div>
+      )}
 
       <div className="flex flex-col sm:flex-row gap-2">
         <div className="relative flex-1">
@@ -381,11 +874,16 @@ export const AdminVideosView: React.FC<Props> = ({
                           ) : null}
                         </div>
                         <div className="min-w-0">
-                          <div className="font-medium truncate text-neutral-900 dark:text-neutral-100">
-                            {v.title}
+                          <div className="font-medium truncate text-neutral-900 dark:text-neutral-100 flex items-center gap-1.5">
+                            <span className="truncate">{v.title}</span>
+                            {isYouTubeEmbedVideo(v) && (
+                              <span className="shrink-0 px-1.5 py-0.5 rounded bg-neutral-200 dark:bg-neutral-800 text-[10px] font-semibold text-neutral-600 dark:text-neutral-300">
+                                Embed
+                              </span>
+                            )}
                           </div>
                           <div className="text-xs text-neutral-500 truncate font-mono">
-                            {v.channelName} · {formatDuration(v.durationSec)} · {formatBytes(v.fileSizeBytes)}
+                            {v.channelName} · {formatDuration(v.durationSec)} · {isYouTubeEmbedVideo(v) ? 'External' : formatBytes(v.fileSizeBytes)}
                           </div>
                         </div>
                       </div>
@@ -516,12 +1014,22 @@ export const AdminVideosView: React.FC<Props> = ({
         {preview && (
           <div className="space-y-4">
             <div className="aspect-video w-full rounded-lg overflow-hidden bg-black">
-              <video
-                src={preview.videoUrl}
-                poster={preview.thumbnailUrl || undefined}
-                controls
-                className="w-full h-full"
-              />
+              {isYouTubeEmbedVideo(preview) && getVideoYouTubeId(preview) ? (
+                <iframe
+                  src={getYouTubeEmbedUrl(getVideoYouTubeId(preview)!)}
+                  title={preview.title}
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                  allowFullScreen
+                  className="w-full h-full border-0"
+                />
+              ) : (
+                <video
+                  src={preview.videoUrl}
+                  poster={preview.thumbnailUrl || undefined}
+                  controls
+                  className="w-full h-full"
+                />
+              )}
             </div>
             <div className="text-xs font-mono text-neutral-500 flex flex-wrap gap-x-4 gap-y-1">
               <span>Views: {formatInt(preview.views)}</span>
@@ -761,6 +1269,181 @@ export const AdminVideosView: React.FC<Props> = ({
         confirmLabel="Delete Forever"
         onCancel={() => setPermDelete(null)}
         onConfirm={() => void handlePermanentDelete()}
+      />
+
+      <AdminModal
+        open={embedOpen}
+        title={lang === 'bn' ? 'YouTube ভিডিও লিংক যোগ করুন' : 'Add YouTube Embed Video'}
+        onClose={() => setEmbedOpen(false)}
+      >
+        <div className="space-y-3">
+          <p className="text-xs text-neutral-500">
+            {lang === 'bn'
+              ? 'কোনো স্টোরেজ খরচ ছাড়াই অফিসিয়াল এমবেড প্লেয়ারে ভিডিও যুক্ত করুন। সেটিংস বা ওপরের সুইচ দিয়ে যেকোনো সময় বন্ধ বা সব একসাথে মুছে ফেলতে পারবেন। (আপনার নিজস্ব আপলোড করা ভিডিওগুলো সবসময় সবার আগে দেখাবে।)'
+              : 'Add curated videos with zero R2 storage cost. Toggle all embeds ON/OFF or bulk-remove them anytime. Native TWING BOX uploads always rank first.'}
+          </p>
+          <div className="flex gap-2 items-start">
+            <div className="relative flex-1">
+              <Link2 className="w-4 h-4 text-neutral-400 absolute left-3 top-3" />
+              <textarea
+                rows={bulkParsedIds.length > 1 ? 3 : 2}
+                value={embedUrlInput}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setEmbedUrlInput(val);
+                  const id = extractYouTubeId(val);
+                  if (id) {
+                    setEmbedId(id);
+                    if (!embedThumb) setEmbedThumb(getYouTubeThumbnailUrl(id));
+                  }
+                }}
+                placeholder={
+                  lang === 'bn'
+                    ? 'একটি বা একাধিক YouTube লিংক দিন (প্রতি লাইনে একটি করে)...'
+                    : 'Paste one or multiple YouTube links (one per line)...'
+                }
+                className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-neutral-300 dark:border-neutral-700 bg-transparent resize-y"
+              />
+            </div>
+            {bulkParsedIds.length <= 1 && (
+              <button
+                type="button"
+                disabled={embedFetching}
+                onClick={() => void handleFetchEmbedMeta()}
+                className="px-3 py-2 text-xs font-semibold rounded-lg bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900 whitespace-nowrap disabled:opacity-50 cursor-pointer"
+              >
+                {embedFetching ? (lang === 'bn' ? 'লোড হচ্ছে...' : 'Loading…') : (lang === 'bn' ? 'তথ্য আনুন' : 'Fetch Info')}
+              </button>
+            )}
+          </div>
+          {bulkParsedIds.length > 1 && (
+            <p className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
+              {lang === 'bn'
+                ? `${bulkParsedIds.length}টি লিংক পাওয়া গেছে। নিচের বাটনে ক্লিক করে সবগুলো একসাথে পাবলিশ করুন।`
+                : `Detected ${bulkParsedIds.length} links. Click below to fetch titles and publish them all at once.`}
+            </p>
+          )}
+          {embedThumb && (
+            <div className="aspect-video w-full max-w-xs rounded-lg overflow-hidden bg-black border border-neutral-200 dark:border-neutral-800">
+              <img src={embedThumb} alt="" className="w-full h-full object-cover" />
+            </div>
+          )}
+          <div>
+            <label className="block text-xs font-medium text-neutral-500 mb-1">
+              {lang === 'bn' ? 'ভিডিওর টাইটেল' : 'Title'}
+            </label>
+            <input
+              type="text"
+              value={embedTitle}
+              onChange={(e) => setEmbedTitle(e.target.value)}
+              maxLength={140}
+              placeholder={lang === 'bn' ? 'ভিডিওর শিরোনাম লিখুন' : 'Enter video title'}
+              className="w-full px-3 py-2 text-sm rounded-lg border border-neutral-300 dark:border-neutral-700 bg-transparent"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-neutral-500 mb-1">
+              {lang === 'bn' ? 'চ্যানেলের নাম (TwingBox-এ দেখাবে)' : 'Display Channel Name'}
+            </label>
+            <input
+              type="text"
+              value={embedChannel}
+              onChange={(e) => setEmbedChannel(e.target.value)}
+              maxLength={80}
+              placeholder={currentChannelName || 'TWING BOX'}
+              className="w-full px-3 py-2 text-sm rounded-lg border border-neutral-300 dark:border-neutral-700 bg-transparent"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-neutral-500 mb-1">
+              {lang === 'bn' ? 'বর্ণনা (ঐচ্ছিক)' : 'Description (optional)'}
+            </label>
+            <textarea
+              rows={2}
+              value={embedDesc}
+              onChange={(e) => setEmbedDesc(e.target.value)}
+              className="w-full px-3 py-2 text-sm rounded-lg border border-neutral-300 dark:border-neutral-700 bg-transparent"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-neutral-500 mb-1">Category</label>
+              <select
+                value={embedCategory}
+                onChange={(e) => setEmbedCategory(e.target.value as VideoCategory)}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-[#141414]"
+              >
+                {CATEGORIES.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-neutral-500 mb-1">Visibility</label>
+              <select
+                value={embedVis}
+                onChange={(e) => setEmbedVis(e.target.value as VideoVisibility)}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-[#141414]"
+              >
+                <option value="public">Public</option>
+                <option value="unlisted">Unlisted</option>
+                <option value="private">Private</option>
+              </select>
+            </div>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={embedIsShort}
+              onChange={(e) => setEmbedIsShort(e.target.checked)}
+              className="rounded border-neutral-300"
+            />
+            {lang === 'bn' ? 'Shorts হিসেবে দেখাবে' : 'Show as Short'}
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setEmbedOpen(false)}
+              className="px-3 py-2 text-sm rounded-lg border border-neutral-300 dark:border-neutral-700 cursor-pointer"
+            >
+              {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+            </button>
+            <button
+              type="button"
+              disabled={embedSaving}
+              onClick={() => void (bulkParsedIds.length > 1 ? handleBulkSaveEmbeds() : handleSaveEmbed())}
+              className="px-4 py-2 text-sm font-semibold rounded-lg bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-50 cursor-pointer"
+            >
+              {embedSaving
+                ? lang === 'bn'
+                  ? 'সেভ হচ্ছে...'
+                  : 'Saving…'
+                : bulkParsedIds.length > 1
+                  ? lang === 'bn'
+                    ? `সবগুলো পাবলিশ করুন (${bulkParsedIds.length})`
+                    : `Publish All (${bulkParsedIds.length})`
+                  : lang === 'bn'
+                    ? 'পাবলিশ করুন'
+                    : 'Publish Embed'}
+            </button>
+          </div>
+        </div>
+      </AdminModal>
+
+      <ConfirmDialog
+        open={removeAllEmbedsOpen}
+        danger
+        busy={busy}
+        title={lang === 'bn' ? 'সব এমবেড ভিডিও মুছে ফেলুন' : 'Remove All Embedded Videos'}
+        description={
+          lang === 'bn'
+            ? `এতে মোট ${embedVideos.length}টি এমবেড ভিডিও চিরতরে মুছে যাবে। আপনার নিজস্ব আপলোড করা কোনো ভিডিও মুছবে না।`
+            : `This permanently deletes all ${embedVideos.length} embedded videos. Native TWING BOX uploaded videos will not be affected.`
+        }
+        requireText="REMOVE"
+        confirmLabel={lang === 'bn' ? 'সব এমবেড মুছুন' : 'Remove All'}
+        onCancel={() => setRemoveAllEmbedsOpen(false)}
+        onConfirm={() => void handleRemoveAllEmbeds()}
       />
     </div>
   );

@@ -6,6 +6,12 @@ import { VIDEO_CATEGORIES } from '../lib/categories';
 import { formatCompactNumber } from '../lib/format';
 import { getRecommendedChannels, rankHomeFeedVideos } from '../lib/recommendations';
 import { trackViralEvent } from '../lib/viralApi';
+import {
+  isExternalChannelUid,
+  isYouTubeEmbedVideo,
+  searchYouTubeApiVideos,
+} from '../lib/youtube';
+import { getStarterPackVideoRecords } from '../lib/youtubeStarterPack';
 import type { Channel, VideoCategory, VideoRecord } from '../types/media';
 
 interface HomePageProps {
@@ -15,14 +21,19 @@ interface HomePageProps {
 type FeedSort = 'viral' | 'latest' | 'trending' | 'popular';
 
 export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
-  const { lang, tr, user, videos, videosLoading, refreshVideos, refreshViralStats, getViralScore, watchHistory, liveStreams, subscriptions, isChannelVerified, resolveChannelMeta, toggleSubscribe } = useApp();
+  const { lang, tr, user, settings, videos, videosLoading, refreshVideos, refreshViralStats, getViralScore, watchHistory, liveStreams, subscriptions, isChannelVerified, resolveChannelMeta, toggleSubscribe } = useApp();
   const [selectedTab, setSelectedTab] = useState<'all' | 'subs' | 'live' | VideoCategory>('all');
   const [sortBy, setSortBy] = useState<FeedSort>('viral');
   const [activePreviewId, setActivePreviewId] = useState<string | null>(null);
   const [previewMuted, setPreviewMuted] = useState(true);
   const [publicChannels, setPublicChannels] = useState<Channel[]>([]);
+  const [liveFeedVideos, setLiveFeedVideos] = useState<VideoRecord[]>([]);
+  const [liveApiConfigured, setLiveApiConfigured] = useState(false);
+  const [liveFeedNextToken, setLiveFeedNextToken] = useState('');
+  const [liveFeedLoadingMore, setLiveFeedLoadingMore] = useState(false);
   const hoverPreviewIdRef = useRef<string | null>(null);
   const ratiosRef = useRef<Map<string, number>>(new Map());
+  const embedsEnabled = settings.youtubeEmbedsEnabled !== false;
 
   useEffect(() => {
     let active = true;
@@ -52,6 +63,50 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
     };
   }, []);
 
+  useEffect(() => {
+    if (!embedsEnabled || selectedTab === 'subs' || selectedTab === 'live') {
+      setLiveFeedVideos([]);
+      setLiveFeedNextToken('');
+      return;
+    }
+    let active = true;
+    void searchYouTubeApiVideos({
+      category: selectedTab === 'all' ? undefined : selectedTab,
+      maxResults: 12,
+    }).then((res) => {
+      if (!active) return;
+      setLiveApiConfigured(Boolean(res.configured && res.enabled));
+      if (res.enabled && res.configured && res.videos.length > 0) {
+        setLiveFeedVideos(res.videos);
+        setLiveFeedNextToken(res.nextPageToken || '');
+      } else {
+        setLiveFeedVideos([]);
+        setLiveFeedNextToken('');
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [embedsEnabled, selectedTab]);
+
+  const handleLoadMoreFeed = async () => {
+    if (!liveFeedNextToken || liveFeedLoadingMore || !embedsEnabled || selectedTab === 'subs' || selectedTab === 'live') return;
+    setLiveFeedLoadingMore(true);
+    const res = await searchYouTubeApiVideos({
+      category: selectedTab === 'all' ? undefined : selectedTab,
+      pageToken: liveFeedNextToken,
+      maxResults: 12,
+    });
+    if (res.videos.length > 0) {
+      setLiveFeedVideos((prev) => {
+        const seen = new Set(prev.map((x) => x.externalVideoId || x.videoId));
+        return [...prev, ...res.videos.filter((x) => !seen.has(x.externalVideoId || x.videoId))];
+      });
+    }
+    setLiveFeedNextToken(res.nextPageToken || '');
+    setLiveFeedLoadingMore(false);
+  };
+
   const subbedSet = useMemo(() => new Set(subscriptions.map((s) => s.channelUid)), [subscriptions]);
 
   const continueWatching = useMemo(() => {
@@ -79,9 +134,16 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       seen.add(v.videoId);
       return true;
     });
-    if (sortBy === 'popular') return [...base].sort((a, b) => b.views - a.views);
+    const nativeFirst = (cmp: (a: VideoRecord, b: VideoRecord) => number) =>
+      [...base].sort((a, b) => {
+        const ae = isYouTubeEmbedVideo(a);
+        const be = isYouTubeEmbedVideo(b);
+        if (ae !== be) return ae ? 1 : -1;
+        return cmp(a, b);
+      });
+    if (sortBy === 'popular') return nativeFirst((a, b) => b.views - a.views);
     if (sortBy === 'trending') {
-      return [...base].sort((a, b) => getViralScore(b) - getViralScore(a));
+      return nativeFirst((a, b) => getViralScore(b) - getViralScore(a));
     }
     if (sortBy === 'viral') {
       return rankHomeFeedVideos({
@@ -92,8 +154,28 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
         allVideosForContext: videos,
       });
     }
-    return [...base].sort((a, b) => b.createdAtMs - a.createdAtMs);
+    return nativeFirst((a, b) => b.createdAtMs - a.createdAtMs);
   }, [continueWatchingIds, getViralScore, selectedTab, sortBy, subbedSet, subscriptions, videos, watchHistory]);
+
+  const displayedVideos = useMemo(() => {
+    if (!embedsEnabled || selectedTab === 'subs' || selectedTab === 'live') {
+      return regularVideos;
+    }
+    const candidateExtras =
+      liveFeedVideos.length > 0
+        ? liveFeedVideos
+        : getStarterPackVideoRecords(selectedTab);
+    if (candidateExtras.length === 0) return regularVideos;
+    const existingYtIds = new Set<string>();
+    for (const v of videos) {
+      if (v.externalVideoId) existingYtIds.add(v.externalVideoId);
+    }
+    for (const v of regularVideos) {
+      if (v.externalVideoId) existingYtIds.add(v.externalVideoId);
+    }
+    const extra = candidateExtras.filter((v) => !v.externalVideoId || !existingYtIds.has(v.externalVideoId));
+    return [...regularVideos, ...extra];
+  }, [embedsEnabled, liveFeedVideos, regularVideos, selectedTab, videos]);
 
   const recommendedChannels = useMemo(() => {
     const merged = new Map<string, Channel>();
@@ -160,7 +242,12 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
         seen.add(v.videoId);
         return true;
       })
-      .sort((a, b) => getViralScore(b) - getViralScore(a))
+      .sort((a, b) => {
+        const ae = isYouTubeEmbedVideo(a);
+        const be = isYouTubeEmbedVideo(b);
+        if (ae !== be) return ae ? 1 : -1;
+        return getViralScore(b) - getViralScore(a);
+      })
       .slice(0, 10);
   }, [getViralScore, selectedTab, subbedSet, videos]);
 
@@ -228,18 +315,36 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
 
   const handleOpenVideo = (video: VideoRecord) => {
     trackViralEvent(video.videoId, 'click');
-    onNavigate(video.isShort ? `/shorts?id=${encodeURIComponent(video.videoId)}` : `/watch/${encodeURIComponent(video.videoId)}`);
+    onNavigate(
+      video.isShort && !video.videoId.startsWith('ytlive_')
+        ? `/shorts?id=${encodeURIComponent(video.videoId)}`
+        : `/watch/${encodeURIComponent(video.videoId)}`
+    );
   };
 
-  const handleOpenChannel = (uid: string) => {
+  const handleOpenChannel = (uid: string, fallbackName?: string) => {
+    if (isExternalChannelUid(uid)) {
+      onNavigate(fallbackName ? `/search?q=${encodeURIComponent(fallbackName)}` : '/search');
+      return;
+    }
     onNavigate(`/channel/${encodeURIComponent(uid)}`);
   };
+
+  const activeCategorySet = useMemo(() => {
+    const set = new Set<VideoCategory>();
+    videos.forEach((v) => {
+      if (v.category) set.add(v.category);
+    });
+    return set;
+  }, [videos]);
 
   const topTabs: { id: 'all' | 'subs' | 'live' | VideoCategory; label: string }[] = [
     { id: 'all', label: tr('navHome') },
     { id: 'subs', label: lang === 'bn' ? 'সাবস' : 'Subs' },
-    { id: 'live', label: tr('navLive') },
-    ...VIDEO_CATEGORIES.map((c) => ({ id: c.slug, label: lang === 'bn' ? c.nameBn : c.nameEn })),
+    ...(activeLive.length > 0 || selectedTab === 'live' ? [{ id: 'live' as const, label: tr('navLive') }] : []),
+    ...VIDEO_CATEGORIES
+      .filter((c) => embedsEnabled || liveApiConfigured || activeCategorySet.has(c.slug) || selectedTab === c.slug)
+      .map((c) => ({ id: c.slug, label: lang === 'bn' ? c.nameBn : c.nameEn })),
   ];
 
   return (
@@ -279,7 +384,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       {/* Main Content — 1-col mobile feed, authentic multi-column YouTube Desktop grid on md+ */}
       <div className="w-full max-w-[1800px] mx-auto px-0 md:px-6 py-1 md:py-2 space-y-6 md:space-y-8">
         {/* Compact Sort Row */}
-        {videos.length > 0 && selectedTab !== 'live' && (
+        {(videos.length > 0 || displayedVideos.length > 0) && selectedTab !== 'live' && (
           <div className="flex items-center justify-between gap-2 px-3 md:px-0 overflow-x-auto no-scrollbar">
             <div className="flex items-center gap-1.5 shrink-0">
               {([
@@ -339,7 +444,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
         )}
 
         {/* Empty catalog state */}
-        {!videosLoading && videos.length === 0 && activeLive.length === 0 && (
+        {!videosLoading && videos.length === 0 && displayedVideos.length === 0 && activeLive.length === 0 && (
           <div className="py-20 px-4 text-center space-y-3">
             <p className="text-sm font-medium text-neutral-500">
               {selectedTab === 'live' ? tr('noLiveStreams') : tr('noVideosYet')}
@@ -429,22 +534,42 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
         )}
 
         {/* Main Video Feed — Authentic YouTube Desktop 3-col (md/980px), 4-col (xl/1280px+) */}
-        {!videosLoading && videos.length > 0 && regularVideos.length > 0 && (
-          <section className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-4 gap-y-0 md:gap-x-4 md:gap-y-8">
-            {regularVideos.map((video) => (
-              <VideoCard
-                key={video.videoId}
-                video={video}
-                verified={isChannelVerified(video.ownerUid)}
-                autoplayPreview={activePreviewId === video.videoId}
-                previewMuted={previewMuted}
-                onTogglePreviewMute={() => setPreviewMuted((m) => !m)}
-                onHoverStart={handleHoverStart}
-                onHoverEnd={handleHoverEnd}
-                onOpen={handleOpenVideo}
-                onOpenChannel={handleOpenChannel}
-              />
-            ))}
+        {!videosLoading && displayedVideos.length > 0 && (
+          <section className="space-y-6">
+            <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-4 gap-y-0 md:gap-x-4 md:gap-y-8">
+              {displayedVideos.map((video) => (
+                <VideoCard
+                  key={video.videoId}
+                  video={video}
+                  verified={!isExternalChannelUid(video.ownerUid) && isChannelVerified(video.ownerUid)}
+                  autoplayPreview={activePreviewId === video.videoId}
+                  previewMuted={previewMuted}
+                  onTogglePreviewMute={() => setPreviewMuted((m) => !m)}
+                  onHoverStart={handleHoverStart}
+                  onHoverEnd={handleHoverEnd}
+                  onOpen={handleOpenVideo}
+                  onOpenChannel={(uid) => handleOpenChannel(uid, video.channelName)}
+                />
+              ))}
+            </div>
+            {embedsEnabled && liveFeedNextToken && selectedTab !== 'subs' && selectedTab !== 'live' && (
+              <div className="flex justify-center pt-1 pb-2">
+                <button
+                  type="button"
+                  disabled={liveFeedLoadingMore}
+                  onClick={() => void handleLoadMoreFeed()}
+                  className="h-10 px-6 rounded-full bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  {liveFeedLoadingMore
+                    ? lang === 'bn'
+                      ? 'লোড হচ্ছে...'
+                      : 'Loading…'
+                    : lang === 'bn'
+                      ? 'আরও ভিডিও দেখুন'
+                      : 'Load more videos'}
+                </button>
+              </div>
+            )}
           </section>
         )}
 
@@ -534,7 +659,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
         )}
 
         {/* Empty Tab */}
-        {!videosLoading && videos.length > 0 && regularVideos.length === 0 && shortsVideos.length === 0 && !(selectedTab === 'live' && activeLive.length > 0) && (
+        {!videosLoading && (videos.length > 0 || displayedVideos.length > 0) && displayedVideos.length === 0 && shortsVideos.length === 0 && !(selectedTab === 'live' && activeLive.length > 0) && (
           <div className="py-16 px-4 text-center space-y-3">
             <p className="text-sm text-neutral-500">
               {selectedTab === 'live' ? tr('noLiveStreams') : tr('noCategoryVideos')}

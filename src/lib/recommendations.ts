@@ -1,4 +1,5 @@
 import type { Channel, SubscriptionEntry, VideoCategory, VideoRecord, WatchHistoryItem } from '../types/media';
+import { isYouTubeEmbedVideo } from './youtube';
 
 const TOKEN_SPLIT_RE = /[\s,.;:!?()[\]{}"'\/\\|#@_+\-]+/;
 
@@ -129,9 +130,13 @@ export function rankHomeFeedVideos(params: {
       }
 
       const total = viral * 1.15 + popularity + freshVideoBoost + newChannelBoost + interestBoost;
-      return { video, total };
+      const isEmbed = isYouTubeEmbedVideo(video);
+      return { video, total, isEmbed };
     })
-    .sort((a, b) => b.total - a.total)
+    .sort((a, b) => {
+      if (a.isEmbed !== b.isEmbed) return a.isEmbed ? 1 : -1;
+      return b.total - a.total;
+    })
     .map((entry) => entry.video);
 }
 
@@ -189,9 +194,12 @@ export function getRelatedVideos(params: {
       // Slightly de-prioritize already-watched videos
       if (affinity.watchedVideoIds.has(v.videoId)) score -= 8;
 
-      return { video: v, score };
+      return { video: v, score, isEmbed: isYouTubeEmbedVideo(v) };
     })
-    .sort((a, b) => b.score - a.score)
+    .sort((a, b) => {
+      if (a.isEmbed !== b.isEmbed) return a.isEmbed ? 1 : -1;
+      return b.score - a.score;
+    })
     .slice(0, maxItems)
     .map((x) => x.video);
 }

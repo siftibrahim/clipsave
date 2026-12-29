@@ -50,6 +50,7 @@ import { fetchServerComments, postServerComment } from '../lib/socialApi';
 import { fetchVideoTrustStats } from '../lib/trustApi';
 import { getVideoFilterClass } from '../lib/videoFilters';
 import { trackViralEvent } from '../lib/viralApi';
+import { getVideoYouTubeId, getYouTubeEmbedUrl, isYouTubeEmbedVideo } from '../lib/youtube';
 import type { VideoComment, VideoRecord } from '../types/media';
 
 interface ShortsPageProps {
@@ -96,7 +97,12 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
   } = useApp();
 
   const shorts = useMemo(() => {
-    const list = [...videos.filter((v) => v.isShort)].sort((a, b) => getViralScore(b) - getViralScore(a));
+    const list = [...videos.filter((v) => v.isShort)].sort((a, b) => {
+      const ae = isYouTubeEmbedVideo(a);
+      const be = isYouTubeEmbedVideo(b);
+      if (ae !== be) return ae ? 1 : -1;
+      return getViralScore(b) - getViralScore(a);
+    });
     if (!initialId) return list;
     const target = list.find((v) => v.videoId === initialId);
     if (!target) return list;
@@ -667,37 +673,49 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
               />
             )}
 
-            <video
-              key={current.videoId}
-              ref={(el) => {
-                videoRefs.current[activeIdx] = el;
-              }}
-              src={current.videoUrl}
-              poster={current.thumbnailUrl || undefined}
-              loop={!autoAdvance || activeIdx >= shorts.length - 1}
-              muted={muted}
-              playsInline
-              autoPlay
-              onTimeUpdate={(e) => {
-                const v = e.currentTarget;
-                if (Number.isFinite(v.duration) && v.duration > 0) {
-                  setProgressPct((v.currentTime / v.duration) * 100);
-                }
-              }}
-              onEnded={() => {
-                markAnnouncementSeen(current.videoId);
-                trackViralEvent(current.videoId, 'complete');
-                if (autoAdvance && activeIdx < shorts.length - 1) {
-                  goNext();
-                }
-              }}
-              onError={() => setErrorMap((prev) => ({ ...prev, [current.videoId]: true }))}
-              onCanPlay={() => setErrorMap((prev) => ({ ...prev, [current.videoId]: false }))}
-              onClick={() => revealControls(true)}
-              className={`relative z-[1] w-full h-full object-contain cursor-pointer ${getVideoFilterClass(
-                metaMap[current.videoId]?.filterPreset || current.filterPreset
-              )}`}
-            />
+            {isYouTubeEmbedVideo(current) && getVideoYouTubeId(current) ? (
+              <iframe
+                key={current.videoId}
+                src={getYouTubeEmbedUrl(getVideoYouTubeId(current)!)}
+                title={current.title}
+                className="relative z-[1] w-full h-full border-0"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                allowFullScreen
+                referrerPolicy="strict-origin-when-cross-origin"
+              />
+            ) : (
+              <video
+                key={current.videoId}
+                ref={(el) => {
+                  videoRefs.current[activeIdx] = el;
+                }}
+                src={current.videoUrl}
+                poster={current.thumbnailUrl || undefined}
+                loop={!autoAdvance || activeIdx >= shorts.length - 1}
+                muted={muted}
+                playsInline
+                autoPlay
+                onTimeUpdate={(e) => {
+                  const v = e.currentTarget;
+                  if (Number.isFinite(v.duration) && v.duration > 0) {
+                    setProgressPct((v.currentTime / v.duration) * 100);
+                  }
+                }}
+                onEnded={() => {
+                  markAnnouncementSeen(current.videoId);
+                  trackViralEvent(current.videoId, 'complete');
+                  if (autoAdvance && activeIdx < shorts.length - 1) {
+                    goNext();
+                  }
+                }}
+                onError={() => setErrorMap((prev) => ({ ...prev, [current.videoId]: true }))}
+                onCanPlay={() => setErrorMap((prev) => ({ ...prev, [current.videoId]: false }))}
+                onClick={() => revealControls(true)}
+                className={`relative z-[1] w-full h-full object-contain cursor-pointer ${getVideoFilterClass(
+                  metaMap[current.videoId]?.filterPreset || current.filterPreset
+                )}`}
+              />
+            )}
 
             {/* Top subtle scrim for crisp white icons */}
             <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/55 via-black/15 to-transparent z-[5]" />

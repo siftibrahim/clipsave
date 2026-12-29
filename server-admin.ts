@@ -165,6 +165,10 @@ export interface DirectoryUserRecord {
   shortsDisabled?: boolean;
   liveDisabled?: boolean;
   namePendingSync?: boolean;
+  lastIp?: string;
+  lastLocation?: string;
+  lastDevice?: string;
+  lastOriginAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -191,6 +195,10 @@ export interface DirectoryChannelRecord {
   commentsDisabled?: boolean;
   restrictionsNote?: string;
   namePendingSync?: boolean;
+  lastIp?: string;
+  lastLocation?: string;
+  lastDevice?: string;
+  lastOriginAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -316,8 +324,11 @@ export function sanitizeUrlOrEmpty(val: unknown, maxLen = 500): string {
 }
 
 function getClientIp(req: Request): string {
+  const cf = String(req.headers['cf-connecting-ip'] || '').trim();
+  const trueClient = String(req.headers['true-client-ip'] || '').trim();
+  const realIp = String(req.headers['x-real-ip'] || '').trim();
   const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0]?.trim();
-  const raw = xff || req.ip || req.socket.remoteAddress || 'local';
+  const raw = cf || trueClient || realIp || xff || req.ip || req.socket.remoteAddress || 'local';
   return raw.replace(/^::ffff:/i, '').trim().slice(0, 64) || 'local';
 }
 
@@ -449,7 +460,45 @@ async function resolveGeoForPublicIp(ip: string): Promise<Omit<GeoCacheEntry, 'e
     ipGeoCache.set(ip, entry);
     return entry;
   } catch {
-    return null;
+    // Fallback geo provider when primary rate-limits or times out
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 2500);
+      const resp = await fetch(`https://ipapi.co/${encodeURIComponent(ip)}/json/`, {
+        signal: controller.signal,
+        headers: { Accept: 'application/json' },
+      }).finally(() => clearTimeout(timer));
+      if (!resp.ok) return null;
+      const d = (await resp.json()) as {
+        error?: boolean;
+        city?: string;
+        region?: string;
+        country_name?: string;
+        country_code?: string;
+        postal?: string;
+        org?: string;
+        timezone?: string;
+        latitude?: number;
+        longitude?: number;
+      };
+      if (d.error) return null;
+      const fallbackEntry: GeoCacheEntry = {
+        city: sanitizeText(d.city || '', 80),
+        region: sanitizeText(d.region || '', 80),
+        country: sanitizeText(d.country_name || '', 80),
+        countryCode: sanitizeText(d.country_code || '', 8).toUpperCase(),
+        postal: sanitizeText(d.postal || '', 24),
+        isp: sanitizeText(d.org || '', 120),
+        timezone: sanitizeText(d.timezone || '', 64),
+        latitude: typeof d.latitude === 'number' && Number.isFinite(d.latitude) ? d.latitude : null,
+        longitude: typeof d.longitude === 'number' && Number.isFinite(d.longitude) ? d.longitude : null,
+        expiresAt: Date.now() + 60 * 60 * 1000,
+      };
+      ipGeoCache.set(ip, fallbackEntry);
+      return fallbackEntry;
+    } catch {
+      return null;
+    }
   }
 }
 
@@ -1897,6 +1946,10 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
         shortsDisabled: Boolean(prevUser?.shortsDisabled),
         liveDisabled: Boolean(prevUser?.liveDisabled),
         namePendingSync: false,
+        lastIp: prevUser?.lastIp || getClientIp(req),
+        lastLocation: prevUser?.lastLocation,
+        lastDevice: prevUser?.lastDevice,
+        lastOriginAt: prevUser?.lastOriginAt || now,
         createdAt: prevUser?.createdAt || now,
         updatedAt: now,
       };
@@ -1939,9 +1992,24 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
           commentsDisabled: Boolean(prevCh?.commentsDisabled || prevUser?.commentsDisabled),
           restrictionsNote: prevCh?.restrictionsNote || '',
           namePendingSync: false,
+          lastIp: prevCh?.lastIp || getClientIp(req),
+          lastLocation: prevCh?.lastLocation,
+          lastDevice: prevCh?.lastDevice,
+          lastOriginAt: prevCh?.lastOriginAt || now,
           createdAt: prevCh?.createdAt || now,
           updatedAt: now,
         };
+
+        // Propagate updated channel logo, name, and handle to all directory videos owned by this creator
+        const activeCh = directory.channels[callerUser.uid];
+        for (const vid of Object.values(directory.videos)) {
+          if (vid.ownerUid === callerUser.uid) {
+            vid.channelName = activeCh.name;
+            vid.channelHandle = activeCh.handle;
+            vid.channelAvatar = activeCh.avatarUrl || '';
+            vid.updatedAt = now;
+          }
+        }
       }
 
       saveDirectory();
@@ -2343,6 +2411,21 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
         createdAt: existingVid?.createdAt || now,
         updatedAt: now,
       };
+      if (nextOrigin) {
+        const deviceSummary = `${nextOrigin.deviceType} · ${nextOrigin.os}`;
+        if (directory.users[ownerUid]) {
+          directory.users[ownerUid].lastIp = nextOrigin.ip;
+          directory.users[ownerUid].lastLocation = nextOrigin.locationLabel;
+          directory.users[ownerUid].lastDevice = deviceSummary;
+          directory.users[ownerUid].lastOriginAt = nextOrigin.recordedAt;
+        }
+        if (directory.channels[ownerUid]) {
+          directory.channels[ownerUid].lastIp = nextOrigin.ip;
+          directory.channels[ownerUid].lastLocation = nextOrigin.locationLabel;
+          directory.channels[ownerUid].lastDevice = deviceSummary;
+          directory.channels[ownerUid].lastOriginAt = nextOrigin.recordedAt;
+        }
+      }
       if (directory.channels[ownerUid]) {
         directory.channels[ownerUid].videosCount = Object.values(directory.videos).filter(
           (v) => v.ownerUid === ownerUid && !v.softDeleted

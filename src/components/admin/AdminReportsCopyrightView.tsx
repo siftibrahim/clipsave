@@ -5,13 +5,14 @@ import { db } from '../../lib/firebase';
 import {
   type CopyrightClaim,
   fetchAdminTrustOverview,
+  indexExistingVideosForCopyright,
   resolveAdminCopyrightClaim,
   resolveAdminSafetyEvent,
   saveAdminSafetyConfig,
   type SafetyAlgorithmConfig,
   type SafetyEvent,
 } from '../../lib/trustApi';
-import type { ReportItem } from '../../types/media';
+import type { ReportItem, VideoRecord } from '../../types/media';
 import {
   type AdminCommonProps,
   ConfirmDialog,
@@ -26,6 +27,7 @@ import {
 
 interface Props extends AdminCommonProps {
   reports: ReportItem[];
+  videos?: VideoRecord[];
   onRefresh: () => void;
 }
 
@@ -48,6 +50,7 @@ export const AdminReportsCopyrightView: React.FC<Props> = ({
   can,
   notify,
   reports,
+  videos = [],
   onRefresh,
   onAuditLogged,
 }) => {
@@ -95,6 +98,34 @@ export const AdminReportsCopyrightView: React.FC<Props> = ({
       setTrustLoading(false);
     }
   }, [adminToken]);
+
+  const [indexing, setIndexing] = useState(false);
+  const handleIndexExisting = async () => {
+    if (!canManageTrust || videos.length === 0) return;
+    setIndexing(true);
+    try {
+      const payload = videos.map((v) => ({
+        videoId: v.videoId,
+        ownerUid: v.ownerUid,
+        channelName: v.channelName || 'Creator',
+        title: v.title || 'Untitled',
+        durationSec: Math.max(0, Math.round(v.durationSec || 0)),
+        fileSizeBytes: Math.max(0, Math.round(v.fileSizeBytes || 0)),
+      }));
+      const res = await indexExistingVideosForCopyright(payload, adminToken);
+      setFingerprintsCount(res.fingerprintsCount);
+      notify(
+        lang === 'bn'
+          ? `নতুন ${res.added}টি ভিডিও কপিরাইট ইনডেক্সে যুক্ত হয়েছে (মোট: ${res.fingerprintsCount}টি)।`
+          : `Indexed ${res.added} existing videos (${res.fingerprintsCount} total protected).`,
+        'success'
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Indexing failed', 'error');
+    } finally {
+      setIndexing(false);
+    }
+  };
 
   const updateAlgoCfg = async (patch: Partial<SafetyAlgorithmConfig>) => {
     if (!canManageTrust) return;
@@ -246,14 +277,29 @@ export const AdminReportsCopyrightView: React.FC<Props> = ({
             : `Automated cross-channel copyright blocks (${fingerprintsCount} indexed videos) and unsafe-content screening (${aiSafetyActive ? 'AI + Rules active' : 'Rules engine active'}).`
         }
         actions={
-          <button
-            type="button"
-            onClick={() => void loadTrustData()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${trustLoading ? 'animate-spin' : ''}`} />
-            {lang === 'bn' ? 'রিফ্রেশ' : 'Refresh'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {canManageTrust && videos.length > 0 && (
+              <button
+                type="button"
+                disabled={indexing}
+                onClick={() => void handleIndexExisting()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-neutral-900 text-white dark:bg-white dark:text-neutral-900 disabled:opacity-50 cursor-pointer"
+              >
+                <CopyCheck className={`w-3.5 h-3.5 ${indexing ? 'animate-pulse' : ''}`} />
+                {indexing
+                  ? lang === 'bn' ? 'ইনডেক্স হচ্ছে...' : 'Indexing…'
+                  : lang === 'bn' ? `পুরনো ভিডিও ইনডেক্স (${videos.length})` : `Index Existing (${videos.length})`}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadTrustData()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${trustLoading ? 'animate-spin' : ''}`} />
+              {lang === 'bn' ? 'রিফ্রেশ' : 'Refresh'}
+            </button>
+          </div>
         }
       />
 
@@ -331,7 +377,12 @@ export const AdminReportsCopyrightView: React.FC<Props> = ({
                         <div className="text-xs text-neutral-500 truncate max-w-xs">{c.originalTitle}</div>
                       </td>
                       <td className="px-4 py-3 text-xs font-mono">
-                        {c.similarityPct}% · {c.matchType === 'exact-hash' ? 'Exact' : 'Visual'}
+                        {c.similarityPct}% ·{' '}
+                        {c.matchType === 'exact-hash'
+                          ? 'Exact'
+                          : c.matchType === 'metadata-match'
+                            ? 'Metadata'
+                            : 'Visual'}
                       </td>
                       <td className="px-4 py-3">
                         <StatusText

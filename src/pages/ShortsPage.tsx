@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BadgeCheck,
+  Bell,
   Bookmark,
   ChevronDown,
   ChevronUp,
@@ -35,6 +36,7 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
+import { NotificationCenter } from '../components/NotificationCenter';
 import { useApp } from '../context/AppContext';
 import { db } from '../lib/firebase';
 import { formatCompactNumber } from '../lib/format';
@@ -79,6 +81,7 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
     patchVideoCounts,
     getVideoReaction,
     setLocalVideoReaction,
+    unreadNotifications,
     openAuthModal,
     notify,
     tr,
@@ -103,6 +106,7 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
   const [reactionMap, setReactionMap] = useState<Record<string, 'like' | 'dislike' | null>>({});
   const [likeDeltaMap, setLikeDeltaMap] = useState<Record<string, number>>({});
   const [commentsOpen, setCommentsOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [comments, setComments] = useState<VideoComment[]>([]);
   const [commentText, setCommentText] = useState('');
@@ -739,6 +743,27 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (!user) {
+                    openAuthModal();
+                    return;
+                  }
+                  setNotifOpen((v) => !v);
+                }}
+                aria-label={tr('notifications')}
+                className="relative w-10 h-10 rounded-full flex items-center justify-center text-white hover:bg-black/25 active:scale-95 transition cursor-pointer"
+              >
+                <Bell className={`w-6 h-6 ${iconShadow}`} strokeWidth={2} />
+                {user && unreadNotifications > 0 && (
+                  <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                    {unreadNotifications > 99 ? '99+' : unreadNotifications}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
                   onNavigate('/search');
                 }}
                 aria-label={tr('searchBtn')}
@@ -1124,6 +1149,15 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
           <ChevronDown className="w-5 h-5" />
         </button>
       </div>
+      {user && notifOpen && (
+        <div className="fixed top-14 right-3 z-[80]">
+          <NotificationCenter
+            open={notifOpen}
+            onClose={() => setNotifOpen(false)}
+            onNavigate={onNavigate}
+          />
+        </div>
+      )}
     </div>
   );
 };

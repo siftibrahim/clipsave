@@ -488,6 +488,12 @@ export const AdminUsersView: React.FC<Props> = ({
                           {u.emailMasked}
                         </div>
                       )}
+                      {(u.lastIp || ch?.lastIp) && (
+                        <div className="font-mono text-[11px] text-sky-600 dark:text-sky-400 truncate mt-0.5">
+                          IP: {u.lastIp || ch?.lastIp}
+                          {(u.lastLocation || ch?.lastLocation) ? ` · ${u.lastLocation || ch?.lastLocation}` : ''}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       <StatusText

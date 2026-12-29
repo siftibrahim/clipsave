@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUpLeft,
   BadgeCheck,
   Clock,
   Flame,
   Hash,
   MapPin,
+  Play,
   Search,
   SlidersHorizontal,
   X,
@@ -55,6 +57,7 @@ export const SearchBar: React.FC<SearchBarProps> = ({
   const [activeIdx, setActiveIdx] = useState(-1);
   const [history, setHistory] = useState<string[]>(() => getSearchHistory());
   const [publicChannels, setPublicChannels] = useState<Channel[]>([]);
+  const [brokenThumbs, setBrokenThumbs] = useState<Record<string, boolean>>({});
   const fetchedChannelsRef = useRef(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -112,6 +115,16 @@ export const SearchBar: React.FC<SearchBarProps> = ({
     document.addEventListener('mousedown', onDocMouseDown);
     return () => document.removeEventListener('mousedown', onDocMouseDown);
   }, []);
+
+  // Lock background page scroll on mobile while full-screen YouTube search sheet is open
+  useEffect(() => {
+    if (variant !== 'mobile' || !open) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [open, variant]);
 
   useEffect(() => {
     setActiveIdx(-1);
@@ -296,10 +309,13 @@ export const SearchBar: React.FC<SearchBarProps> = ({
 
   const dropdown = open && hasContent && (
     <div
-      className={`absolute left-0 right-0 z-50 rounded-2xl bg-white dark:bg-[#1a1a1a] border border-neutral-200 dark:border-neutral-800 shadow-2xl overflow-hidden ${
-        variant === 'mobile' ? 'top-12 max-h-[72vh] overflow-y-auto' : 'top-[calc(100%+6px)] max-h-[74vh] overflow-y-auto'
-      }`}
+      className={
+        variant === 'mobile'
+          ? 'fixed inset-x-0 top-14 bottom-0 z-50 bg-white dark:bg-[#0F0F0F] overflow-y-auto no-scrollbar pb-24 border-t border-neutral-100 dark:border-neutral-800/80'
+          : 'absolute left-0 right-0 top-[calc(100%+6px)] z-50 rounded-2xl bg-white dark:bg-[#1a1a1a] border border-neutral-200 dark:border-neutral-800 shadow-2xl max-h-[74vh] overflow-y-auto no-scrollbar'
+      }
     >
+      <div className={variant === 'mobile' ? 'w-full max-w-4xl mx-auto' : 'w-full'}>
       {/* EMPTY STATE: Recent searches + Trending Tags + Popular Locations */}
       {!q && (
         <div className="py-2 divide-y divide-neutral-100 dark:divide-neutral-800/80">
@@ -338,10 +354,10 @@ export const SearchBar: React.FC<SearchBarProps> = ({
                         e.preventDefault();
                         commitSearch(item);
                       }}
-                      className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
+                      className="flex-1 min-w-0 flex items-center gap-3.5 text-left cursor-pointer py-0.5"
                     >
-                      <Clock className="w-4 h-4 text-neutral-400 shrink-0" />
-                      <span className="truncate">{item}</span>
+                      <Clock className="w-4 h-4 text-neutral-500 dark:text-neutral-400 shrink-0" />
+                      <span className="truncate font-normal text-neutral-900 dark:text-neutral-100">{item}</span>
                     </button>
                     <button
                       type="button"
@@ -350,10 +366,23 @@ export const SearchBar: React.FC<SearchBarProps> = ({
                         e.stopPropagation();
                         setHistory(removeSearchHistoryItem(item));
                       }}
-                      className="p-1 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 cursor-pointer shrink-0"
+                      className="p-1.5 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 cursor-pointer shrink-0"
                       aria-label={isBn ? 'মুছুন' : 'Remove'}
                     >
                       <X className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onChange(item);
+                        inputRef.current?.focus();
+                      }}
+                      className="p-1.5 text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white cursor-pointer shrink-0"
+                      aria-label={isBn ? 'সার্চ বক্সে বসান' : 'Insert query'}
+                    >
+                      <ArrowUpLeft className="w-4 h-4" />
                     </button>
                   </div>
                 );
@@ -474,9 +503,8 @@ export const SearchBar: React.FC<SearchBarProps> = ({
               {matchedVideos.map((v) => {
                 const idx = nextIndex();
                 return (
-                  <button
+                  <div
                     key={`mv-${v.videoId}`}
-                    type="button"
                     onMouseDown={(e) => {
                       e.preventDefault();
                       commitNavigate(
@@ -486,29 +514,53 @@ export const SearchBar: React.FC<SearchBarProps> = ({
                         v.title
                       );
                     }}
-                    className={`w-full flex items-center gap-2.5 px-3.5 py-1.5 text-left cursor-pointer ${
+                    className={`w-full flex items-center gap-2.5 px-3.5 py-2 text-left cursor-pointer ${
                       activeIdx === idx
                         ? 'bg-neutral-100 dark:bg-neutral-800'
                         : 'hover:bg-neutral-100/80 dark:hover:bg-neutral-800/60'
                     }`}
                   >
-                    <div className="w-12 h-8 rounded-md overflow-hidden bg-black shrink-0">
-                      {v.thumbnailUrl ? (
-                        <img src={v.thumbnailUrl} alt="" className="w-full h-full object-contain" />
+                    <div className="w-14 h-9 rounded-lg overflow-hidden bg-neutral-100 dark:bg-neutral-800 shrink-0 flex items-center justify-center">
+                      {v.thumbnailUrl && !brokenThumbs[v.videoId] ? (
+                        <img
+                          src={v.thumbnailUrl}
+                          alt=""
+                          loading="lazy"
+                          decoding="async"
+                          onError={() =>
+                            setBrokenThumbs((prev) =>
+                              prev[v.videoId] ? prev : { ...prev, [v.videoId]: true }
+                            )
+                          }
+                          className="w-full h-full object-cover"
+                        />
                       ) : (
-                        <div className="w-full h-full flex items-center justify-center">
-                          <Search className="w-3.5 h-3.5 text-neutral-500" />
-                        </div>
+                        <Play className="w-3.5 h-3.5 text-neutral-400 fill-neutral-400/70" />
                       )}
                     </div>
                     <span className="flex-1 min-w-0">
-                      <span className="block text-sm font-medium truncate">{v.title}</span>
-                      <span className="block text-[11px] text-neutral-500 truncate">
+                      <span className="block text-sm font-medium text-neutral-900 dark:text-neutral-100 truncate">
+                        {v.title}
+                      </span>
+                      <span className="block text-xs text-neutral-500 dark:text-neutral-400 truncate">
                         {v.channelName}
                         {v.location ? ` · ${v.location}` : ''}
                       </span>
                     </span>
-                  </button>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onChange(v.title);
+                        inputRef.current?.focus();
+                      }}
+                      className="p-1.5 text-neutral-400 hover:text-neutral-800 dark:hover:text-white cursor-pointer shrink-0"
+                      aria-label={isBn ? 'সার্চ বক্সে বসান' : 'Insert query'}
+                    >
+                      <ArrowUpLeft className="w-4 h-4" />
+                    </button>
+                  </div>
                 );
               })}
             </div>
@@ -628,22 +680,24 @@ export const SearchBar: React.FC<SearchBarProps> = ({
               e.preventDefault();
               commitSearch(value);
             }}
-            className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left text-sm font-medium text-rose-600 dark:text-rose-400 hover:bg-neutral-50 dark:hover:bg-neutral-800/50 cursor-pointer"
+            className="w-full flex items-center gap-3.5 px-4 py-3 text-left text-sm font-medium text-neutral-900 dark:text-neutral-100 hover:bg-neutral-50 dark:hover:bg-neutral-800/50 cursor-pointer"
           >
-            <Search className="w-4 h-4 shrink-0" />
-            <span className="truncate">
+            <Search className="w-4 h-4 text-neutral-500 shrink-0" />
+            <span className="flex-1 truncate">
               {isBn ? `"${value.trim()}" লিখে সব খুঁজুন` : `Search all for "${value.trim()}"`}
             </span>
+            <ArrowUpLeft className="w-4 h-4 text-neutral-400 shrink-0" />
           </button>
         </div>
       )}
+      </div>
     </div>
   );
 
   if (variant === 'mobile') {
     return (
       <div ref={containerRef} className="relative flex-1 min-w-0">
-        <form onSubmit={handleSubmit} className="flex items-center gap-2 w-full">
+        <form onSubmit={handleSubmit} className="flex items-center gap-1.5 w-full">
           <div className="relative flex-1 min-w-0">
             <input
               ref={inputRef}
@@ -657,7 +711,7 @@ export const SearchBar: React.FC<SearchBarProps> = ({
               }}
               onKeyDown={handleKeyDown}
               placeholder={tr('searchPlaceholder')}
-              className="w-full h-10 pl-4 pr-9 rounded-full bg-neutral-100 dark:bg-neutral-800 text-sm outline-none focus:ring-2 focus:ring-rose-500"
+              className="w-full h-9 pl-4 pr-9 rounded-full bg-neutral-100 dark:bg-neutral-800 text-[15px] text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-500 outline-none border border-transparent focus:border-neutral-300 dark:focus:border-neutral-600 transition-colors"
             />
             {value && (
               <button
@@ -667,7 +721,7 @@ export const SearchBar: React.FC<SearchBarProps> = ({
                   inputRef.current?.focus();
                   setOpen(true);
                 }}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-500 hover:text-neutral-900 dark:hover:text-white cursor-pointer"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full hover:bg-neutral-200 dark:hover:bg-neutral-700 flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-white cursor-pointer"
                 aria-label={isBn ? 'মুছুন' : 'Clear'}
               >
                 <X className="w-4 h-4" />
@@ -676,10 +730,10 @@ export const SearchBar: React.FC<SearchBarProps> = ({
           </div>
           <button
             type="submit"
-            className="w-10 h-10 rounded-full bg-neutral-100 dark:bg-neutral-800 flex items-center justify-center shrink-0 cursor-pointer"
+            className="w-9 h-9 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-center shrink-0 text-neutral-800 dark:text-neutral-100 cursor-pointer"
             aria-label={tr('searchBtn')}
           >
-            <Search className="w-4 h-4" />
+            <Search className="w-5 h-5 stroke-[1.9]" />
           </button>
         </form>
         {dropdown}

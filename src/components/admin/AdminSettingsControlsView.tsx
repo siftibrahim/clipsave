@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { adminApi, type ServerPlatformState } from '../../lib/adminApi';
@@ -77,6 +77,30 @@ export const AdminSettingsControlsView: React.FC<Props> = ({
     }
   );
   const [saving, setSaving] = useState(false);
+
+  // Sync form fields whenever server platformState loads or updates
+  useEffect(() => {
+    if (!platformState) return;
+    const nw = platformState.website;
+    const nc = platformState.controls;
+    if (nw) {
+      setSiteName(nw.siteName || 'TWING BOX');
+      setLogoUrl(nw.logoUrl || '');
+      setFaviconUrl(nw.faviconUrl || '');
+      setDescription(nw.description || '');
+      setSeoTitle(nw.seoTitle || 'TWING BOX – Video Streaming Platform');
+      setSeoDescription(nw.seoDescription || '');
+      if (nw.homepageLayout) setHomepageLayout(nw.homepageLayout);
+      if (nw.defaultTheme) setDefaultTheme(nw.defaultTheme);
+      if (nw.defaultLanguage) setDefaultLanguage(nw.defaultLanguage);
+      setPrivacyUrl(nw.privacyUrl || '');
+      setTermsUrl(nw.termsUrl || '');
+      setGuidelinesUrl(nw.guidelinesUrl || '');
+    }
+    if (nc) {
+      setControls(nc);
+    }
+  }, [platformState]);
 
   const canManage = can('settings', 'edit') || can('settings', 'manage');
 

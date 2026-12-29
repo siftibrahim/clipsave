@@ -91,7 +91,7 @@ export interface CopyrightClaim {
   originalOwnerUid: string;
   originalChannelName: string;
   originalTitle: string;
-  matchType: 'exact-hash' | 'visual-frames';
+  matchType: 'exact-hash' | 'visual-frames' | 'metadata-match';
   similarityPct: number;
   status: 'blocked' | 'confirmed_strike' | 'dismissed';
   note?: string;
@@ -782,21 +782,30 @@ export function createTrustSubsystem(deps: TrustSubsystemDeps) {
     return null;
   };
 
+  const normalizeTitleForMatch = (raw?: string): string =>
+    String(raw || '')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
   const findCrossChannelMatch = (params: {
     ownerUid: string;
     sha256: string;
     frameHashes: string[];
     durationSec: number;
     fileSizeBytes: number;
+    title?: string;
   }): {
     original: VideoFingerprint;
-    matchType: 'exact-hash' | 'visual-frames';
+    matchType: 'exact-hash' | 'visual-frames' | 'metadata-match';
     similarityPct: number;
   } | null => {
     const cleanSha = String(params.sha256 || '').trim().toLowerCase();
     const cleanFrames = (Array.isArray(params.frameHashes) ? params.frameHashes : [])
       .map((h) => String(h || '').trim().toLowerCase())
       .filter((h) => DHASH_RE.test(h));
+    const normTitle = normalizeTitleForMatch(params.title);
 
     for (const fp of store.fingerprints) {
       if (!fp || fp.ownerUid === params.ownerUid) continue;
@@ -809,6 +818,19 @@ export function createTrustSubsystem(deps: TrustSubsystemDeps) {
         };
       }
 
+      const durClose =
+        params.durationSec > 0 &&
+        fp.durationSec > 0 &&
+        Math.abs(params.durationSec - fp.durationSec) <= 3;
+      const durStrict =
+        params.durationSec >= 5 &&
+        fp.durationSec >= 5 &&
+        Math.abs(params.durationSec - fp.durationSec) <= 1;
+      const sizeClose =
+        params.fileSizeBytes > 0 &&
+        fp.fileSizeBytes > 0 &&
+        Math.abs(params.fileSizeBytes - fp.fileSizeBytes) / Math.max(params.fileSizeBytes, fp.fileSizeBytes) <= 0.03;
+
       if (cleanFrames.length > 0 && Array.isArray(fp.frameHashes) && fp.frameHashes.length > 0) {
         let matchedCount = 0;
         let bestDist = 64;
@@ -819,29 +841,37 @@ export function createTrustSubsystem(deps: TrustSubsystemDeps) {
             if (d < frameBest) frameBest = d;
           }
           if (frameBest < bestDist) bestDist = frameBest;
-          if (frameBest <= 8) matchedCount += 1;
+          // Looser threshold (12/64 bits) catches re-encoded, cropped, or watermarked copies
+          if (frameBest <= 12) matchedCount += 1;
         }
-
-        const durClose =
-          params.durationSec > 0 &&
-          fp.durationSec > 0 &&
-          Math.abs(params.durationSec - fp.durationSec) <= 3;
-        const sizeClose =
-          params.fileSizeBytes > 0 &&
-          fp.fileSizeBytes > 0 &&
-          Math.abs(params.fileSizeBytes - fp.fileSizeBytes) / Math.max(params.fileSizeBytes, fp.fileSizeBytes) <= 0.02;
 
         if (
           matchedCount >= 2 ||
-          (matchedCount === 1 && (cleanFrames.length === 1 || fp.frameHashes.length === 1) && (durClose || sizeClose) && bestDist <= 6)
+          (matchedCount === 1 && (durClose || sizeClose) && bestDist <= 8)
         ) {
-          const sim = Math.max(70, Math.min(99, Math.round(((64 - bestDist) / 64) * 100)));
+          const sim = Math.max(72, Math.min(99, Math.round(((64 - bestDist) / 64) * 100)));
           return {
             original: fp,
             matchType: 'visual-frames',
             similarityPct: sim,
           };
         }
+      }
+
+      // Metadata fallback (protects older indexed videos & mobile uploads where frame decoding fails)
+      if (durStrict && sizeClose) {
+        return {
+          original: fp,
+          matchType: 'metadata-match',
+          similarityPct: 92,
+        };
+      }
+      if (normTitle.length >= 6 && durClose && normalizeTitleForMatch(fp.title) === normTitle) {
+        return {
+          original: fp,
+          matchType: 'metadata-match',
+          similarityPct: 88,
+        };
       }
     }
     return null;
@@ -1162,6 +1192,7 @@ export function createTrustSubsystem(deps: TrustSubsystemDeps) {
         frameHashes: Array.isArray(body.frameHashes) ? body.frameHashes : [],
         durationSec: Number(body.durationSec || 0) || 0,
         fileSizeBytes: Number(body.fileSizeBytes || 0) || 0,
+        title: String(body.title || ''),
       });
 
       if (!match) {
@@ -1400,6 +1431,7 @@ export function createTrustSubsystem(deps: TrustSubsystemDeps) {
         frameHashes,
         durationSec,
         fileSizeBytes,
+        title: cleanText(body.title || '', 140),
       });
       if (dup) {
         res.status(409).json({
@@ -1471,6 +1503,49 @@ export function createTrustSubsystem(deps: TrustSubsystemDeps) {
         aiSafetyActive: Boolean(process.env.GEMINI_API_KEY?.trim()),
         safetyConfig: store.safetyConfig,
       });
+    });
+
+    // 9a. Super Admin bulk-index existing platform videos into copyright fingerprints
+    app.post('/api/admin/trust/index-existing-videos', deps.rateLimit(20), async (req: Request, res: Response) => {
+      const admin = await requireAdmin(req);
+      if (!admin) {
+        res.status(401).json({ error: 'Super Admin authentication required.' });
+        return;
+      }
+      const body = (req.body || {}) as {
+        videos?: Array<{
+          videoId?: string;
+          ownerUid?: string;
+          channelName?: string;
+          title?: string;
+          durationSec?: number;
+          fileSizeBytes?: number;
+        }>;
+      };
+      const items = Array.isArray(body.videos) ? body.videos.slice(0, 2000) : [];
+      const existingIds = new Set(store.fingerprints.map((f) => f.videoId));
+      let added = 0;
+      const nowIso = new Date().toISOString();
+      for (const v of items) {
+        const videoId = cleanText(v.videoId, 128);
+        const ownerUid = cleanText(v.ownerUid, 128);
+        if (!videoId || !ownerUid || !SAFE_ID_RE.test(videoId) || existingIds.has(videoId)) continue;
+        store.fingerprints.push({
+          videoId,
+          ownerUid,
+          channelName: cleanText(v.channelName || 'Creator', 80),
+          title: cleanText(v.title || 'Untitled', 140),
+          sha256: '',
+          frameHashes: [],
+          durationSec: Math.max(0, Math.round(Number(v.durationSec || 0) || 0)),
+          fileSizeBytes: Math.max(0, Math.round(Number(v.fileSizeBytes || 0) || 0)),
+          createdAt: nowIso,
+        });
+        existingIds.add(videoId);
+        added += 1;
+      }
+      if (added > 0) persistSync();
+      res.json({ ok: true, added, fingerprintsCount: store.fingerprints.length });
     });
 
     // 9b. Super Admin update context-aware safety algorithm settings

@@ -223,6 +223,10 @@ export interface ServerDirectoryUser {
   shortsDisabled?: boolean;
   liveDisabled?: boolean;
   namePendingSync?: boolean;
+  lastIp?: string;
+  lastLocation?: string;
+  lastDevice?: string;
+  lastOriginAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -249,6 +253,10 @@ export interface ServerDirectoryChannel {
   commentsDisabled?: boolean;
   restrictionsNote?: string;
   namePendingSync?: boolean;
+  lastIp?: string;
+  lastLocation?: string;
+  lastDevice?: string;
+  lastOriginAt?: string;
   createdAt: string;
   updatedAt: string;
 }

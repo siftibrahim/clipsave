@@ -58,7 +58,7 @@ export interface CopyrightClaim {
   originalOwnerUid: string;
   originalChannelName: string;
   originalTitle: string;
-  matchType: 'exact-hash' | 'visual-frames';
+  matchType: 'exact-hash' | 'visual-frames' | 'metadata-match';
   similarityPct: number;
   status: 'blocked' | 'confirmed_strike' | 'dismissed';
   note?: string;
@@ -439,6 +439,39 @@ export async function fetchAdminTrustOverview(adminToken?: string): Promise<Trus
     throw new Error(data.error || `Failed to load trust overview (HTTP ${resp.status})`);
   }
   return data;
+}
+
+export async function indexExistingVideosForCopyright(
+  videos: Array<{
+    videoId: string;
+    ownerUid: string;
+    channelName: string;
+    title: string;
+    durationSec: number;
+    fileSizeBytes: number;
+  }>,
+  adminToken?: string
+): Promise<{ ok: boolean; added: number; fingerprintsCount: number }> {
+  const headers = await getRequiredAuthHeader(adminToken);
+  const resp = await fetch('/api/admin/trust/index-existing-videos', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({ videos }),
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    added?: number;
+    fingerprintsCount?: number;
+    error?: string;
+  };
+  if (!resp.ok) {
+    throw new Error(data.error || `Failed to index videos (HTTP ${resp.status})`);
+  }
+  return {
+    ok: Boolean(data.ok),
+    added: Number(data.added || 0),
+    fingerprintsCount: Number(data.fingerprintsCount || 0),
+  };
 }
 
 export async function resolveAdminCopyrightClaim(

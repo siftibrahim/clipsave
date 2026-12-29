@@ -560,65 +560,122 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [user]
   );
 
-  // Load site settings once + merge server public platform switches
+  // Real-time site settings via Firestore onSnapshot + live server public-config sync
   useEffect(() => {
-    getDoc(doc(db, 'settings', 'site'))
-      .then((snap) => {
-        if (snap.exists()) {
-          const d = snap.data() as Record<string, unknown>;
-          setSettings((prev) => ({
-            ...prev,
-            siteName: String(d.siteName || 'TWING BOX').replace(/ClipSave/gi, 'TWING BOX'),
-            seoTitle: String(d.seoTitle || DEFAULT_SETTINGS.seoTitle).replace(/ClipSave/gi, 'TWING BOX'),
-            seoDescription: String(d.seoDescription || DEFAULT_SETTINGS.seoDescription),
-            maintenanceMode: Boolean(d.maintenanceMode),
-            platformCommissionPct: Number(d.platformCommissionPct ?? 15),
-            logoUrl: d.logoUrl ? String(d.logoUrl) : prev.logoUrl,
-            faviconUrl: d.faviconUrl ? String(d.faviconUrl) : prev.faviconUrl,
-            homepageLayout:
-              d.homepageLayout === 'compact' || d.homepageLayout === 'featured' ? d.homepageLayout : 'grid',
-            defaultTheme: d.defaultTheme === 'dark' ? 'dark' : 'light',
-            defaultLanguage: d.defaultLanguage === 'bn' ? 'bn' : 'en',
-            uploadMaxMb: d.uploadMaxMb !== undefined ? Number(d.uploadMaxMb) : prev.uploadMaxMb,
-            registrationEnabled: d.registrationEnabled !== undefined ? Boolean(d.registrationEnabled) : prev.registrationEnabled,
-            uploadEnabled: d.uploadEnabled !== undefined ? Boolean(d.uploadEnabled) : prev.uploadEnabled,
-            shortsEnabled: d.shortsEnabled !== undefined ? Boolean(d.shortsEnabled) : prev.shortsEnabled,
-            liveEnabled: d.liveEnabled !== undefined ? Boolean(d.liveEnabled) : prev.liveEnabled,
-            commentsEnabled: d.commentsEnabled !== undefined ? Boolean(d.commentsEnabled) : prev.commentsEnabled,
-            communityEnabled: d.communityEnabled !== undefined ? Boolean(d.communityEnabled) : prev.communityEnabled,
-            adsEnabled: d.adsEnabled !== undefined ? Boolean(d.adsEnabled) : prev.adsEnabled,
-            monetizationEnabled: d.monetizationEnabled !== undefined ? Boolean(d.monetizationEnabled) : prev.monetizationEnabled,
-            newChannelsEnabled: d.newChannelsEnabled !== undefined ? Boolean(d.newChannelsEnabled) : prev.newChannelsEnabled,
-            publicSharingEnabled: d.publicSharingEnabled !== undefined ? Boolean(d.publicSharingEnabled) : prev.publicSharingEnabled,
-            temporaryShutdown: d.temporaryShutdown !== undefined ? Boolean(d.temporaryShutdown) : prev.temporaryShutdown,
-            emergencyLockdown: d.emergencyLockdown !== undefined ? Boolean(d.emergencyLockdown) : prev.emergencyLockdown,
-          }));
-        }
-      })
-      .catch(() => {});
-
-    fetch('/api/platform/public-config')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((cfg: { controls?: Record<string, boolean>; website?: Record<string, string>; monetization?: { platformCommissionPct?: number }; superAdminUids?: string[] } | null) => {
-        if (!cfg) return;
-        if (Array.isArray(cfg.superAdminUids)) {
-          setSuperAdminUids((prev) => Array.from(new Set([...prev, ...cfg.superAdminUids!.filter(Boolean)])));
-        }
+    const unsubSettings = onSnapshot(
+      doc(db, 'settings', 'site'),
+      (snap) => {
+        if (!snap.exists()) return;
+        const d = snap.data() as Record<string, unknown>;
         setSettings((prev) => ({
           ...prev,
-          ...(cfg.controls || {}),
-          siteName: cfg.website?.siteName || prev.siteName,
-          seoTitle: cfg.website?.seoTitle || prev.seoTitle,
-          seoDescription: cfg.website?.seoDescription || prev.seoDescription,
-          logoUrl: cfg.website?.logoUrl || prev.logoUrl,
-          faviconUrl: cfg.website?.faviconUrl || prev.faviconUrl,
-          platformCommissionPct:
-            typeof cfg.monetization?.platformCommissionPct === 'number'
-              ? cfg.monetization.platformCommissionPct
-              : prev.platformCommissionPct,
+          siteName: String(d.siteName || 'TWING BOX').replace(/ClipSave/gi, 'TWING BOX'),
+          seoTitle: String(d.seoTitle || DEFAULT_SETTINGS.seoTitle).replace(/ClipSave/gi, 'TWING BOX'),
+          seoDescription: String(d.seoDescription || DEFAULT_SETTINGS.seoDescription),
+          maintenanceMode: Boolean(d.maintenanceMode),
+          platformCommissionPct: Number(d.platformCommissionPct ?? 15),
+          logoUrl: d.logoUrl !== undefined ? String(d.logoUrl || '') : prev.logoUrl,
+          faviconUrl: d.faviconUrl !== undefined ? String(d.faviconUrl || '') : prev.faviconUrl,
+          homepageLayout:
+            d.homepageLayout === 'compact' || d.homepageLayout === 'featured' ? d.homepageLayout : 'grid',
+          defaultTheme: d.defaultTheme === 'dark' ? 'dark' : 'light',
+          defaultLanguage: d.defaultLanguage === 'bn' ? 'bn' : 'en',
+          uploadMaxMb: d.uploadMaxMb !== undefined ? Number(d.uploadMaxMb) : prev.uploadMaxMb,
+          registrationEnabled: d.registrationEnabled !== undefined ? Boolean(d.registrationEnabled) : prev.registrationEnabled,
+          uploadEnabled: d.uploadEnabled !== undefined ? Boolean(d.uploadEnabled) : prev.uploadEnabled,
+          shortsEnabled: d.shortsEnabled !== undefined ? Boolean(d.shortsEnabled) : prev.shortsEnabled,
+          liveEnabled: d.liveEnabled !== undefined ? Boolean(d.liveEnabled) : prev.liveEnabled,
+          commentsEnabled: d.commentsEnabled !== undefined ? Boolean(d.commentsEnabled) : prev.commentsEnabled,
+          communityEnabled: d.communityEnabled !== undefined ? Boolean(d.communityEnabled) : prev.communityEnabled,
+          adsEnabled: d.adsEnabled !== undefined ? Boolean(d.adsEnabled) : prev.adsEnabled,
+          monetizationEnabled: d.monetizationEnabled !== undefined ? Boolean(d.monetizationEnabled) : prev.monetizationEnabled,
+          newChannelsEnabled: d.newChannelsEnabled !== undefined ? Boolean(d.newChannelsEnabled) : prev.newChannelsEnabled,
+          publicSharingEnabled: d.publicSharingEnabled !== undefined ? Boolean(d.publicSharingEnabled) : prev.publicSharingEnabled,
+          temporaryShutdown: d.temporaryShutdown !== undefined ? Boolean(d.temporaryShutdown) : prev.temporaryShutdown,
+          emergencyLockdown: d.emergencyLockdown !== undefined ? Boolean(d.emergencyLockdown) : prev.emergencyLockdown,
         }));
-      })
-      .catch(() => {});
+      },
+      () => {}
+    );
+
+    const fetchPublicConfig = () => {
+      fetch('/api/platform/public-config', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((cfg: { controls?: Record<string, boolean>; website?: Record<string, string>; monetization?: { platformCommissionPct?: number }; superAdminUids?: string[] } | null) => {
+          if (!cfg) return;
+          if (Array.isArray(cfg.superAdminUids)) {
+            setSuperAdminUids((prev) => Array.from(new Set([...prev, ...cfg.superAdminUids!.filter(Boolean)])));
+          }
+          setSettings((prev) => ({
+            ...prev,
+            ...(cfg.controls || {}),
+            siteName: cfg.website?.siteName ? String(cfg.website.siteName) : prev.siteName,
+            seoTitle: cfg.website?.seoTitle ? String(cfg.website.seoTitle) : prev.seoTitle,
+            seoDescription: cfg.website?.seoDescription !== undefined ? String(cfg.website.seoDescription) : prev.seoDescription,
+            logoUrl: cfg.website?.logoUrl !== undefined ? String(cfg.website.logoUrl) : prev.logoUrl,
+            faviconUrl: cfg.website?.faviconUrl !== undefined ? String(cfg.website.faviconUrl) : prev.faviconUrl,
+            homepageLayout:
+              cfg.website?.homepageLayout === 'compact' || cfg.website?.homepageLayout === 'featured' || cfg.website?.homepageLayout === 'grid'
+                ? cfg.website.homepageLayout
+                : prev.homepageLayout,
+            defaultTheme:
+              cfg.website?.defaultTheme === 'dark' || cfg.website?.defaultTheme === 'light'
+                ? cfg.website.defaultTheme
+                : prev.defaultTheme,
+            defaultLanguage:
+              cfg.website?.defaultLanguage === 'bn' || cfg.website?.defaultLanguage === 'en'
+                ? cfg.website.defaultLanguage
+                : prev.defaultLanguage,
+            platformCommissionPct:
+              typeof cfg.monetization?.platformCommissionPct === 'number'
+                ? cfg.monetization.platformCommissionPct
+                : prev.platformCommissionPct,
+          }));
+        })
+        .catch(() => {});
+    };
+
+    fetchPublicConfig();
+    const onFocus = () => fetchPublicConfig();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') fetchPublicConfig();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVis);
+    const pollId = window.setInterval(fetchPublicConfig, 30_000);
+
+    return () => {
+      unsubSettings();
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVis);
+      window.clearInterval(pollId);
+    };
+  }, []);
+
+  // Keep browser tab title, meta description, and favicon synced live with Super Admin settings
+  useEffect(() => {
+    const title = (settings.seoTitle || settings.siteName || 'TWING BOX').trim();
+    if (title && document.title !== title) {
+      document.title = title;
+    }
+    if (settings.seoDescription) {
+      const meta = document.querySelector('meta[name="description"]');
+      if (meta) meta.setAttribute('content', settings.seoDescription);
+    }
+    if (settings.faviconUrl) {
+      let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+      if (!link) {
+        link = document.createElement('link');
+        link.rel = 'icon';
+        document.head.appendChild(link);
+      }
+      if (link.href !== settings.faviconUrl) {
+        link.href = settings.faviconUrl;
+      }
+    }
+  }, [settings.faviconUrl, settings.seoDescription, settings.seoTitle, settings.siteName]);
+
+  useEffect(() => {
 
     const fsVerifiedRef = { current: new Set<string>() };
     const srvVerifiedRef = { current: new Set<string>() };
@@ -2031,8 +2088,73 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             suspended: false,
           });
         }
+
+        // Propagate updated channel logo, name, and handle instantly in local UI state
+        setVideos((prev) =>
+          prev.map((v) =>
+            v.ownerUid === user.uid
+              ? {
+                  ...v,
+                  channelName: next.name,
+                  channelHandle: next.handle,
+                  channelAvatar: next.avatarUrl,
+                }
+              : v
+          )
+        );
+        setLiveStreams((prev) =>
+          prev.map((s) =>
+            s.ownerUid === user.uid
+              ? {
+                  ...s,
+                  channelName: next.name,
+                  channelAvatar: next.avatarUrl,
+                }
+              : s
+          )
+        );
+        if (profile && (patch.name !== undefined || patch.avatarUrl !== undefined)) {
+          setProfile((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  displayName: patch.name !== undefined ? next.name : prev.displayName,
+                  photoURL: patch.avatarUrl !== undefined ? next.avatarUrl : prev.photoURL,
+                }
+              : prev
+          );
+          updateDoc(doc(db, 'users', user.uid), {
+            ...(patch.name !== undefined ? { displayName: next.name } : {}),
+            ...(patch.avatarUrl !== undefined ? { photoURL: next.avatarUrl } : {}),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+
+        // Batch-propagate updated logo/name/handle to all Firestore videos owned by this creator
+        if (patch.name !== undefined || patch.handle !== undefined || patch.avatarUrl !== undefined) {
+          getDocs(query(collection(db, 'videos'), where('ownerUid', '==', user.uid)))
+            .then(async (snap) => {
+              if (snap.empty) return;
+              const docs = snap.docs;
+              for (let i = 0; i < docs.length; i += 400) {
+                const batch = writeBatch(db);
+                docs.slice(i, i + 400).forEach((d) => {
+                  batch.update(d.ref, {
+                    channelName: next.name,
+                    channelHandle: next.handle,
+                    channelAvatar: next.avatarUrl,
+                    updatedAt: serverTimestamp(),
+                  });
+                });
+                await batch.commit().catch(() => {});
+              }
+            })
+            .catch(() => {});
+        }
+
         void syncCurrentUserToDirectory({
-          displayName: profile?.displayName || next.name,
+          displayName: patch.name !== undefined ? next.name : (profile?.displayName || next.name),
+          photoURL: patch.avatarUrl !== undefined ? next.avatarUrl : (profile?.photoURL || next.avatarUrl),
           createChannel: true,
           channelName: next.name,
           channelHandle: next.handle,
@@ -2047,13 +2169,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(err, myChannel ? OperationType.UPDATE : OperationType.CREATE, `channels/${user.uid}`);
       }
     },
-    [myChannel, notify, profile?.displayName, tr, user]
+    [myChannel, notify, profile, tr, user]
   );
 
   const updateSettings = useCallback(
     async (patch: Partial<SiteSettingsItem>) => {
-      if (!isAdmin) return;
       const next: SiteSettingsItem = { ...settings, ...patch };
+      // Always update local state immediately so OTP-only Super Admin updates reflect live
+      setSettings(next);
+      if (!isFirebaseAdmin) return;
       const payload: Record<string, unknown> = {
         siteName: next.siteName.slice(0, 80),
         seoTitle: next.seoTitle.slice(0, 120),
@@ -2085,11 +2209,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       for (const k of boolKeys) {
         if (next[k] !== undefined) payload[k] = Boolean(next[k]);
       }
-      await setDoc(doc(db, 'settings', 'site'), payload);
-      setSettings(next);
+      await setDoc(doc(db, 'settings', 'site'), payload, { merge: true }).catch(() => {});
       notify(tr('savedSuccess'), 'success');
     },
-    [isAdmin, notify, settings, tr]
+    [isFirebaseAdmin, notify, settings, tr]
   );
 
   const updateVideoMetadata = useCallback(

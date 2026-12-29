@@ -42,6 +42,10 @@ export interface UserProfile {
   shortsDisabled?: boolean;
   liveDisabled?: boolean;
   namePendingSync?: boolean;
+  lastIp?: string;
+  lastLocation?: string;
+  lastDevice?: string;
+  lastOriginAt?: string;
   createdAtMs?: number;
   updatedAtMs?: number;
 }
@@ -69,6 +73,10 @@ export interface Channel {
   commentsDisabled?: boolean;
   restrictionsNote?: string;
   namePendingSync?: boolean;
+  lastIp?: string;
+  lastLocation?: string;
+  lastDevice?: string;
+  lastOriginAt?: string;
   createdAt?: number;
   updatedAt?: number;
 }

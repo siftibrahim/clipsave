@@ -518,6 +518,10 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
           shortsDisabled: Boolean(existing.shortsDisabled || du.shortsDisabled),
           liveDisabled: Boolean(existing.liveDisabled || du.liveDisabled),
           namePendingSync: Boolean(du.namePendingSync && !existing.displayName),
+          lastIp: du.lastIp || existing.lastIp,
+          lastLocation: du.lastLocation || existing.lastLocation,
+          lastDevice: du.lastDevice || existing.lastDevice,
+          lastOriginAt: du.lastOriginAt || existing.lastOriginAt,
           createdAtMs: existing.createdAtMs || createdMs,
           updatedAtMs: Math.max(existing.updatedAtMs || 0, updatedMs),
         });
@@ -544,6 +548,10 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
           shortsDisabled: Boolean(du.shortsDisabled),
           liveDisabled: Boolean(du.liveDisabled),
           namePendingSync: Boolean(du.namePendingSync),
+          lastIp: du.lastIp,
+          lastLocation: du.lastLocation,
+          lastDevice: du.lastDevice,
+          lastOriginAt: du.lastOriginAt,
           createdAtMs: createdMs,
           updatedAtMs: updatedMs,
         });
@@ -593,6 +601,10 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
           commentsDisabled: Boolean(existing.commentsDisabled || dc.commentsDisabled),
           restrictionsNote: existing.restrictionsNote || dc.restrictionsNote,
           namePendingSync: Boolean(dc.namePendingSync && !existing.name),
+          lastIp: dc.lastIp || existing.lastIp || u?.lastIp,
+          lastLocation: dc.lastLocation || existing.lastLocation || u?.lastLocation,
+          lastDevice: dc.lastDevice || existing.lastDevice || u?.lastDevice,
+          lastOriginAt: dc.lastOriginAt || existing.lastOriginAt || u?.lastOriginAt,
         });
       } else {
         map.set(dc.uid, {
@@ -618,6 +630,10 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
           commentsDisabled: Boolean(dc.commentsDisabled),
           restrictionsNote: dc.restrictionsNote,
           namePendingSync: Boolean(dc.namePendingSync),
+          lastIp: dc.lastIp || u?.lastIp,
+          lastLocation: dc.lastLocation || u?.lastLocation,
+          lastDevice: dc.lastDevice || u?.lastDevice,
+          lastOriginAt: dc.lastOriginAt || u?.lastOriginAt,
           createdAt: createdMs,
           updatedAt: updatedMs,
         });
@@ -1092,6 +1108,7 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
             <AdminReportsCopyrightView
               {...commonProps}
               reports={reports}
+              videos={mergedVideos}
               onRefresh={() => void loadFirestoreData()}
             />
           ) : section === 'monetization' ? (

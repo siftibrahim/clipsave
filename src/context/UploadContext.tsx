@@ -538,33 +538,31 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
           const videoId = makeSafeDocId('vid');
 
-          if (sha256 || frameHashes.length > 0) {
-            try {
-              await registerVideoFingerprint({
-                videoId,
-                channelName,
-                title: input.title,
-                sha256,
-                frameHashes,
-                durationSec: Math.max(0, Math.round(input.durationSec || 0)),
-                fileSizeBytes: uploadedVideo.sizeBytes,
-                isShort: input.isShort,
-                filterPreset: input.filterPreset,
-                overlayText: input.overlayText.trim().slice(0, 100),
-                location: input.location.trim().slice(0, 100),
-                madeForKids: input.madeForKids,
-                ageRestricted: Boolean(safetyRes.ageRestricted),
-                contentWarning: safetyRes.warningLabel || '',
-                safetyVerdict: safetyRes.verdict,
-                safetyScore: safetyRes.riskScore,
-              });
-            } catch (fpErr) {
-              const fpMsg = fpErr instanceof Error ? fpErr.message : '';
-              // Only abort on explicit copyright/policy rejection, not transient slow network error
-              if (/copyright|duplicate|already exists|blocked|policy/i.test(fpMsg)) {
-                await cleanupOrphans();
-                throw fpErr;
-              }
+          try {
+            await registerVideoFingerprint({
+              videoId,
+              channelName,
+              title: input.title,
+              sha256,
+              frameHashes,
+              durationSec: Math.max(0, Math.round(input.durationSec || 0)),
+              fileSizeBytes: uploadedVideo.sizeBytes,
+              isShort: input.isShort,
+              filterPreset: input.filterPreset,
+              overlayText: input.overlayText.trim().slice(0, 100),
+              location: input.location.trim().slice(0, 100),
+              madeForKids: input.madeForKids,
+              ageRestricted: Boolean(safetyRes.ageRestricted),
+              contentWarning: safetyRes.warningLabel || '',
+              safetyVerdict: safetyRes.verdict,
+              safetyScore: safetyRes.riskScore,
+            });
+          } catch (fpErr) {
+            const fpMsg = fpErr instanceof Error ? fpErr.message : '';
+            // Only abort on explicit copyright/policy rejection, not transient slow network error
+            if (/copyright|duplicate|already exists|blocked|policy/i.test(fpMsg)) {
+              await cleanupOrphans();
+              throw fpErr;
             }
           }
 

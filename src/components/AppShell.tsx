@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   Bell,
   Bookmark,
   Clapperboard,
@@ -116,14 +117,14 @@ export const AppShell: React.FC<AppShellProps> = ({
         }`}
       >
         {searchOpen ? (
-          <div className="flex items-center gap-2 w-full max-w-2xl mx-auto">
+          <div className="flex items-center gap-1.5 w-full max-w-4xl mx-auto">
             <button
               type="button"
               onClick={() => setSearchOpen(false)}
-              className="w-10 h-10 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-center shrink-0 text-base font-semibold cursor-pointer"
+              className="w-10 h-10 -ml-1.5 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-center shrink-0 text-neutral-900 dark:text-neutral-100 cursor-pointer transition-colors"
               aria-label={tr('close')}
             >
-              ←
+              <ArrowLeft className="w-5 h-5 stroke-[2]" />
             </button>
             <SearchBar
               variant="mobile"
@@ -164,28 +165,32 @@ export const AppShell: React.FC<AppShellProps> = ({
             </div>
 
             {/* Right: Clean Mobile-Rule Bell + Search Icon */}
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex items-center gap-1 shrink-0 relative">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!user) {
+                    openAuthModal();
+                    return;
+                  }
+                  setNotifOpen((v) => !v);
+                }}
+                className="relative w-10 h-10 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-center text-neutral-900 dark:text-neutral-200 cursor-pointer"
+                aria-label={tr('notifications')}
+              >
+                <Bell className="w-5 h-5 stroke-[1.9]" />
+                {user && unreadNotifications > 0 && (
+                  <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                    {unreadNotifications > 99 ? '99+' : unreadNotifications}
+                  </span>
+                )}
+              </button>
               {user && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setNotifOpen((v) => !v)}
-                    className="relative w-10 h-10 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-center text-neutral-900 dark:text-neutral-200 cursor-pointer"
-                    aria-label={tr('notifications')}
-                  >
-                    <Bell className="w-5 h-5 stroke-[1.9]" />
-                    {unreadNotifications > 0 && (
-                      <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                        {unreadNotifications > 99 ? '99+' : unreadNotifications}
-                      </span>
-                    )}
-                  </button>
-                  <NotificationCenter
-                    open={notifOpen}
-                    onClose={() => setNotifOpen(false)}
-                    onNavigate={onNavigate}
-                  />
-                </>
+                <NotificationCenter
+                  open={notifOpen}
+                  onClose={() => setNotifOpen(false)}
+                  onNavigate={onNavigate}
+                />
               )}
 
               <button

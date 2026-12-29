@@ -48,11 +48,13 @@ import {
 } from 'firebase/firestore';
 import defaultBanner from '../assets/images/channel_banner_art_1798189639962.jpg';
 import { ChannelSupportChatModal } from '../components/ChannelSupportChatModal';
+import { NotificationCenter } from '../components/NotificationCenter';
 import { VerificationGate } from '../components/VerificationGate';
 import { VideoCard } from '../components/VideoCard';
 import { mapChannelDoc, mapVideoDoc, tsToMs, useApp } from '../context/AppContext';
 import { BOOTSTRAPPED_ADMIN_EMAIL, db } from '../lib/firebase';
 import { formatCompactNumber, formatRelativeTime } from '../lib/format';
+import { compressImageForUpload } from '../lib/imageCompress';
 import { uploadMediaFile } from '../lib/storage';
 import { fetchServerChannelSubStats } from '../lib/socialApi';
 import {
@@ -87,6 +89,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
     signOutUser,
     playlists,
     liveStreams,
+    unreadNotifications,
     openAuthModal,
     notify,
     tr,
@@ -103,10 +106,12 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<ChannelTab>('home');
 
-  // Mobile header controls
+  // Channel header controls (visible on all devices)
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [mobileSearchText, setMobileSearchText] = useState('');
+  const [notifOpen, setNotifOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [bannerLoaded, setBannerLoaded] = useState(false);
   const [verifyExpanded, setVerifyExpanded] = useState(true);
 
   // Edit / Create channel state
@@ -404,17 +409,42 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
 
   const handleSaveChannel = async (e: React.FormEvent) => {
     e.preventDefault();
-    await updateMyChannel({ name: editName, handle: editHandle, description: editBio });
-    setChannel((prev) => (prev ? { ...prev, name: editName, handle: editHandle, description: editBio } : prev));
+    const cleanName = editName.trim();
+    const cleanHandle = editHandle.trim();
+    await updateMyChannel({ name: cleanName, handle: cleanHandle, description: editBio });
+    setChannel((prev) => (prev ? { ...prev, name: cleanName || prev.name, handle: cleanHandle || prev.handle, description: editBio } : prev));
+    setChannelVideos((prev) =>
+      prev.map((v) =>
+        v.ownerUid === channelUid
+          ? {
+              ...v,
+              channelName: cleanName || v.channelName,
+              channelHandle: cleanHandle || v.channelHandle,
+            }
+          : v
+      )
+    );
     setEditing(false);
   };
 
   const handleAssetUpload = async (file: File, kind: 'avatar' | 'banner') => {
     setUploadingAsset(true);
     try {
-      const up = await uploadMediaFile(file, kind, file.name);
+      const optimized = await compressImageForUpload(
+        file,
+        kind === 'banner'
+          ? { maxWidth: 1600, maxHeight: 900, quality: 0.78 }
+          : { maxWidth: 400, maxHeight: 400, quality: 0.82 }
+      );
+      const up = await uploadMediaFile(optimized, kind, optimized.name);
+      if (kind === 'banner') setBannerLoaded(false);
       await updateMyChannel(kind === 'avatar' ? { avatarUrl: up.url } : { bannerUrl: up.url });
       setChannel((prev) => (prev ? { ...prev, [kind === 'avatar' ? 'avatarUrl' : 'bannerUrl']: up.url } : prev));
+      if (kind === 'avatar') {
+        setChannelVideos((prev) =>
+          prev.map((v) => (v.ownerUid === channelUid ? { ...v, channelAvatar: up.url } : v))
+        );
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Upload failed.', 'error');
     } finally {
@@ -924,8 +954,8 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
 
   return (
     <div className="max-w-5xl mx-auto pb-8 bg-white dark:bg-[#0F0F0F]">
-      {/* Mobile Native-Style Channel Top Bar (<-  Search  More) */}
-      <div className="md:hidden sticky top-0 z-30 h-13 px-2 bg-white/95 dark:bg-[#0F0F0F]/95 backdrop-blur-sm flex items-center justify-between gap-2">
+      {/* Native-Style Channel Top Bar (<-  Bell  Search  More) — visible on all devices */}
+      <div className="sticky top-0 z-30 h-14 px-2 sm:px-4 bg-white/95 dark:bg-[#0F0F0F]/95 backdrop-blur-sm flex items-center justify-between gap-2">
         {mobileSearchOpen ? (
           <form onSubmit={handleMobileSearchSubmit} className="flex items-center gap-2 w-full px-1">
             <button
@@ -964,6 +994,33 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
             </button>
 
             <div className="flex items-center gap-1 relative">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!user) {
+                    openAuthModal();
+                    return;
+                  }
+                  setMenuOpen(false);
+                  setNotifOpen((v) => !v);
+                }}
+                className="relative w-10 h-10 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-center text-neutral-950 dark:text-white cursor-pointer"
+                aria-label={tr('notifications')}
+              >
+                <Bell className="w-5 h-5 stroke-[2]" />
+                {user && unreadNotifications > 0 && (
+                  <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                    {unreadNotifications > 99 ? '99+' : unreadNotifications}
+                  </span>
+                )}
+              </button>
+              {user && (
+                <NotificationCenter
+                  open={notifOpen}
+                  onClose={() => setNotifOpen(false)}
+                  onNavigate={onNavigate}
+                />
+              )}
               <button
                 type="button"
                 onClick={() => setMobileSearchOpen(true)}
@@ -1074,10 +1131,21 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
         )}
       </div>
 
-      {/* Inset Rounded Banner */}
-      <div className="px-4 sm:px-6 pt-1 md:pt-5">
-        <div className="relative h-28 sm:h-44 md:h-52 rounded-xl sm:rounded-2xl overflow-hidden bg-neutral-200 dark:bg-neutral-800">
-          <img src={channel.bannerUrl || defaultBanner} alt={channel.name} className="w-full h-full object-cover" />
+      {/* Inset Rounded Banner (instant gradient placeholder + eager high-priority fade-in) */}
+      <div className="px-4 sm:px-6 pt-1 md:pt-3">
+        <div className="relative h-28 sm:h-44 md:h-52 rounded-xl sm:rounded-2xl overflow-hidden bg-gradient-to-br from-rose-500/20 via-neutral-200 to-amber-500/20 dark:from-rose-950/50 dark:via-neutral-900 dark:to-neutral-800">
+          <img
+            src={channel.bannerUrl || defaultBanner}
+            alt={channel.name}
+            loading="eager"
+            decoding="async"
+            fetchPriority="high"
+            onLoad={() => setBannerLoaded(true)}
+            onError={() => setBannerLoaded(true)}
+            className={`w-full h-full object-cover transition-opacity duration-300 ${
+              bannerLoaded ? 'opacity-100' : 'opacity-0'
+            }`}
+          />
           {isOwner && (
             <>
               <button

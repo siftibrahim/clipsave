@@ -38,8 +38,15 @@ import { VideoCard } from '../components/VideoCard';
 import { VideoPlayer } from '../components/VideoPlayer';
 import { mapChannelDoc, mapVideoDoc, tsToMs, useApp } from '../context/AppContext';
 import { formatChapterTime, parseTimestampSec, parseVideoChapters } from '../lib/chapters';
+import {
+  canCountViewForViewer,
+  markViewCountedForViewer,
+  recordCommentPosted,
+  validateCommentSubmission,
+} from '../lib/commentSpam';
 import { db } from '../lib/firebase';
 import { formatBytes, formatRelativeTime, formatViews } from '../lib/format';
+import { getRelatedVideos } from '../lib/recommendations';
 import {
   deleteServerComment,
   fetchServerChannelSubStats,
@@ -75,6 +82,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     toggleSubscribe,
     updateSubscriptionNotifyMode,
     isChannelVerified,
+    resolveChannelMeta,
+    getViralScore,
     updateVideoMetadata,
     pushNotification,
     openMiniPlayer,
@@ -224,6 +233,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
 
     // Real-time Firestore listener so views, likes, dislikes & comments update live like YouTube
     let metaFetched = false;
+    let unsubChannel: (() => void) | null = null;
     const unsubVideo = onSnapshot(
       doc(db, 'videos', videoId),
       async (snap) => {
@@ -246,6 +256,20 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
         if (metaFetched) return;
         metaFetched = true;
 
+        // Live listener on channel doc so subscriber count & profile edits sync immediately
+        unsubChannel = onSnapshot(
+          doc(db, 'channels', loaded.ownerUid),
+          (chSnap) => {
+            if (!active) return;
+            if (chSnap.exists()) {
+              setChannel(mapChannelDoc(chSnap.id, chSnap.data() as Record<string, unknown>));
+            }
+          },
+          () => {
+            // Fall back to server directory below if rules block unverified channel doc
+          }
+        );
+
         const [chSnap, subStats, trustStats] = await Promise.all([
           getDoc(doc(db, 'channels', loaded.ownerUid)).catch(() => null),
           fetchServerChannelSubStats(loaded.ownerUid),
@@ -255,7 +279,9 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
           if (chSnap?.exists()) {
             setChannel(mapChannelDoc(chSnap.id, chSnap.data() as Record<string, unknown>));
           } else {
-            fetch(`/api/public/channels/${encodeURIComponent(loaded.ownerUid)}`)
+            fetch(`/api/public/channels/${encodeURIComponent(loaded.ownerUid)}?t=${Date.now()}`, {
+              cache: 'no-store',
+            })
               .then((r) => (r.ok ? r.json() : null))
               .then((data: { channel?: Record<string, unknown> } | null) => {
                 if (!active || !data?.channel) return;
@@ -265,6 +291,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                   name: String(c.name || loaded.channelName),
                   handle: String(c.handle || loaded.channelHandle || ''),
                   description: String(c.description || ''),
+                  category: c.category ? (String(c.category) as Channel['category']) : undefined,
                   avatarUrl: c.avatarUrl ? String(c.avatarUrl) : loaded.channelAvatar,
                   bannerUrl: c.bannerUrl ? String(c.bannerUrl) : undefined,
                   subscribersCount: Number(c.subscribersCount || 0),
@@ -294,7 +321,6 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
           }
         }
 
-        // Views increment permanently in Firestore after >= 3s cumulative watch time per open/click
         void recordWatch(loaded, 0);
         trackViralEvent(loaded.videoId, 'click');
       },
@@ -347,6 +373,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
       active = false;
       unsubVideo();
       unsubComments();
+      if (unsubChannel) unsubChannel();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [videoId]);
@@ -376,10 +403,17 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     return unsub;
   }, [getVideoReaction, setLocalVideoReaction, user, videoId]);
 
-  const upNext = useMemo(
-    () => videos.filter((v) => v.videoId !== videoId && !v.isShort).slice(0, 12),
-    [videoId, videos]
-  );
+  const upNext = useMemo(() => {
+    if (!video) return videos.filter((v) => v.videoId !== videoId && !v.isShort).slice(0, 12);
+    return getRelatedVideos({
+      target: video,
+      candidates: videos,
+      watchHistory,
+      subscriptions,
+      getViralScore,
+      maxItems: 14,
+    });
+  }, [getViralScore, subscriptions, video, videoId, videos, watchHistory]);
 
   const rootComments = useMemo(() => {
     const roots = comments.filter((c) => !c.parentId);
@@ -409,27 +443,30 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     if (!video || (video.visibility !== 'public' && video.visibility !== 'unlisted')) return;
     if (deltaSec >= 3) trackViralEvent(video.videoId, 'watch', deltaSec);
 
-    // Reliable permanent Firestore view count: counts EVERY click/open once >= 3s watch time is reached
+    // Real view counting with 30-minute per-viewer dedupe so repeated refreshes do not inflate views
     watchAccumRef.current += deltaSec;
     const minWatchSec = dur > 0 && dur < 6 ? Math.max(1, dur * 0.5) : 3;
     if (watchAccumRef.current >= minWatchSec && !viewCountedRef.current) {
-      const visitId = viewVisitIdRef.current;
       viewCountedRef.current = true;
-      const prevViews = video.views || 0;
-      const nextViews = prevViews + 1;
-      setVideo((prev) => (prev ? { ...prev, views: nextViews } : prev));
-      patchVideoCounts(video.videoId, { views: nextViews });
-      updateDoc(doc(db, 'videos', video.videoId), {
-        views: increment(1),
-        updatedAt: serverTimestamp(),
-      }).catch((err) => {
-        console.warn('View count update failed:', video.videoId, err);
-        if (viewVisitIdRef.current === visitId) {
-          viewCountedRef.current = false;
-        }
-        setVideo((prev) => (prev && prev.videoId === video.videoId ? { ...prev, views: prevViews } : prev));
-        patchVideoCounts(video.videoId, { views: prevViews });
-      });
+      if (canCountViewForViewer(video.videoId, user?.uid)) {
+        const visitId = viewVisitIdRef.current;
+        markViewCountedForViewer(video.videoId, user?.uid);
+        const prevViews = video.views || 0;
+        const nextViews = prevViews + 1;
+        setVideo((prev) => (prev ? { ...prev, views: nextViews } : prev));
+        patchVideoCounts(video.videoId, { views: nextViews });
+        updateDoc(doc(db, 'videos', video.videoId), {
+          views: increment(1),
+          updatedAt: serverTimestamp(),
+        }).catch((err) => {
+          console.warn('View count update failed:', video.videoId, err);
+          if (viewVisitIdRef.current === visitId) {
+            viewCountedRef.current = false;
+          }
+          setVideo((prev) => (prev && prev.videoId === video.videoId ? { ...prev, views: prevViews } : prev));
+          patchVideoCounts(video.videoId, { views: prevViews });
+        });
+      }
     }
 
     // Continue reporting qualified watch time to server analytics in background
@@ -556,8 +593,17 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
       notify(lang === 'bn' ? 'কমেন্ট করার আগে ইমেইল ভেরিফাই করুন।' : 'Please verify your email before posting a comment.', 'info');
       return;
     }
-    const text = commentText.trim().slice(0, 1000);
-    if (!text) return;
+    const check = validateCommentSubmission({
+      videoId: video.videoId,
+      userUid: user.uid,
+      text: commentText,
+      lang,
+    });
+    if (!check.ok) {
+      notify(check.error, 'info');
+      return;
+    }
+    const text = check.cleanText;
     setPostingComment(true);
     try {
       const commentId = `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -580,6 +626,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+
+      recordCommentPosted(video.videoId, user.uid, text);
 
       const savedComment: VideoComment = {
         commentId,
@@ -640,14 +688,29 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
 
   const handleLikeComment = async (comment: VideoComment) => {
     if (!user) { openAuthModal(); return; }
+    if (!user.emailVerified) {
+      notify(lang === 'bn' ? 'কমেন্ট লাইক করার আগে ইমেইল ভেরিফাই করুন।' : 'Please verify your email before liking comments.', 'info');
+      return;
+    }
     try {
-      const res = await toggleServerCommentLike(videoId, comment.commentId).catch(() => null);
-      const delta = res ? (res.liked ? 1 : -1) : 1;
-      const nextLikes = Math.max(0, (comment.likesCount || 0) + delta);
-      await updateDoc(doc(db, 'videos', videoId, 'comments', comment.commentId), {
-        likesCount: nextLikes,
-        updatedAt: serverTimestamp(),
+      const cRef = doc(db, 'videos', videoId, 'comments', comment.commentId);
+      const lRef = doc(db, 'videos', videoId, 'comments', comment.commentId, 'likes', user.uid);
+      const txRes = await runTransaction(db, async (tx) => {
+        const [cSnap, lSnap] = await Promise.all([tx.get(cRef), tx.get(lRef)]);
+        if (!cSnap.exists()) throw new Error('Comment not found');
+        const curLikes = Number(cSnap.data().likesCount || 0);
+        if (lSnap.exists()) {
+          const next = Math.max(0, curLikes - 1);
+          tx.delete(lRef);
+          tx.update(cRef, { likesCount: next, updatedAt: serverTimestamp() });
+          return { likesCount: next };
+        }
+        const next = curLikes + 1;
+        tx.set(lRef, { uid: user.uid, createdAt: serverTimestamp() });
+        tx.update(cRef, { likesCount: next, updatedAt: serverTimestamp() });
+        return { likesCount: next };
       });
+      const nextLikes = txRes.likesCount;
       fsCommentsRef.current = fsCommentsRef.current.map((c) =>
         c.commentId === comment.commentId ? { ...c, likesCount: nextLikes } : c
       );
@@ -657,6 +720,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
       setComments((prev) =>
         prev.map((c) => (c.commentId === comment.commentId ? { ...c, likesCount: nextLikes } : c))
       );
+      void toggleServerCommentLike(videoId, comment.commentId).catch(() => {});
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not like comment.', 'error');
     }
@@ -694,16 +758,26 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
 
   const handleDeleteComment = async (comment: VideoComment) => {
     try {
-      await deleteDoc(doc(db, 'videos', videoId, 'comments', comment.commentId));
-      fsCommentsRef.current = fsCommentsRef.current.filter(
-        (c) => c.commentId !== comment.commentId && c.parentId !== comment.commentId
-      );
-      srvCommentsRef.current = srvCommentsRef.current.filter(
-        (c) => c.commentId !== comment.commentId && c.parentId !== comment.commentId
-      );
-      setComments((prev) => prev.filter((c) => c.commentId !== comment.commentId && c.parentId !== comment.commentId));
+      const childReplies = comments.filter((c) => c.parentId === comment.commentId);
+      const deletableReplies = childReplies.slice(0, 49);
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'videos', videoId, 'comments', comment.commentId));
+      deletableReplies.forEach((r) => {
+        batch.delete(doc(db, 'videos', videoId, 'comments', r.commentId));
+      });
+      await batch.commit();
+
+      const removedIds = new Set<string>([comment.commentId, ...deletableReplies.map((r) => r.commentId)]);
+      const removedCount = Math.min(50, removedIds.size);
+      fsCommentsRef.current = fsCommentsRef.current.filter((c) => !removedIds.has(c.commentId));
+      srvCommentsRef.current = srvCommentsRef.current.filter((c) => !removedIds.has(c.commentId));
+      setComments((prev) => prev.filter((c) => !removedIds.has(c.commentId)));
+
+      const nextCount = Math.max(0, (video?.commentsCount || 0) - removedCount);
+      setVideo((prev) => (prev ? { ...prev, commentsCount: nextCount } : prev));
+      patchVideoCounts(videoId, { commentsCount: nextCount });
       void updateDoc(doc(db, 'videos', videoId), {
-        commentsCount: increment(-1),
+        commentsCount: nextCount,
         updatedAt: serverTimestamp(),
       }).catch(() => {});
       void deleteServerComment(videoId, comment.commentId).catch(() => {});
@@ -738,15 +812,42 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
 
   const saved = isSaved(video.videoId);
   const subbed = isSubscribed(video.ownerUid);
+  const liveVideoChannel = resolveChannelMeta(video.ownerUid, {
+    name: channel?.name || video.channelName,
+    handle: channel?.handle || video.channelHandle,
+    avatarUrl: channel?.avatarUrl || video.channelAvatar,
+  });
+  const liveChannelName = channel?.name || liveVideoChannel.name || video.channelName;
+  const liveChannelAvatar = channel?.avatarUrl ?? (liveVideoChannel.avatarUrl || video.channelAvatar || '');
+  const displaySubscribers =
+    channel && channel.source !== 'server_directory'
+      ? Math.max(0, channel.subscribersCount || 0)
+      : Math.max(0, channel?.subscribersCount ?? serverSubCount);
 
-  const renderComment = (c: VideoComment, isReply = false) => (
+  const toggleAutoplayPref = () => {
+    setAutoplay((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('twing_watch_autoplay_v1', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const renderComment = (c: VideoComment, isReply = false) => {
+    const authorMeta = resolveChannelMeta(c.authorUid, { name: c.authorName, avatarUrl: c.authorAvatar });
+    const authorName = authorMeta.name || c.authorName;
+    const authorAvatar = authorMeta.avatarUrl || c.authorAvatar || '';
+    return (
     <div key={c.commentId} className={`flex gap-3 ${isReply ? 'ml-10 mt-2.5' : ''}`}>
       <div className={`${isReply ? 'w-7 h-7' : 'w-9 h-9'} rounded-full overflow-hidden bg-neutral-200 dark:bg-neutral-800 shrink-0 flex items-center justify-center text-xs font-bold`}>
-        {c.authorAvatar ? <img src={c.authorAvatar} alt={c.authorName} className="w-full h-full object-cover" /> : c.authorName.charAt(0).toUpperCase()}
+        {authorAvatar ? <img src={authorAvatar} alt={authorName} className="w-full h-full object-cover" /> : authorName.charAt(0).toUpperCase()}
       </div>
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-xs font-semibold">{c.authorName}</span>
+          <span className="text-xs font-semibold">{authorName}</span>
           <span className="text-[11px] text-neutral-500">{formatRelativeTime(c.createdAtMs, lang)}</span>
           {video.pinnedCommentId === c.commentId && (
             <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-rose-600">
@@ -791,7 +892,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
         {!isReply && (repliesByParent.get(c.commentId) || []).map((r) => renderComment(r, true))}
       </div>
     </div>
-  );
+    );
+  };
 
   return (
     <div className="w-full">
@@ -842,10 +944,12 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
               src={video.videoUrl}
               poster={video.thumbnailUrl}
               title={video.title}
-              channelName={video.channelName}
+              channelName={liveChannelName}
               subtitleUrl={video.subtitleUrl}
               startAtSec={resumeSec}
               isTheater
+              autoplay={autoplay}
+              onToggleAutoplay={toggleAutoplayPref}
               lang={lang}
               canReupload={isOwner || isAdmin}
               filterPreset={video.filterPreset}
@@ -913,10 +1017,12 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                   src={video.videoUrl}
                   poster={video.thumbnailUrl}
                   title={video.title}
-                  channelName={video.channelName}
+                  channelName={liveChannelName}
                   subtitleUrl={video.subtitleUrl}
                   startAtSec={resumeSec}
                   isTheater={false}
+                  autoplay={autoplay}
+                  onToggleAutoplay={toggleAutoplayPref}
                   lang={lang}
                   canReupload={isOwner || isAdmin}
                   filterPreset={video.filterPreset}
@@ -970,10 +1076,10 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                   onClick={() => onNavigate(`/channel/${encodeURIComponent(video.ownerUid)}`)}
                   className="w-10 h-10 rounded-full overflow-hidden bg-rose-600 text-white font-bold flex items-center justify-center shrink-0 cursor-pointer"
                 >
-                  {channel?.avatarUrl || video.channelAvatar ? (
-                    <img src={channel?.avatarUrl || video.channelAvatar} alt={video.channelName} className="w-full h-full object-cover" />
+                  {liveChannelAvatar ? (
+                    <img src={liveChannelAvatar} alt={liveChannelName} className="w-full h-full object-cover" />
                   ) : (
-                    video.channelName.charAt(0).toUpperCase()
+                    liveChannelName.charAt(0).toUpperCase()
                   )}
                 </button>
                 <div className="min-w-0">
@@ -982,12 +1088,12 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                     onClick={() => onNavigate(`/channel/${encodeURIComponent(video.ownerUid)}`)}
                     className="font-semibold text-sm flex items-center gap-1 hover:underline truncate cursor-pointer"
                   >
-                    {channel?.name || video.channelName}
+                    {liveChannelName}
                     {Boolean(channel?.verified || isChannelVerified(video.ownerUid)) && (
                       <BadgeCheck className="w-4 h-4 text-sky-500 shrink-0" />
                     )}
                   </button>
-                  <p className="text-xs text-neutral-500">{Math.max(channel?.subscribersCount ?? 0, serverSubCount)} {tr('subscribers')}</p>
+                  <p className="text-xs text-neutral-500">{displaySubscribers} {tr('subscribers')}</p>
                 </div>
 
                 {!isOwner && (
@@ -995,7 +1101,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                     <button
                       type="button"
                       onClick={async () => {
-                        const prevCount = Math.max(channel?.subscribersCount ?? 0, serverSubCount);
+                        const prevCount = displaySubscribers;
                         const optimisticNext = Math.max(0, prevCount + (subbed ? -1 : 1));
                         if (user && user.emailVerified) {
                           setServerSubCount(optimisticNext);
@@ -1003,14 +1109,13 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                         }
                         const res = await toggleSubscribe({
                           uid: video.ownerUid,
-                          name: channel?.name || video.channelName,
-                          avatarUrl: channel?.avatarUrl || video.channelAvatar,
+                          name: liveChannelName,
+                          avatarUrl: liveChannelAvatar || undefined,
                         });
                         if (res) {
-                          const synced = subbed ? optimisticNext : Math.max(optimisticNext, res.subscribersCount);
-                          setServerSubCount(synced);
+                          setServerSubCount(res.subscribersCount);
                           setChannel((prev) =>
-                            prev ? { ...prev, subscribersCount: synced } : prev
+                            prev ? { ...prev, subscribersCount: res.subscribersCount } : prev
                           );
                         } else {
                           setServerSubCount(prevCount);

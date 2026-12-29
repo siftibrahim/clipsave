@@ -12,23 +12,34 @@ import {
   RectangleHorizontal,
   RotateCcw,
   RotateCw,
+  Settings,
   Upload,
   Volume2,
   VolumeX,
+  Check,
 } from 'lucide-react';
 import { getActiveChapter, type VideoChapter } from '../lib/chapters';
 import { formatDuration } from '../lib/format';
 import { attachMediaSession, toggleVideoPiP } from '../lib/mediaSession';
 import { getVideoFilterClass } from '../lib/videoFilters';
 
+export interface VideoQualitySource {
+  label: string;
+  height: number;
+  src: string;
+}
+
 interface VideoPlayerProps {
   src: string;
+  sources?: VideoQualitySource[];
   poster?: string;
   title: string;
   channelName?: string;
   subtitleUrl?: string;
   startAtSec?: number;
   isTheater?: boolean;
+  autoplay?: boolean;
+  onToggleAutoplay?: () => void;
   lang?: 'bn' | 'en';
   canReupload?: boolean;
   filterPreset?: string;
@@ -42,6 +53,19 @@ interface VideoPlayerProps {
   onProgress?: (sec: number) => void;
   onPlaybackState?: (state: { playing: boolean; currentTime: number }) => void;
   onWatchTimeDelta?: (deltaSec: number, durationSec: number) => void;
+}
+
+function formatQualityLabel(height: number): string {
+  if (!height || !Number.isFinite(height) || height <= 0) return '';
+  if (height >= 2000) return '2160p';
+  if (height >= 1350) return '1440p';
+  if (height >= 1000) return '1080p';
+  if (height >= 680) return '720p';
+  if (height >= 440) return '480p';
+  if (height >= 330) return '360p';
+  if (height >= 220) return '240p';
+  if (height >= 120) return '144p';
+  return `${Math.round(height)}p`;
 }
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -59,12 +83,15 @@ function loadSavedSeekStep(): 5 | 10 {
 
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   src,
+  sources,
   poster,
   title,
   channelName,
   subtitleUrl,
   startAtSec = 0,
   isTheater = false,
+  autoplay,
+  onToggleAutoplay,
   lang = 'bn',
   canReupload = false,
   filterPreset,
@@ -115,6 +142,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
   }, [src]);
 
+  const autoRetryTimerRef = useRef<number | null>(null);
+  const autoRetryCountRef = useRef<number>(0);
+  const pendingResumeTimeRef = useRef<number | null>(null);
+  const pendingShouldPlayRef = useRef<boolean>(true);
   const [playing, setPlaying] = useState(false);
   const [buffering, setBuffering] = useState(false);
   const [mediaError, setMediaError] = useState<'missing' | 'decode' | 'network' | null>(null);
@@ -130,22 +161,62 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [scrubbing, setScrubbing] = useState(false);
   const [seekStep, setSeekStep] = useState<5 | 10>(() => loadSavedSeekStep());
   const [skipBadge, setSkipBadge] = useState<{ side: 'left' | 'right'; label: string } | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [activeSrc, setActiveSrc] = useState(src);
+  const [selectedQuality, setSelectedQuality] = useState<string>('auto');
+  const [detectedHeight, setDetectedHeight] = useState<number>(0);
+
+  const realSources = (sources || []).filter((s) => s.src && s.height > 0);
+  const hasMultipleRealSources = realSources.length >= 2;
+  const detectedQualityLabel = formatQualityLabel(detectedHeight);
+
+  // Sync activeSrc when the video's primary src prop changes
+  useEffect(() => {
+    setActiveSrc(src);
+    setSelectedQuality('auto');
+    setDetectedHeight(0);
+    setSettingsOpen(false);
+    autoRetryCountRef.current = 0;
+    pendingResumeTimeRef.current = null;
+    pendingShouldPlayRef.current = true;
+    if (autoRetryTimerRef.current) {
+      window.clearTimeout(autoRetryTimerRef.current);
+      autoRetryTimerRef.current = null;
+    }
+  }, [src]);
+
+  const handleSelectQuality = (nextLabel: string, nextSrc: string) => {
+    const v = videoRef.current;
+    if (v && Number.isFinite(v.currentTime) && v.currentTime > 0) {
+      pendingResumeTimeRef.current = v.currentTime;
+      pendingShouldPlayRef.current = !v.paused;
+    }
+    setSelectedQuality(nextLabel);
+    setSettingsOpen(false);
+    if (nextSrc !== activeSrc) {
+      setBuffering(true);
+      setActiveSrc(nextSrc);
+    }
+  };
 
   useEffect(() => {
     setMediaError(null);
     setPlaying(false);
     setBuffering(false);
-    setCurrentTime(0);
-    setDuration(0);
-    setBufferedPct(0);
-    lastTickTimeRef.current = null;
-    pendingWatchDeltaRef.current = 0;
-    durationRef.current = 0;
+    if (pendingResumeTimeRef.current === null) {
+      setCurrentTime(0);
+      setDuration(0);
+      setBufferedPct(0);
+      lastTickTimeRef.current = null;
+      pendingWatchDeltaRef.current = 0;
+      durationRef.current = 0;
+    }
 
     // Immediately attempt playback when opening or switching videos (like YouTube)
     const v = videoRef.current;
-    if (!v || !src) return;
+    if (!v || !activeSrc) return;
     v.load();
+    if (!pendingShouldPlayRef.current) return;
     const playPromise = v.play();
     if (playPromise && typeof playPromise.catch === 'function') {
       playPromise.catch(() => {
@@ -156,7 +227,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         void v.play().catch(() => {});
       });
     }
-  }, [src]);
+  }, [activeSrc]);
 
   useEffect(() => {
     if (!seekRequest || !videoRef.current) return;
@@ -170,31 +241,54 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const diagnoseMediaFailure = useCallback(async (videoEl: HTMLVideoElement | null) => {
     setPlaying(false);
     setBuffering(false);
-    if (!src) {
+    if (!activeSrc) {
       setMediaError('missing');
       return;
     }
-    if (src.startsWith('/api/media/')) {
+    if (activeSrc.startsWith('/api/media/')) {
       try {
-        const res = await fetch(src, { method: 'HEAD' });
+        const res = await fetch(activeSrc, { method: 'HEAD' });
         if (res.status === 404 || res.status === 410) {
           setMediaError('missing');
           return;
         }
       } catch {
+        // Auto-retry once on transient network hiccup before showing error UI
+        if (autoRetryCountRef.current < 1 && videoEl) {
+          autoRetryCountRef.current += 1;
+          pendingResumeTimeRef.current = videoEl.currentTime || 0;
+          setBuffering(true);
+          autoRetryTimerRef.current = window.setTimeout(() => {
+            if (!videoRef.current) return;
+            videoRef.current.load();
+            void videoRef.current.play().catch(() => {});
+          }, 1200);
+          return;
+        }
         setMediaError('network');
         return;
       }
     }
     const errCode = videoEl?.error?.code;
     if (errCode === MediaError.MEDIA_ERR_NETWORK) {
+      if (autoRetryCountRef.current < 1 && videoEl) {
+        autoRetryCountRef.current += 1;
+        pendingResumeTimeRef.current = videoEl.currentTime || 0;
+        setBuffering(true);
+        autoRetryTimerRef.current = window.setTimeout(() => {
+          if (!videoRef.current) return;
+          videoRef.current.load();
+          void videoRef.current.play().catch(() => {});
+        }, 1200);
+        return;
+      }
       setMediaError('network');
     } else if (errCode === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED) {
       setMediaError('missing');
     } else {
       setMediaError('decode');
     }
-  }, [src]);
+  }, [activeSrc]);
 
   const bumpControls = useCallback(() => {
     setShowControls(true);
@@ -226,6 +320,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
       if (skipTimerRef.current) window.clearTimeout(skipTimerRef.current);
       if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current);
+      if (autoRetryTimerRef.current) window.clearTimeout(autoRetryTimerRef.current);
     };
   }, []);
 
@@ -399,7 +494,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     >
       <video
         ref={videoRef}
-        src={src}
+        src={activeSrc}
         poster={poster || undefined}
         autoPlay
         playsInline
@@ -430,6 +525,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         onCanPlay={(e) => {
           setBuffering(false);
           setMediaError(null);
+          autoRetryCountRef.current = 0;
+          if (e.currentTarget.videoHeight > 0) {
+            setDetectedHeight(e.currentTarget.videoHeight);
+          }
           const d = e.currentTarget.duration;
           if (Number.isFinite(d) && d > 0) {
             setDuration(d);
@@ -451,9 +550,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           const dur = Number.isFinite(v.duration) ? v.duration : 0;
           setDuration(dur);
           durationRef.current = dur;
+          if (v.videoHeight > 0) {
+            setDetectedHeight(v.videoHeight);
+          }
           setMediaError(null);
           v.playbackRate = speed;
-          if (startAtSec > 5 && dur > startAtSec + 5 && appliedStartRef.current !== src) {
+          if (pendingResumeTimeRef.current !== null && pendingResumeTimeRef.current > 0) {
+            const target = Math.min(dur > 0 ? dur : pendingResumeTimeRef.current, pendingResumeTimeRef.current);
+            v.currentTime = target;
+            setCurrentTime(target);
+            pendingResumeTimeRef.current = null;
+          } else if (startAtSec > 5 && dur > startAtSec + 5 && appliedStartRef.current !== src) {
             appliedStartRef.current = src;
             v.currentTime = startAtSec;
           }
@@ -761,10 +868,111 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 <Captions className="w-4 h-4" />
               </button>
             )}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setSettingsOpen((prev) => !prev)}
+                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center cursor-pointer ${
+                  settingsOpen ? 'bg-white/25 text-white' : 'hover:bg-white/15 text-white/90'
+                }`}
+                title={lang === 'bn' ? 'সেটিংস' : 'Settings'}
+                aria-label="Player settings"
+              >
+                <Settings className="w-4 h-4" />
+              </button>
+              {settingsOpen && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="absolute right-0 bottom-10 z-30 w-56 rounded-xl bg-neutral-950/95 border border-white/15 backdrop-blur-md shadow-2xl p-2 text-xs text-white space-y-2"
+                >
+                  {onToggleAutoplay && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleAutoplay()}
+                      className="w-full px-2.5 py-2 rounded-lg hover:bg-white/10 flex items-center justify-between cursor-pointer"
+                    >
+                      <span>{lang === 'bn' ? 'অটো প্লে' : 'Autoplay'}</span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                          autoplay ? 'bg-rose-600 text-white' : 'bg-white/15 text-white/75'
+                        }`}
+                      >
+                        {autoplay ? (lang === 'bn' ? 'চালু' : 'ON') : lang === 'bn' ? 'বন্ধ' : 'OFF'}
+                      </span>
+                    </button>
+                  )}
+
+                  <div className="border-t border-white/10 pt-1.5">
+                    <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wide text-white/60">
+                      {lang === 'bn' ? 'প্লেব্যাক স্পিড' : 'Playback speed'}
+                    </p>
+                    <div className="grid grid-cols-3 gap-1 px-1">
+                      {SPEEDS.map((sp) => (
+                        <button
+                          key={sp}
+                          type="button"
+                          onClick={() => {
+                            setSpeed(sp);
+                            if (videoRef.current) videoRef.current.playbackRate = sp;
+                            setSettingsOpen(false);
+                          }}
+                          className={`py-1 rounded-md font-mono text-[11px] font-semibold cursor-pointer ${
+                            speed === sp ? 'bg-rose-600 text-white' : 'bg-white/10 hover:bg-white/20 text-white/90'
+                          }`}
+                        >
+                          {sp}x
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="border-t border-white/10 pt-1.5">
+                    <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wide text-white/60">
+                      {lang === 'bn' ? 'কোয়ালিটি' : 'Quality'}
+                    </p>
+                    {hasMultipleRealSources ? (
+                      <div className="space-y-0.5">
+                        <button
+                          type="button"
+                          onClick={() => handleSelectQuality('auto', src)}
+                          className="w-full px-2.5 py-1.5 rounded-lg hover:bg-white/10 flex items-center justify-between cursor-pointer"
+                        >
+                          <span>
+                            {lang === 'bn' ? 'অটো' : 'Auto'}
+                            {detectedQualityLabel ? ` (${detectedQualityLabel})` : ''}
+                          </span>
+                          {selectedQuality === 'auto' && <Check className="w-3.5 h-3.5 text-rose-400" />}
+                        </button>
+                        {realSources.map((item) => (
+                          <button
+                            key={`${item.label}-${item.src}`}
+                            type="button"
+                            onClick={() => handleSelectQuality(item.label, item.src)}
+                            className="w-full px-2.5 py-1.5 rounded-lg hover:bg-white/10 flex items-center justify-between cursor-pointer"
+                          >
+                            <span>{item.label}</span>
+                            {selectedQuality === item.label && <Check className="w-3.5 h-3.5 text-rose-400" />}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="px-2.5 py-1.5 rounded-lg bg-white/5 flex items-center justify-between text-white/85">
+                        <span>
+                          {lang === 'bn' ? 'অটো (মূল রেজুলেশন)' : 'Auto (Original)'}
+                        </span>
+                        <span className="font-mono font-semibold text-white">
+                          {detectedQualityLabel || '—'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
             <button
               type="button"
               onClick={cycleSpeed}
-              className="h-7 px-1.5 rounded-lg hover:bg-white/15 font-mono text-[11px] font-semibold tabular-nums cursor-pointer"
+              className="hidden sm:inline-flex items-center h-7 px-1.5 rounded-lg hover:bg-white/15 font-mono text-[11px] font-semibold tabular-nums cursor-pointer"
               title="Playback speed"
             >
               {speed}x

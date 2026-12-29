@@ -243,6 +243,7 @@ export function createSocialSubsystem(deps: SocialSubsystemDeps) {
   };
 
   const store: SocialStore = loadStore();
+  const viralDedupeCache = new Map<string, number>();
 
   const saveStore = (): void => {
     fs.mkdirSync(deps.dataRoot, { recursive: true });
@@ -381,6 +382,15 @@ export function createSocialSubsystem(deps: SocialSubsystemDeps) {
         res.status(400).json({ error: 'Comment text cannot be empty.' });
         return;
       }
+      const linkMatches = text.match(/(?:https?:\/\/|www\.)\S+/gi) || [];
+      if (linkMatches.length > 3) {
+        res.status(400).json({ error: 'Too many links in a single comment.' });
+        return;
+      }
+      if (/(.)\1{14,}/u.test(text)) {
+        res.status(400).json({ error: 'Comment contains excessive repeated characters.' });
+        return;
+      }
       const rawId = String(body.commentId || '').trim();
       const commentId = SAFE_ID_RE.test(rawId)
         ? rawId
@@ -388,6 +398,22 @@ export function createSocialSubsystem(deps: SocialSubsystemDeps) {
       const rawParent = String(body.parentId || '').trim();
       const parentId = rawParent && SAFE_ID_RE.test(rawParent) ? rawParent : undefined;
       const now = Date.now();
+      const existingList = store.comments[videoId] || [];
+      const isEditingExisting = existingList.some((c) => c.commentId === commentId);
+      if (!isEditingExisting) {
+        const normText = text.toLowerCase().replace(/\s+/g, ' ').trim();
+        const userRecent = existingList.filter(
+          (c) => c.authorUid === user.uid && now - (c.createdAtMs || 0) < 60_000
+        );
+        if (userRecent.some((c) => now - (c.createdAtMs || 0) < 2000)) {
+          res.status(429).json({ error: 'Please wait a moment before posting another comment.' });
+          return;
+        }
+        if (userRecent.some((c) => c.text.toLowerCase().replace(/\s+/g, ' ').trim() === normText)) {
+          res.status(429).json({ error: 'Duplicate comment detected. Please post something new.' });
+          return;
+        }
+      }
       const entry: SocialComment = {
         commentId,
         videoId,
@@ -691,6 +717,7 @@ export function createSocialSubsystem(deps: SocialSubsystemDeps) {
         channelUid?: string;
         channelName?: string;
         channelAvatar?: string;
+        desiredSubscribed?: boolean;
       };
       const channelUid = String(body.channelUid || '').trim();
       if (!SAFE_ID_RE.test(channelUid)) {
@@ -702,25 +729,28 @@ export function createSocialSubsystem(deps: SocialSubsystemDeps) {
         return;
       }
       const userSubs = store.subscriptions[user.uid] || {};
-      let subscribed = false;
+      const wasSubscribed = Boolean(userSubs[channelUid]);
+      const targetSubscribed =
+        typeof body.desiredSubscribed === 'boolean' ? body.desiredSubscribed : !wasSubscribed;
+      let subscribed = targetSubscribed;
       let entry: SocialSubscription | null = null;
-      if (userSubs[channelUid]) {
+      if (!targetSubscribed) {
         delete userSubs[channelUid];
         subscribed = false;
       } else {
         entry = {
           channelUid,
-          channelName: cleanText(body.channelName || 'Channel', 80) || 'Channel',
+          channelName: cleanText(body.channelName || userSubs[channelUid]?.channelName || 'Channel', 80) || 'Channel',
           channelAvatar: cleanMediaUrl(body.channelAvatar) || undefined,
-          notifyMode: 'all',
-          subscribedAtMs: Date.now(),
+          notifyMode: userSubs[channelUid]?.notifyMode || 'all',
+          subscribedAtMs: userSubs[channelUid]?.subscribedAtMs || Date.now(),
         };
         userSubs[channelUid] = entry;
         subscribed = true;
       }
       store.subscriptions[user.uid] = userSubs;
-      // Quietly attribute new subscriber to any active subscriber campaign for this channel
-      if (subscribed) {
+      // Quietly attribute newly added subscriber to any active subscriber campaign for this channel
+      if (subscribed && !wasSubscribed) {
         const now = Date.now();
         for (const c of getActivePromotions()) {
           if (c.goal === 'subscribers' && c.ownerUid === channelUid) {
@@ -859,13 +889,42 @@ export function createSocialSubsystem(deps: SocialSubsystemDeps) {
       }
       const now = Date.now();
       const cutoff48h = now - 48 * 3_600_000;
+      const clientIp = getReqIp(req);
+      const clientUa = String(req.headers['user-agent'] || '').slice(0, 80);
+      const clientSig = crypto.createHash('sha256').update(`${clientIp}|${clientUa}`).digest('hex').slice(0, 12);
       const activePromos = getActivePromotions();
       let accepted = 0;
+
+      const dedupeWindows: Record<string, number> = {
+        impression: 15_000,
+        click: 60_000,
+        share: 30_000,
+        save: 30_000,
+        complete: 120_000,
+        skip: 30_000,
+      };
 
       for (const raw of events) {
         const videoId = String(raw?.videoId || '').trim();
         if (!SAFE_ID_RE.test(videoId)) continue;
         const type = String(raw?.type || '');
+        if (!dedupeWindows[type] && type !== 'watch') continue;
+
+        if (dedupeWindows[type]) {
+          const dk = `${clientSig}:${videoId}:${type}`;
+          const lastAt = viralDedupeCache.get(dk) || 0;
+          if (now - lastAt < dedupeWindows[type]) {
+            continue;
+          }
+          viralDedupeCache.set(dk, now);
+          if (viralDedupeCache.size > 15_000) {
+            const cutoff = now - 180_000;
+            for (const [k, ts] of viralDedupeCache.entries()) {
+              if (ts < cutoff) viralDedupeCache.delete(k);
+            }
+          }
+        }
+
         const entry = ensureEngagement(videoId);
 
         if (type === 'impression') {

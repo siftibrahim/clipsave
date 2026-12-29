@@ -178,6 +178,7 @@ export interface DirectoryChannelRecord {
   name: string;
   handle: string;
   description: string;
+  category?: string;
   avatarUrl?: string;
   bannerUrl?: string;
   subscribersCount: number;
@@ -1836,6 +1837,7 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
           name: c.name,
           handle: c.handle,
           description: c.description,
+          category: c.category || '',
           avatarUrl: c.avatarUrl || '',
           bannerUrl: c.bannerUrl || '',
           subscribersCount: c.subscribersCount,
@@ -1863,6 +1865,7 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
           name: c.name,
           handle: c.handle,
           description: c.description,
+          category: c.category || '',
           avatarUrl: c.avatarUrl || '',
           bannerUrl: c.bannerUrl || '',
           subscribersCount: c.subscribersCount,
@@ -1891,6 +1894,7 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
         channelName?: string;
         channelHandle?: string;
         channelDescription?: string;
+        channelCategory?: string;
         channelAvatarUrl?: string;
         channelBannerUrl?: string;
         subscribersCount?: number;
@@ -1971,6 +1975,7 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
           name: channelName,
           handle: channelHandle,
           description: sanitizeText(body.channelDescription ?? prevCh?.description ?? '', 500),
+          category: sanitizeText(body.channelCategory ?? prevCh?.category ?? '', 40),
           avatarUrl: sanitizeUrlOrEmpty(body.channelAvatarUrl ?? prevCh?.avatarUrl ?? ''),
           bannerUrl: sanitizeUrlOrEmpty(body.channelBannerUrl ?? prevCh?.bannerUrl ?? ''),
           subscribersCount: callerUser.isAdmin

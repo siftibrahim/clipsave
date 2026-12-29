@@ -55,6 +55,7 @@ export interface Channel {
   name: string;
   handle: string;
   description: string;
+  category?: VideoCategory;
   avatarUrl?: string;
   bannerUrl?: string;
   subscribersCount: number;

@@ -15,9 +15,9 @@ import { mapChannelDoc, useApp } from '../context/AppContext';
 import { VIDEO_CATEGORIES, getCategoryLabel } from '../lib/categories';
 import { db } from '../lib/firebase';
 import { formatViews } from '../lib/format';
+import { getRecommendedChannels } from '../lib/recommendations';
 import {
   buildSearchUrl,
-  channelMatchesQuery,
   clearSearchHistory,
   getAutoFilterSuggestions,
   getLocationSuggestions,
@@ -27,7 +27,8 @@ import {
   normalizeText,
   rememberSearchQuery,
   removeSearchHistoryItem,
-  videoMatchesQuery,
+  scoreChannelMatch,
+  scoreVideoMatch,
 } from '../lib/searchSuggestions';
 import type { Channel, VideoCategory } from '../types/media';
 
@@ -83,7 +84,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
   onNavigate,
   onSearchSubmit,
 }) => {
-  const { videos, tr, lang, isChannelVerified } = useApp();
+  const { videos, watchHistory, subscriptions, user, tr, lang, isChannelVerified, resolveChannelMeta } = useApp();
   const isBn = lang === 'bn';
 
   const [channels, setChannels] = useState<Channel[]>([]);
@@ -166,7 +167,9 @@ export const SearchPage: React.FC<SearchPageProps> = ({
 
       const [fsRes, apiRes] = await Promise.all([
         getDocs(query(collection(db, 'channels'), where('verified', '==', true), limit(200))).catch(() => null),
-        fetch('/api/public/channels').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch(`/api/public/channels?t=${Date.now()}`, { cache: 'no-store' })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
       ]);
 
       if (fsRes) {
@@ -185,6 +188,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
             name: String(raw.name || 'Channel'),
             handle: String(raw.handle || ''),
             description: String(raw.description || ''),
+            category: raw.category ? (String(raw.category) as VideoCategory) : undefined,
             avatarUrl: raw.avatarUrl ? String(raw.avatarUrl) : undefined,
             bannerUrl: raw.bannerUrl ? String(raw.bannerUrl) : undefined,
             subscribersCount: Number(raw.subscribersCount || 0),
@@ -244,49 +248,122 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     setSortBy('relevance');
   };
 
+  const liveChannels = useMemo<Channel[]>(() => {
+    const merged = new Map<string, Channel>();
+    channels.forEach((c) => {
+      const meta = resolveChannelMeta(c.uid, {
+        name: c.name,
+        handle: c.handle,
+        avatarUrl: c.avatarUrl,
+        description: c.description,
+        category: c.category,
+      });
+      merged.set(c.uid, {
+        ...c,
+        name: meta.name || c.name,
+        handle: meta.handle || c.handle,
+        avatarUrl: meta.avatarUrl || undefined,
+        description: meta.description || c.description,
+        category: (meta.category || c.category || undefined) as VideoCategory | undefined,
+      });
+    });
+    videos.forEach((v) => {
+      if (!v.ownerUid || merged.has(v.ownerUid)) return;
+      const meta = resolveChannelMeta(v.ownerUid, {
+        name: v.channelName,
+        handle: v.channelHandle,
+        avatarUrl: v.channelAvatar,
+      });
+      merged.set(v.ownerUid, {
+        uid: v.ownerUid,
+        name: meta.name || v.channelName || 'Channel',
+        handle: meta.handle || v.channelHandle || '',
+        description: meta.description || '',
+        category: (meta.category || undefined) as VideoCategory | undefined,
+        avatarUrl: meta.avatarUrl || undefined,
+        subscribersCount: 0,
+        videosCount: 0,
+        verified: isChannelVerified(v.ownerUid),
+      });
+    });
+    return Array.from(merged.values());
+  }, [channels, isChannelVerified, resolveChannelMeta, videos]);
+
+  const recommendedChannels = useMemo(
+    () =>
+      getRecommendedChannels({
+        channels: liveChannels,
+        videos,
+        watchHistory,
+        subscriptions,
+        excludeUid: user?.uid,
+        targetCategory: categoryFilter !== 'all' ? categoryFilter : undefined,
+        maxItems: 6,
+      }),
+    [categoryFilter, liveChannels, subscriptions, user?.uid, videos, watchHistory]
+  );
+
   const matchedChannels = useMemo(() => {
-    if (!q || q.startsWith('#') || (typeFilter !== 'all' && typeFilter !== 'channels')) return [];
-    if (cleanTagFilter || cleanLocFilter || categoryFilter !== 'all') return [];
-    return channels
-      .map((channel) => ({ channel, score: channelMatchesQuery(channel, q) }))
+    if (q.startsWith('#') || (typeFilter !== 'all' && typeFilter !== 'channels')) return [];
+    if (cleanTagFilter || cleanLocFilter) return [];
+    if (!q && typeFilter !== 'channels' && categoryFilter === 'all') return [];
+
+    if (!q) {
+      return liveChannels
+        .filter((ch) => (categoryFilter === 'all' ? true : ch.category === categoryFilter))
+        .sort((a, b) => b.subscribersCount - a.subscribersCount);
+    }
+
+    return liveChannels
+      .filter((ch) => (categoryFilter === 'all' ? true : ch.category === categoryFilter))
+      .map((channel) => ({ channel, score: scoreChannelMatch(channel, q) }))
       .filter((item) => item.score > 0)
       .sort((a, b) => b.score - a.score || b.channel.subscribersCount - a.channel.subscribersCount)
       .map((item) => item.channel);
-  }, [categoryFilter, channels, cleanLocFilter, cleanTagFilter, q, typeFilter]);
+  }, [categoryFilter, cleanLocFilter, cleanTagFilter, liveChannels, q, typeFilter]);
 
   const matchedVideos = useMemo(() => {
     if (!hasAnyFilterOrQuery || typeFilter === 'channels') return [];
     const now = Date.now();
-    const list = videos.filter((v) => {
-      if (typeFilter === 'shorts' && !v.isShort) return false;
-      if (typeFilter === 'videos' && v.isShort) return false;
-      if (categoryFilter !== 'all' && v.category !== categoryFilter) return false;
-      if (cleanLocFilter && !locationMatchesFilter(v.location, cleanLocFilter)) return false;
+    const scored = videos
+      .map((v) => {
+        if (typeFilter === 'shorts' && !v.isShort) return null;
+        if (typeFilter === 'videos' && v.isShort) return null;
+        if (categoryFilter !== 'all' && v.category !== categoryFilter) return null;
+        if (cleanLocFilter && !locationMatchesFilter(v.location, cleanLocFilter)) return null;
 
-      if (cleanTagFilter) {
-        const hasTag = v.tags.some((t) => {
-          const clean = normalizeText(t).replace(/^#/, '');
-          return clean === cleanTagFilter || clean.includes(cleanTagFilter);
+        if (cleanTagFilter) {
+          const hasTag = v.tags.some((t) => {
+            const clean = normalizeText(t).replace(/^#/, '');
+            return clean === cleanTagFilter || clean.includes(cleanTagFilter);
+          });
+          const inText = normalizeText(`${v.title} ${v.description}`).includes(cleanTagFilter);
+          if (!hasTag && !inText) return null;
+        }
+
+        const meta = resolveChannelMeta(v.ownerUid, {
+          name: v.channelName,
+          handle: v.channelHandle,
+          avatarUrl: v.channelAvatar,
         });
-        const inText = normalizeText(`${v.title} ${v.description}`).includes(cleanTagFilter);
-        if (!hasTag && !inText) return false;
-      }
+        const relevance = q ? scoreVideoMatch(v, q, { name: meta.name, handle: meta.handle }) : 1;
+        if (q && relevance <= 0) return null;
 
-      if (q && !videoMatchesQuery(v, q)) return false;
+        if (dateFilter === 'day' && now - v.createdAtMs > 86_400_000) return null;
+        if (dateFilter === 'week' && now - v.createdAtMs > 7 * 86_400_000) return null;
+        if (dateFilter === 'month' && now - v.createdAtMs > 30 * 86_400_000) return null;
 
-      if (dateFilter === 'day' && now - v.createdAtMs > 86_400_000) return false;
-      if (dateFilter === 'week' && now - v.createdAtMs > 7 * 86_400_000) return false;
-      if (dateFilter === 'month' && now - v.createdAtMs > 30 * 86_400_000) return false;
+        if (durationFilter === 'short' && v.durationSec >= 240) return null;
+        if (durationFilter === 'medium' && (v.durationSec < 240 || v.durationSec > 1200)) return null;
+        if (durationFilter === 'long' && v.durationSec <= 1200) return null;
+        return { v, relevance };
+      })
+      .filter((x): x is { v: (typeof videos)[number]; relevance: number } => x !== null);
 
-      if (durationFilter === 'short' && v.durationSec >= 240) return false;
-      if (durationFilter === 'medium' && (v.durationSec < 240 || v.durationSec > 1200)) return false;
-      if (durationFilter === 'long' && v.durationSec <= 1200) return false;
-      return true;
-    });
-
-    if (sortBy === 'views') return [...list].sort((a, b) => b.views - a.views);
-    if (sortBy === 'latest') return [...list].sort((a, b) => b.createdAtMs - a.createdAtMs);
-    return list;
+    if (sortBy === 'views') return scored.sort((a, b) => b.v.views - a.v.views).map((x) => x.v);
+    if (sortBy === 'latest') return scored.sort((a, b) => b.v.createdAtMs - a.v.createdAtMs).map((x) => x.v);
+    if (q) return scored.sort((a, b) => b.relevance - a.relevance || b.v.views - a.v.views).map((x) => x.v);
+    return scored.map((x) => x.v);
   }, [
     categoryFilter,
     cleanLocFilter,
@@ -295,6 +372,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     durationFilter,
     hasAnyFilterOrQuery,
     q,
+    resolveChannelMeta,
     sortBy,
     typeFilter,
     videos,
@@ -785,6 +863,33 @@ export const SearchPage: React.FC<SearchPageProps> = ({
               ))}
             </div>
           </section>
+
+          {recommendedChannels.length > 0 && (
+            <section className="space-y-2.5">
+              <h2 className="text-sm font-semibold">{isBn ? 'আপনার জন্য প্রস্তাবিত চ্যানেল' : 'Recommended channels'}</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {recommendedChannels.map((c) => (
+                  <button
+                    key={`rec-${c.uid}`}
+                    type="button"
+                    onClick={() => onNavigate(`/channel/${encodeURIComponent(c.uid)}`)}
+                    className="flex items-center gap-3 p-3 rounded-2xl border border-neutral-200 dark:border-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-900 text-left cursor-pointer"
+                  >
+                    <div className="w-11 h-11 rounded-full overflow-hidden bg-rose-600 text-white font-bold flex items-center justify-center shrink-0">
+                      {c.avatarUrl ? <img src={c.avatarUrl} alt={c.name} className="w-full h-full object-cover" /> : c.name.charAt(0).toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="font-semibold text-sm flex items-center gap-1 truncate">
+                        {c.name}
+                        {isChannelVerified(c.uid) && <BadgeCheck className="w-4 h-4 text-sky-500 shrink-0" />}
+                      </p>
+                      <p className="text-xs text-neutral-500 truncate">@{c.handle}</p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       )}
 

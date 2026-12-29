@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Clapperboard, Flame, History, Plus, Radio, Sparkles, TrendingUp, Clock, RefreshCw } from 'lucide-react';
+import { BadgeCheck, Clapperboard, Flame, History, Plus, Radio, Sparkles, TrendingUp, Clock, RefreshCw, Users } from 'lucide-react';
 import { VideoCard } from '../components/VideoCard';
 import { useApp } from '../context/AppContext';
 import { VIDEO_CATEGORIES } from '../lib/categories';
+import { formatCompactNumber } from '../lib/format';
+import { getRecommendedChannels, rankHomeFeedVideos } from '../lib/recommendations';
 import { trackViralEvent } from '../lib/viralApi';
-import type { VideoCategory, VideoRecord } from '../types/media';
+import type { Channel, VideoCategory, VideoRecord } from '../types/media';
 
 interface HomePageProps {
   onNavigate: (to: string) => void;
@@ -13,13 +15,42 @@ interface HomePageProps {
 type FeedSort = 'viral' | 'latest' | 'trending' | 'popular';
 
 export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
-  const { lang, tr, videos, videosLoading, refreshVideos, refreshViralStats, getViralScore, watchHistory, liveStreams, subscriptions, isChannelVerified } = useApp();
+  const { lang, tr, user, videos, videosLoading, refreshVideos, refreshViralStats, getViralScore, watchHistory, liveStreams, subscriptions, isChannelVerified, resolveChannelMeta, toggleSubscribe } = useApp();
   const [selectedTab, setSelectedTab] = useState<'all' | 'subs' | 'live' | VideoCategory>('all');
   const [sortBy, setSortBy] = useState<FeedSort>('viral');
   const [activePreviewId, setActivePreviewId] = useState<string | null>(null);
   const [previewMuted, setPreviewMuted] = useState(true);
+  const [publicChannels, setPublicChannels] = useState<Channel[]>([]);
   const hoverPreviewIdRef = useRef<string | null>(null);
   const ratiosRef = useRef<Map<string, number>>(new Map());
+
+  useEffect(() => {
+    let active = true;
+    fetch(`/api/public/channels?t=${Date.now()}`, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { channels?: Record<string, unknown>[] } | null) => {
+        if (!active || !data || !Array.isArray(data.channels)) return;
+        setPublicChannels(
+          data.channels
+            .map((raw) => ({
+              uid: String(raw.uid || ''),
+              name: String(raw.name || 'Channel'),
+              handle: String(raw.handle || ''),
+              description: String(raw.description || ''),
+              category: raw.category ? (String(raw.category) as VideoCategory) : undefined,
+              avatarUrl: raw.avatarUrl ? String(raw.avatarUrl) : undefined,
+              subscribersCount: Number(raw.subscribersCount || 0),
+              videosCount: Number(raw.videosCount || 0),
+              verified: Boolean(raw.verified),
+            }))
+            .filter((c) => c.uid)
+        );
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const subbedSet = useMemo(() => new Set(subscriptions.map((s) => s.channelUid)), [subscriptions]);
 
@@ -49,11 +80,73 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       return true;
     });
     if (sortBy === 'popular') return [...base].sort((a, b) => b.views - a.views);
-    if (sortBy === 'viral' || sortBy === 'trending') {
+    if (sortBy === 'trending') {
       return [...base].sort((a, b) => getViralScore(b) - getViralScore(a));
     }
+    if (sortBy === 'viral') {
+      return rankHomeFeedVideos({
+        videos: base,
+        watchHistory,
+        subscriptions,
+        getViralScore,
+        allVideosForContext: videos,
+      });
+    }
     return [...base].sort((a, b) => b.createdAtMs - a.createdAtMs);
-  }, [continueWatchingIds, getViralScore, selectedTab, sortBy, subbedSet, videos]);
+  }, [continueWatchingIds, getViralScore, selectedTab, sortBy, subbedSet, subscriptions, videos, watchHistory]);
+
+  const recommendedChannels = useMemo(() => {
+    const merged = new Map<string, Channel>();
+    publicChannels.forEach((c) => {
+      const meta = resolveChannelMeta(c.uid, {
+        name: c.name,
+        handle: c.handle,
+        avatarUrl: c.avatarUrl,
+        description: c.description,
+        category: c.category,
+      });
+      merged.set(c.uid, {
+        ...c,
+        name: meta.name || c.name,
+        handle: meta.handle || c.handle,
+        avatarUrl: meta.avatarUrl || undefined,
+        description: meta.description || c.description,
+        category: (meta.category || c.category || undefined) as VideoCategory | undefined,
+      });
+    });
+    videos.forEach((v) => {
+      if (!v.ownerUid || merged.has(v.ownerUid)) return;
+      const meta = resolveChannelMeta(v.ownerUid, {
+        name: v.channelName,
+        handle: v.channelHandle,
+        avatarUrl: v.channelAvatar,
+      });
+      merged.set(v.ownerUid, {
+        uid: v.ownerUid,
+        name: meta.name || v.channelName || 'Channel',
+        handle: meta.handle || v.channelHandle || '',
+        description: meta.description || '',
+        category: (meta.category || undefined) as VideoCategory | undefined,
+        avatarUrl: meta.avatarUrl || undefined,
+        subscribersCount: 0,
+        videosCount: 0,
+        verified: isChannelVerified(v.ownerUid),
+      });
+    });
+    const targetCategory =
+      selectedTab !== 'all' && selectedTab !== 'subs' && selectedTab !== 'live'
+        ? selectedTab
+        : undefined;
+    return getRecommendedChannels({
+      channels: Array.from(merged.values()),
+      videos,
+      watchHistory,
+      subscriptions,
+      excludeUid: user?.uid,
+      targetCategory,
+      maxItems: 8,
+    });
+  }, [isChannelVerified, publicChannels, resolveChannelMeta, selectedTab, subscriptions, user?.uid, videos, watchHistory]);
 
   const shortsVideos = useMemo(() => {
     const seen = new Set<string>();
@@ -376,6 +469,65 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                   variant="short"
                   onOpen={handleOpenVideo}
                 />
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Recommended Channels Strip */}
+        {!videosLoading && selectedTab !== 'live' && selectedTab !== 'subs' && recommendedChannels.length > 0 && (
+          <section className="space-y-3 pt-4 md:pt-6 border-t border-neutral-200 dark:border-neutral-800">
+            <div className="px-3.5 md:px-0 flex items-center justify-between">
+              <h2 className="text-base md:text-lg font-bold flex items-center gap-2">
+                <Users className="w-4 h-4 md:w-5 md:h-5 text-rose-600" />
+                {lang === 'bn' ? 'প্রস্তাবিত চ্যানেল' : 'Recommended channels'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => onNavigate('/search?type=channels')}
+                className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
+              >
+                {tr('showMore')}
+              </button>
+            </div>
+            <div className="px-3.5 md:px-0 flex gap-3 overflow-x-auto no-scrollbar pb-2">
+              {recommendedChannels.map((ch) => (
+                <div
+                  key={`hrec-${ch.uid}`}
+                  className="w-[180px] shrink-0 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#161616] p-3.5 flex flex-col items-center text-center gap-2"
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleOpenChannel(ch.uid)}
+                    className="w-14 h-14 rounded-full overflow-hidden bg-rose-600 text-white text-lg font-bold flex items-center justify-center cursor-pointer"
+                  >
+                    {ch.avatarUrl ? (
+                      <img src={ch.avatarUrl} alt={ch.name} className="w-full h-full object-cover" />
+                    ) : (
+                      ch.name.charAt(0).toUpperCase()
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenChannel(ch.uid)}
+                    className="w-full min-w-0 cursor-pointer"
+                  >
+                    <p className="text-sm font-semibold flex items-center justify-center gap-1 truncate hover:underline">
+                      <span className="truncate">{ch.name}</span>
+                      {isChannelVerified(ch.uid) && <BadgeCheck className="w-3.5 h-3.5 text-sky-500 shrink-0" />}
+                    </p>
+                    <p className="text-[11px] text-neutral-500 truncate">
+                      {ch.subscribersCount > 0 ? `${formatCompactNumber(ch.subscribersCount)} ${tr('subscribers')}` : `@${ch.handle}`}
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void toggleSubscribe({ uid: ch.uid, name: ch.name, avatarUrl: ch.avatarUrl })}
+                    className="w-full h-8 rounded-full bg-neutral-950 dark:bg-white text-white dark:text-neutral-950 text-xs font-semibold cursor-pointer hover:opacity-90 transition"
+                  >
+                    {tr('subscribe')}
+                  </button>
+                </div>
               ))}
             </div>
           </section>

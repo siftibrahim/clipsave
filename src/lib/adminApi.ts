@@ -315,6 +315,7 @@ export async function syncCurrentUserToDirectory(payload: {
   channelName?: string;
   channelHandle?: string;
   channelDescription?: string;
+  channelCategory?: string;
   channelAvatarUrl?: string;
   channelBannerUrl?: string;
   subscribersCount?: number;

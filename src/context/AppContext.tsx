@@ -139,7 +139,7 @@ interface AppContextValue {
   refreshCurrentUser: () => Promise<void>;
   signOutUser: () => Promise<void>;
   toggleHistoryPaused: () => Promise<void>;
-  updateMyChannel: (patch: Partial<Pick<Channel, 'name' | 'handle' | 'description' | 'avatarUrl' | 'bannerUrl'>>) => Promise<void>;
+  updateMyChannel: (patch: Partial<Pick<Channel, 'name' | 'handle' | 'description' | 'category' | 'avatarUrl' | 'bannerUrl'>>) => Promise<void>;
 
   settings: SiteSettingsItem;
   updateSettings: (patch: Partial<SiteSettingsItem>) => Promise<void>;
@@ -173,8 +173,8 @@ interface AppContextValue {
   isChannelVerified: (uid: string) => boolean;
   resolveChannelMeta: (
     uid: string,
-    fallback?: { name?: string; handle?: string; avatarUrl?: string; bannerUrl?: string }
-  ) => { name: string; handle: string; avatarUrl: string; bannerUrl: string };
+    fallback?: { name?: string; handle?: string; avatarUrl?: string; bannerUrl?: string; description?: string; category?: string }
+  ) => { name: string; handle: string; avatarUrl: string; bannerUrl: string; description: string; category: string };
   superAdminUids: string[];
   seenAnnouncementIds: string[];
   markAnnouncementSeen: (videoId: string) => void;
@@ -195,7 +195,7 @@ interface AppContextValue {
   requestBrowserNotifications: () => Promise<void>;
   pushNotification: (
     targetUid: string,
-    item: Omit<NotificationItem, 'notifId' | 'read' | 'createdAtMs'>
+    item: Omit<NotificationItem, 'notifId' | 'read' | 'createdAtMs'> & { dedupeKey?: string }
   ) => Promise<void>;
 
   miniPlayer: { video: VideoRecord; startAtSec: number } | null;
@@ -318,6 +318,7 @@ export function mapChannelDoc(id: string, data: Record<string, unknown>): Channe
     name: String(data.name || 'Creator'),
     handle: String(data.handle || 'creator'),
     description: String(data.description || ''),
+    category: data.category ? (String(data.category) as VideoCategory) : undefined,
     avatarUrl: data.avatarUrl ? String(data.avatarUrl) : undefined,
     bannerUrl: data.bannerUrl ? String(data.bannerUrl) : undefined,
     subscribersCount: Number(data.subscribersCount || 0),
@@ -437,7 +438,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
   const CHANNEL_PROFILES_CACHE_KEY = 'cs_channel_profiles_v1';
   const [channelProfiles, setChannelProfiles] = useState<
-    Record<string, { name?: string; handle?: string; avatarUrl?: string; bannerUrl?: string }>
+    Record<string, { name?: string; handle?: string; avatarUrl?: string; bannerUrl?: string; description?: string; category?: string }>
   >(() => {
     try {
       const raw = localStorage.getItem(CHANNEL_PROFILES_CACHE_KEY);
@@ -457,15 +458,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const resolveChannelMeta = useCallback(
     (
       uid: string,
-      fallback?: { name?: string; handle?: string; avatarUrl?: string; bannerUrl?: string }
+      fallback?: { name?: string; handle?: string; avatarUrl?: string; bannerUrl?: string; description?: string; category?: string }
     ) => {
       const own = uid && myChannel?.uid === uid ? myChannel : null;
       const live = uid ? channelProfiles[uid] : undefined;
       return {
         name: own?.name || live?.name || fallback?.name || 'Creator',
         handle: own?.handle || live?.handle || fallback?.handle || '',
-        avatarUrl: own?.avatarUrl || live?.avatarUrl || fallback?.avatarUrl || '',
-        bannerUrl: own?.bannerUrl || live?.bannerUrl || fallback?.bannerUrl || '',
+        avatarUrl: own ? (own.avatarUrl || '') : (live && 'avatarUrl' in live ? (live.avatarUrl || '') : (fallback?.avatarUrl || '')),
+        bannerUrl: own ? (own.bannerUrl || '') : (live && 'bannerUrl' in live ? (live.bannerUrl || '') : (fallback?.bannerUrl || '')),
+        description: own ? (own.description || '') : (live && 'description' in live ? (live.description || '') : (fallback?.description || '')),
+        category: own ? (own.category || '') : (live && 'category' in live ? (live.category || '') : (fallback?.category || '')),
       };
     },
     [channelProfiles, myChannel]
@@ -738,7 +741,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     const mergeChannelProfileBatch = (
-      updates: Record<string, { name?: string; handle?: string; avatarUrl?: string; bannerUrl?: string }>
+      updates: Record<string, { name?: string; handle?: string; avatarUrl?: string; bannerUrl?: string; description?: string; category?: string }>
     ) => {
       const keys = Object.keys(updates);
       if (keys.length === 0) return;
@@ -748,18 +751,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         for (const uid of keys) {
           const incoming = updates[uid];
           const cur = prev[uid];
+          const nextName = incoming.name !== undefined && incoming.name !== '' ? incoming.name : cur?.name;
+          const nextHandle = incoming.handle !== undefined && incoming.handle !== '' ? incoming.handle : cur?.handle;
+          const nextAvatar = incoming.avatarUrl !== undefined ? incoming.avatarUrl : cur?.avatarUrl;
+          const nextBanner = incoming.bannerUrl !== undefined ? incoming.bannerUrl : cur?.bannerUrl;
+          const nextDesc = incoming.description !== undefined ? incoming.description : cur?.description;
+          const nextCat = incoming.category !== undefined ? incoming.category : cur?.category;
           if (
             !cur ||
-            (incoming.name && cur.name !== incoming.name) ||
-            (incoming.handle && cur.handle !== incoming.handle) ||
-            (incoming.avatarUrl !== undefined && incoming.avatarUrl !== '' && cur.avatarUrl !== incoming.avatarUrl) ||
-            (incoming.bannerUrl !== undefined && incoming.bannerUrl !== '' && cur.bannerUrl !== incoming.bannerUrl)
+            cur.name !== nextName ||
+            cur.handle !== nextHandle ||
+            cur.avatarUrl !== nextAvatar ||
+            cur.bannerUrl !== nextBanner ||
+            cur.description !== nextDesc ||
+            cur.category !== nextCat
           ) {
             next[uid] = {
-              name: incoming.name || cur?.name,
-              handle: incoming.handle || cur?.handle,
-              avatarUrl: incoming.avatarUrl || cur?.avatarUrl,
-              bannerUrl: incoming.bannerUrl || cur?.bannerUrl,
+              name: nextName,
+              handle: nextHandle,
+              avatarUrl: nextAvatar,
+              bannerUrl: nextBanner,
+              description: nextDesc,
+              category: nextCat,
             };
             changed = true;
           }
@@ -774,8 +787,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
     };
 
-    const syncServerVerified = () => {
-      fetch('/api/public/channels')
+    let lastServerSyncMs = 0;
+    const syncServerVerified = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastServerSyncMs < 12_000) return;
+      lastServerSyncMs = now;
+      fetch(`/api/public/channels?t=${now}`, { cache: 'no-store' })
         .then((r) => (r.ok ? r.json() : null))
         .then(
           (
@@ -784,6 +801,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 uid?: string;
                 name?: string;
                 handle?: string;
+                description?: string;
+                category?: string;
                 avatarUrl?: string;
                 bannerUrl?: string;
                 verified?: boolean;
@@ -793,7 +812,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ) => {
             if (!data || !Array.isArray(data.channels)) return;
             const next = new Set<string>();
-            const profileUpdates: Record<string, { name?: string; handle?: string; avatarUrl?: string; bannerUrl?: string }> = {};
+            const profileUpdates: Record<string, { name?: string; handle?: string; avatarUrl?: string; bannerUrl?: string; description?: string; category?: string }> = {};
             data.channels.forEach((c) => {
               if (!c.uid) return;
               const uid = String(c.uid);
@@ -801,8 +820,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               profileUpdates[uid] = {
                 name: c.name ? String(c.name) : undefined,
                 handle: c.handle ? String(c.handle) : undefined,
-                avatarUrl: c.avatarUrl ? String(c.avatarUrl) : undefined,
-                bannerUrl: c.bannerUrl ? String(c.bannerUrl) : undefined,
+                avatarUrl: c.avatarUrl !== undefined ? String(c.avatarUrl || '') : undefined,
+                bannerUrl: c.bannerUrl !== undefined ? String(c.bannerUrl || '') : undefined,
+                description: c.description !== undefined ? String(c.description || '') : undefined,
+                category: c.category !== undefined ? String(c.category || '') : undefined,
               };
             });
             srvVerifiedRef.current = next;
@@ -813,23 +834,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         .catch(() => {});
     };
 
-    syncServerVerified();
+    syncServerVerified(true);
 
-    const onBackOnline = () => syncServerVerified();
+    const onBackOnline = () => syncServerVerified(true);
+    const onFocusSync = () => syncServerVerified(false);
+    const onVisSync = () => {
+      if (document.visibilityState === 'visible') syncServerVerified(false);
+    };
     window.addEventListener('online', onBackOnline);
+    window.addEventListener('focus', onFocusSync);
+    document.addEventListener('visibilitychange', onVisSync);
 
     if (!authReady) {
       return () => {
         window.removeEventListener('online', onBackOnline);
+        window.removeEventListener('focus', onFocusSync);
+        document.removeEventListener('visibilitychange', onVisSync);
       };
     }
 
-    // Real-time Firestore listener keeps verified badges AND channel logo/name/handle synced everywhere
+    // Real-time Firestore listener keeps verified badges AND channel logo/name/handle/category synced everywhere
     const unsubVerified = onSnapshot(
       query(collection(db, 'channels'), where('verified', '==', true), limit(200)),
       (snap) => {
         const next = new Set<string>();
-        const profileUpdates: Record<string, { name?: string; handle?: string; avatarUrl?: string; bannerUrl?: string }> = {};
+        const profileUpdates: Record<string, { name?: string; handle?: string; avatarUrl?: string; bannerUrl?: string; description?: string; category?: string }> = {};
         snap.docs.forEach((d) => {
           if (!d.id) return;
           next.add(d.id);
@@ -837,8 +866,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           profileUpdates[d.id] = {
             name: data.name ? String(data.name) : undefined,
             handle: data.handle ? String(data.handle) : undefined,
-            avatarUrl: data.avatarUrl ? String(data.avatarUrl) : undefined,
-            bannerUrl: data.bannerUrl ? String(data.bannerUrl) : undefined,
+            avatarUrl: data.avatarUrl !== undefined ? String(data.avatarUrl || '') : undefined,
+            bannerUrl: data.bannerUrl !== undefined ? String(data.bannerUrl || '') : undefined,
+            description: data.description !== undefined ? String(data.description || '') : undefined,
+            category: data.category !== undefined ? String(data.category || '') : undefined,
           };
         });
         fsVerifiedRef.current = next;
@@ -853,6 +884,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       unsubVerified();
       window.removeEventListener('online', onBackOnline);
+      window.removeEventListener('focus', onFocusSync);
+      document.removeEventListener('visibilitychange', onVisSync);
     };
   }, [authReady]);
 
@@ -1074,11 +1107,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const pushNotification = useCallback(
-    async (targetUid: string, item: Omit<NotificationItem, 'notifId' | 'read' | 'createdAtMs'>) => {
+    async (
+      targetUid: string,
+      item: Omit<NotificationItem, 'notifId' | 'read' | 'createdAtMs'> & { dedupeKey?: string }
+    ) => {
       if (!user || !user.emailVerified || !targetUid || targetUid === user.uid) return;
-      const notifId = makeId('ntf');
+      const safeLinkSlug = item.link.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48);
+      const safeActor = user.uid.replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 40);
+      const customKey = item.dedupeKey ? item.dedupeKey.replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 96) : '';
+      const notifId = customKey
+        ? `ntf_${customKey}`
+        : item.type === 'subscribe'
+          ? `ntf_sub_${safeActor}`
+          : item.type === 'like' && safeLinkSlug
+            ? `ntf_like_${safeLinkSlug}_${safeActor}`
+            : item.type === 'upload' && safeLinkSlug
+              ? `ntf_upl_${safeLinkSlug}`
+              : makeId('ntf');
       try {
-        await setDoc(doc(db, 'users', targetUid, 'notifications', notifId), {
+        const notifRef = doc(db, 'users', targetUid, 'notifications', notifId);
+        await setDoc(notifRef, {
           notifId,
           type: item.type,
           title: item.title.slice(0, 140),
@@ -2157,15 +2205,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [lang, notify, profile, user]);
 
   const updateMyChannel = useCallback(
-    async (patch: Partial<Pick<Channel, 'name' | 'handle' | 'description' | 'avatarUrl' | 'bannerUrl'>>) => {
+    async (patch: Partial<Pick<Channel, 'name' | 'handle' | 'description' | 'category' | 'avatarUrl' | 'bannerUrl'>>) => {
       if (!user) return;
       const fallbackName = (profile?.displayName || user.displayName || user.email?.split('@')[0] || 'Creator').slice(0, 80);
+      const resolvedCategory = patch.category !== undefined ? patch.category : myChannel?.category;
       const next = {
         name: (patch.name ?? myChannel?.name ?? fallbackName).trim().slice(0, 80) || 'Creator',
         handle: sanitizeHandle(patch.handle ?? myChannel?.handle ?? `${fallbackName}-${user.uid.slice(0, 4)}`),
         description: (patch.description ?? myChannel?.description ?? '').trim().slice(0, 500),
-        avatarUrl: (patch.avatarUrl ?? myChannel?.avatarUrl ?? user.photoURL ?? '').slice(0, 500),
+        avatarUrl: (patch.avatarUrl ?? myChannel?.avatarUrl ?? '').slice(0, 500),
         bannerUrl: (patch.bannerUrl ?? myChannel?.bannerUrl ?? '').slice(0, 500),
+        ...(resolvedCategory ? { category: resolvedCategory } : {}),
       };
       try {
         if (myChannel) {
@@ -2204,6 +2254,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               handle: next.handle,
               avatarUrl: next.avatarUrl,
               bannerUrl: next.bannerUrl,
+              description: next.description,
+              category: resolvedCategory || '',
             },
           };
           try {
@@ -2238,6 +2290,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               : s
           )
         );
+        setSavedVideos((prev) =>
+          prev.map((s) => (s.ownerUid === user.uid ? { ...s, channelName: next.name } : s))
+        );
+        setWatchHistory((prev) =>
+          prev.map((w) => (w.ownerUid === user.uid ? { ...w, channelName: next.name } : w))
+        );
+        setSubscriptions((prev) =>
+          prev.map((s) =>
+            s.channelUid === user.uid ? { ...s, channelName: next.name, channelAvatar: next.avatarUrl } : s
+          )
+        );
         if (profile && (patch.name !== undefined || patch.avatarUrl !== undefined)) {
           setProfile((prev) =>
             prev
@@ -2255,7 +2318,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }).catch(() => {});
         }
 
-        // Batch-propagate updated logo/name/handle to all Firestore videos owned by this creator (with per-doc fallback)
+        // Batch-propagate updated logo/name/handle to all Firestore videos, liveStreams & communityPosts owned by this creator
         if (patch.name !== undefined || patch.handle !== undefined || patch.avatarUrl !== undefined) {
           getDocs(query(collection(db, 'videos'), where('ownerUid', '==', user.uid)))
             .then(async (snap) => {
@@ -2290,6 +2353,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               }
             })
             .catch((err) => console.warn('Could not sync videos with channel update:', err));
+
+          getDocs(query(collection(db, 'liveStreams'), where('ownerUid', '==', user.uid)))
+            .then((snap) => {
+              if (snap.empty) return;
+              void Promise.allSettled(
+                snap.docs.map((d) =>
+                  updateDoc(d.ref, {
+                    channelName: next.name,
+                    channelAvatar: next.avatarUrl,
+                    updatedAt: serverTimestamp(),
+                  })
+                )
+              );
+            })
+            .catch(() => {});
+
+          getDocs(query(collection(db, 'communityPosts'), where('ownerUid', '==', user.uid)))
+            .then((snap) => {
+              if (snap.empty) return;
+              void Promise.allSettled(
+                snap.docs.map((d) =>
+                  updateDoc(d.ref, {
+                    channelName: next.name,
+                    channelAvatar: next.avatarUrl,
+                  })
+                )
+              );
+            })
+            .catch(() => {});
         }
 
         void syncCurrentUserToDirectory({
@@ -2299,6 +2391,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           channelName: next.name,
           channelHandle: next.handle,
           channelDescription: next.description,
+          channelCategory: resolvedCategory || '',
           channelAvatarUrl: next.avatarUrl,
           channelBannerUrl: next.bannerUrl,
           subscribersCount: myChannel?.subscribersCount || 0,
@@ -2624,11 +2717,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           notify(lang === 'bn' ? 'আনসাবস্ক্রাইব করা হয়েছে' : 'Unsubscribed', 'info');
         }
 
-        // Best-effort mirror to server social store (for promotion stats & backup visibility)
+        // Best-effort idempotent mirror to server social store (matches exact Firestore state)
         void toggleServerSubscription({
           channelUid: channel.uid,
           channelName: safeName,
           channelAvatar: safeAvatar,
+          desiredSubscribed: nextSubscribed,
         }).catch(() => {});
 
         return {

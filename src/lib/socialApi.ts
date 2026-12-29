@@ -166,6 +166,7 @@ export async function toggleServerSubscription(payload: {
   channelUid: string;
   channelName: string;
   channelAvatar?: string;
+  desiredSubscribed?: boolean;
 }): Promise<{
   subscribed: boolean;
   subscribersCount: number;

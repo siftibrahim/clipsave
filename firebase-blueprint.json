@@ -32,6 +32,7 @@
         "name": { "type": "string", "minLength": 1, "maxLength": 80 },
         "handle": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-z0-9_\\-]+$" },
         "description": { "type": "string", "maxLength": 500 },
+        "category": { "type": "string", "enum": ["entertainment", "music", "education", "tutorials", "gaming", "vlog", "technology", "sports", "news", "movies"] },
         "avatarUrl": { "type": "string", "maxLength": 500 },
         "bannerUrl": { "type": "string", "maxLength": 500 },
         "subscribersCount": { "type": "number" },
@@ -135,6 +136,16 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["commentId", "videoId", "authorUid", "authorName", "text", "createdAt", "updatedAt"]
+    },
+    "CommentLike": {
+      "title": "CommentLike",
+      "description": "Per-user like record on a comment preventing duplicate likes",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "likedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "likedAt"]
     },
     "Playlist": {
       "title": "Playlist",
@@ -484,6 +495,7 @@
     "/videos/{videoId}": { "schema": { "$ref": "#/entities/Video" }, "description": "Uploaded videos and Shorts" },
     "/videos/{videoId}/likes/{uid}": { "schema": { "$ref": "#/entities/VideoReaction" }, "description": "Per-video likes and dislikes" },
     "/videos/{videoId}/comments/{commentId}": { "schema": { "$ref": "#/entities/VideoComment" }, "description": "Comments and nested replies" },
+    "/videos/{videoId}/comments/{commentId}/likes/{uid}": { "schema": { "$ref": "#/entities/CommentLike" }, "description": "Per-user like records on comments" },
     "/playlists/{playlistId}": { "schema": { "$ref": "#/entities/Playlist" }, "description": "Public and private playlists" },
     "/liveStreams/{streamId}": { "schema": { "$ref": "#/entities/LiveStream" }, "description": "Live and scheduled stream rooms" },
     "/liveStreams/{streamId}/chat/{msgId}": { "schema": { "$ref": "#/entities/LiveChatMessage" }, "description": "Real-time live stream chat" },

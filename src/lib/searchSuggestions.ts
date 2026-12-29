@@ -484,30 +484,211 @@ export function getAutoFilterSuggestions(
   return suggestions.slice(0, 5);
 }
 
+const COMPACT_STRIP_RE = /[\s\-_@#.,:;!?()[\]{}"'\/\\|]+/g;
+const TOKEN_SPLIT_RE = /[\s\-_@#.,:;!?()[\]{}"'\/\\|।]+/g;
+
+function normalizeUnicode(raw: string): string {
+  return String(raw || '')
+    .normalize('NFC')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function compactText(raw: string): string {
+  return normalizeUnicode(raw).replace(COMPACT_STRIP_RE, '');
+}
+
+function tokenizeUnicode(raw: string): string[] {
+  return normalizeUnicode(raw)
+    .split(TOKEN_SPLIT_RE)
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
 /**
- * Matches a video against a free-text query across title, description,
- * channel name/handle, category (BN & EN), tags, and location.
- * Supports multi-word matching so word order doesn't break search.
+ * Bounded Damerau-Levenshtein distance supporting adjacent character transpositions
+ * (e.g. "nwes" <-> "news" has distance 1) and deletions/insertions ("twng" <-> "twing" = 1).
  */
-export function videoMatchesQuery(video: VideoRecord, rawQuery: string): boolean {
-  const q = normalizeText(rawQuery);
-  if (!q) return true;
-  if (q.startsWith('#') && q.length > 1) {
-    const needle = q.slice(1);
-    const inTags = video.tags.some((t) => {
-      const clean = normalizeText(t).replace(/^#/, '');
-      return clean === needle || clean.includes(needle);
-    });
-    const inText = normalizeText(`${video.title} ${video.description}`).includes(q);
-    return inTags || inText;
+function damerauLevenshtein(a: string, b: string, maxDist = 2): number {
+  const la = a.length;
+  const lb = b.length;
+  if (Math.abs(la - lb) > maxDist) return maxDist + 1;
+  if (la === 0) return lb;
+  if (lb === 0) return la;
+
+  const dp: number[][] = Array.from({ length: la + 1 }, () => new Array<number>(lb + 1).fill(0));
+  for (let i = 0; i <= la; i += 1) dp[i][0] = i;
+  for (let j = 0; j <= lb; j += 1) dp[0][j] = j;
+
+  for (let i = 1; i <= la; i += 1) {
+    let rowMin = maxDist + 1;
+    for (let j = 1; j <= lb; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let val = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        val = Math.min(val, dp[i - 2][j - 2] + 1);
+      }
+      dp[i][j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+  }
+  return dp[la][lb];
+}
+
+function allowedTypoDistance(len: number): number {
+  if (len <= 2) return 0;
+  if (len <= 5) return 1;
+  return 2;
+}
+
+function fuzzyTokenScore(qTok: string, targetTok: string): number {
+  if (!qTok || !targetTok) return 0;
+  if (targetTok === qTok) return 1.0;
+  if (targetTok.startsWith(qTok)) return qTok.length >= 2 ? 0.88 : 0.65;
+  if (targetTok.includes(qTok) && qTok.length >= 3) return 0.72;
+  if (qTok.startsWith(targetTok) && targetTok.length >= 3 && qTok.length - targetTok.length <= 2) return 0.7;
+
+  const maxDist = allowedTypoDistance(Math.max(qTok.length, targetTok.length));
+  if (maxDist > 0) {
+    const dist = damerauLevenshtein(qTok, targetTok, maxDist);
+    if (dist === 1) return 0.76;
+    if (dist === 2 && qTok.length >= 5) return 0.56;
+  }
+  return 0;
+}
+
+function fuzzyBestTokenScore(qTok: string, targetTokens: string[]): number {
+  let best = 0;
+  for (let i = 0; i < targetTokens.length; i += 1) {
+    const s = fuzzyTokenScore(qTok, targetTokens[i]);
+    if (s > best) best = s;
+    if (best === 1) break;
+  }
+  return best;
+}
+
+/**
+ * Scores a channel match across name, handle, description, and category (BN + EN)
+ * with whitespace-collapse ("twingnews" -> "TWING NEWS"), partial prefix, and typo tolerance.
+ */
+export function scoreChannelMatch(channel: Channel, rawQuery: string): number {
+  const q = normalizeUnicode(rawQuery).replace(/^@/, '');
+  if (!q || q.startsWith('#')) return 0;
+
+  const qCompact = compactText(q);
+  const qTokens = tokenizeUnicode(q);
+
+  const name = normalizeUnicode(channel.name);
+  const handle = normalizeUnicode(channel.handle).replace(/^@/, '');
+  const nameCompact = compactText(name);
+  const handleCompact = compactText(handle);
+  const desc = normalizeUnicode(channel.description);
+  const catEn = channel.category ? normalizeUnicode(getCategoryLabel(channel.category, 'en')) : '';
+  const catBn = channel.category ? normalizeUnicode(getCategoryLabel(channel.category, 'bn')) : '';
+
+  if (name === q || handle === q || (qCompact.length >= 3 && (nameCompact === qCompact || handleCompact === qCompact))) {
+    return 140;
+  }
+  if (name.startsWith(q) || handle.startsWith(q) || (qCompact.length >= 3 && (nameCompact.startsWith(qCompact) || handleCompact.startsWith(qCompact)))) {
+    return 110;
+  }
+  if (name.includes(q) || handle.includes(q) || (qCompact.length >= 3 && (nameCompact.includes(qCompact) || handleCompact.includes(qCompact)))) {
+    return 85;
   }
 
-  const hay = normalizeText(
+  // Compacted typo distance (handles "twingnwes", "twngnews", "twingnew")
+  if (qCompact.length >= 4 && nameCompact.length >= 4) {
+    const maxDist = Math.min(2, Math.max(1, Math.floor(Math.max(qCompact.length, nameCompact.length) / 5)));
+    const dName = damerauLevenshtein(qCompact, nameCompact, maxDist);
+    if (dName <= maxDist) {
+      return 92 - dName * 14;
+    }
+    if (handleCompact.length >= 4) {
+      const dHandle = damerauLevenshtein(qCompact, handleCompact, maxDist);
+      if (dHandle <= maxDist) {
+        return 86 - dHandle * 14;
+      }
+    }
+  }
+
+  // Token-level fuzzy match (handles "Twing Nwes", "Twng News", "Twing New")
+  const primaryTokens = [...tokenizeUnicode(name), ...tokenizeUnicode(handle)];
+  if (qTokens.length > 0 && primaryTokens.length > 0) {
+    let sum = 0;
+    let matched = 0;
+    for (const tok of qTokens) {
+      const s = fuzzyBestTokenScore(tok, primaryTokens);
+      if (s > 0) {
+        matched += 1;
+        sum += s;
+      }
+    }
+    if (matched === qTokens.length) {
+      return Math.round(45 + (sum / qTokens.length) * 48);
+    }
+    if (matched > 0 && qTokens.length >= 2 && matched / qTokens.length >= 0.5) {
+      const avg = sum / qTokens.length;
+      if (avg >= 0.42) return Math.round(28 + avg * 30);
+    }
+  }
+
+  if (desc.includes(q) || catEn.includes(q) || catBn.includes(q)) return 26;
+
+  // Fallback fuzzy check against description / category tokens
+  const secondaryTokens = [...tokenizeUnicode(desc), ...tokenizeUnicode(catEn), ...tokenizeUnicode(catBn)];
+  if (qTokens.length > 0 && secondaryTokens.length > 0) {
+    let matched = 0;
+    for (const tok of qTokens) {
+      if (tok.length >= 3 && fuzzyBestTokenScore(tok, secondaryTokens) >= 0.72) {
+        matched += 1;
+      }
+    }
+    if (matched === qTokens.length) return 20;
+  }
+
+  return 0;
+}
+
+/**
+ * Scores a video match across title, description, tags, channel name/handle,
+ * category (BN & EN), and location with fuzzy typo tolerance and partial matching.
+ */
+export function scoreVideoMatch(
+  video: VideoRecord,
+  rawQuery: string,
+  channelOverride?: { name?: string; handle?: string }
+): number {
+  const q = normalizeUnicode(rawQuery);
+  if (!q) return 1;
+
+  if (q.startsWith('#') && q.length > 1) {
+    const needle = q.slice(1);
+    const exactTag = video.tags.some((t) => normalizeUnicode(t).replace(/^#/, '') === needle);
+    if (exactTag) return 120;
+    const partialTag = video.tags.some((t) => {
+      const clean = normalizeUnicode(t).replace(/^#/, '');
+      return clean.includes(needle) || fuzzyTokenScore(needle, clean) >= 0.75;
+    });
+    if (partialTag) return 80;
+    return normalizeUnicode(`${video.title} ${video.description}`).includes(q) ? 55 : 0;
+  }
+
+  const chName = channelOverride?.name || video.channelName || '';
+  const chHandle = channelOverride?.handle || video.channelHandle || '';
+  const titleNorm = normalizeUnicode(video.title);
+  const titleCompact = compactText(titleNorm);
+  const qCompact = compactText(q);
+  const qTokens = tokenizeUnicode(q);
+
+  const hay = normalizeUnicode(
     [
       video.title,
       video.description,
-      video.channelName,
-      video.channelHandle || '',
+      chName,
+      chHandle,
       video.category,
       getCategoryLabel(video.category, 'en'),
       getCategoryLabel(video.category, 'bn'),
@@ -516,22 +697,71 @@ export function videoMatchesQuery(video: VideoRecord, rawQuery: string): boolean
     ].join(' ')
   );
 
-  if (hay.includes(q)) return true;
-  const tokens = q.split(' ').filter(Boolean);
-  return tokens.length > 1 && tokens.every((tok) => hay.includes(tok));
+  let score = 0;
+  if (titleNorm === q) score = 140;
+  else if (titleNorm.startsWith(q)) score = 115;
+  else if (titleNorm.includes(q)) score = 95;
+  else if (qCompact.length >= 4 && titleCompact.includes(qCompact)) score = 88;
+  else if (hay.includes(q)) score = 70;
+  else if (qCompact.length >= 4 && compactText(`${chName} ${chHandle}`).includes(qCompact)) score = 68;
+
+  if (score > 0) {
+    // Boost videos whose channel name also matches strongly
+    if (normalizeUnicode(chName).includes(q)) score += 12;
+    return score;
+  }
+
+  // Fuzzy token matching across video fields
+  const titleTokens = tokenizeUnicode(titleNorm);
+  const metaTokens = [
+    ...tokenizeUnicode(chName),
+    ...tokenizeUnicode(chHandle),
+    ...tokenizeUnicode(video.tags.join(' ')),
+    ...tokenizeUnicode(getCategoryLabel(video.category, 'en')),
+    ...tokenizeUnicode(getCategoryLabel(video.category, 'bn')),
+    ...tokenizeUnicode(video.location || ''),
+    ...tokenizeUnicode(video.description.slice(0, 400)),
+  ];
+  const allTokens = [...titleTokens, ...metaTokens];
+
+  if (qTokens.length === 0 || allTokens.length === 0) return 0;
+
+  let matchedCount = 0;
+  let weightedSum = 0;
+  for (const tok of qTokens) {
+    const tScore = fuzzyBestTokenScore(tok, titleTokens);
+    const mScore = tScore < 1 ? fuzzyBestTokenScore(tok, metaTokens) : 0;
+    const best = Math.max(tScore, mScore * 0.85);
+    if (best >= 0.56) {
+      matchedCount += 1;
+      weightedSum += best;
+    }
+  }
+
+  if (matchedCount === qTokens.length) {
+    return Math.round(35 + (weightedSum / qTokens.length) * 45);
+  }
+  if (qTokens.length >= 2 && matchedCount / qTokens.length >= 0.65) {
+    return Math.round(22 + (weightedSum / qTokens.length) * 28);
+  }
+  return 0;
+}
+
+/**
+ * Matches a video against a free-text query across title, description,
+ * channel name/handle, category (BN & EN), tags, and location.
+ * Supports multi-word matching, partial matching, Bengali/English, and typo tolerance.
+ */
+export function videoMatchesQuery(
+  video: VideoRecord,
+  rawQuery: string,
+  channelOverride?: { name?: string; handle?: string }
+): boolean {
+  return scoreVideoMatch(video, rawQuery, channelOverride) > 0;
 }
 
 export function channelMatchesQuery(channel: Channel, rawQuery: string): number {
-  const q = normalizeText(rawQuery);
-  if (!q || q.startsWith('#')) return 0;
-  const name = normalizeText(channel.name);
-  const handle = normalizeText(channel.handle);
-  const desc = normalizeText(channel.description);
-  if (name === q || handle === q || `@${handle}` === q) return 100;
-  if (name.startsWith(q) || handle.startsWith(q)) return 70;
-  if (name.includes(q) || handle.includes(q)) return 45;
-  if (desc.includes(q)) return 15;
-  return 0;
+  return scoreChannelMatch(channel, rawQuery);
 }
 
 export function locationMatchesFilter(videoLocation: string | undefined, filterLocation: string): boolean {

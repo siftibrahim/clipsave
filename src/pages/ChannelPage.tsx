@@ -52,6 +52,7 @@ import { NotificationCenter } from '../components/NotificationCenter';
 import { VerificationGate } from '../components/VerificationGate';
 import { VideoCard } from '../components/VideoCard';
 import { mapChannelDoc, mapVideoDoc, tsToMs, useApp } from '../context/AppContext';
+import { VIDEO_CATEGORIES } from '../lib/categories';
 import { BOOTSTRAPPED_ADMIN_EMAIL, db } from '../lib/firebase';
 import { formatCompactNumber, formatRelativeTime } from '../lib/format';
 import { compressImageForUpload } from '../lib/imageCompress';
@@ -63,7 +64,7 @@ import {
   type ChannelApplicationDocType,
   type ChannelApplicationItem,
 } from '../lib/adminApi';
-import type { Channel, CommunityPost, NotifyMode, VideoRecord } from '../types/media';
+import type { Channel, CommunityPost, NotifyMode, VideoCategory, VideoRecord } from '../types/media';
 
 interface ChannelPageProps {
   channelUid: string;
@@ -119,6 +120,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
   const [editName, setEditName] = useState('');
   const [editHandle, setEditHandle] = useState('');
   const [editBio, setEditBio] = useState('');
+  const [editCategory, setEditCategory] = useState<VideoCategory | ''>('');
   const [creatingChannel, setCreatingChannel] = useState(false);
   const [channelApp, setChannelApp] = useState<ChannelApplicationItem | null>(null);
   const [appLoading, setAppLoading] = useState(false);
@@ -265,7 +267,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
         // Always merge server verified status when Firestore record is missing, blocked, or unverified (including for the owner!)
         if (!resolvedChannel || !resolvedChannel.verified) {
           try {
-            const resp = await fetch(`/api/public/channels/${encodeURIComponent(channelUid)}`);
+            const resp = await fetch(`/api/public/channels/${encodeURIComponent(channelUid)}?t=${Date.now()}`, {
+              cache: 'no-store',
+            });
             if (resp.ok) {
               const data = (await resp.json()) as { channel?: Record<string, unknown> };
               if (data.channel) {
@@ -273,6 +277,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
                 if (resolvedChannel) {
                   resolvedChannel = {
                     ...resolvedChannel,
+                    category: resolvedChannel.category || (c.category ? (String(c.category) as VideoCategory) : undefined),
                     verified: Boolean(resolvedChannel.verified || c.verified),
                     ownerVerified: Boolean(c.ownerVerified || c.verified || resolvedChannel.verified),
                     accountType: 'channel_owner',
@@ -283,6 +288,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
                     name: String(c.name || 'Channel'),
                     handle: String(c.handle || ''),
                     description: String(c.description || ''),
+                    category: c.category ? (String(c.category) as VideoCategory) : undefined,
                     avatarUrl: c.avatarUrl ? String(c.avatarUrl) : undefined,
                     bannerUrl: c.bannerUrl ? String(c.bannerUrl) : undefined,
                     subscribersCount: Number(c.subscribersCount || 0),
@@ -349,6 +355,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
           setEditName(resolvedChannel.name);
           setEditHandle(resolvedChannel.handle);
           setEditBio(resolvedChannel.description);
+          setEditCategory(resolvedChannel.category || '');
         } else {
           setChannel(null);
         }
@@ -424,8 +431,23 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
     e.preventDefault();
     const cleanName = editName.trim();
     const cleanHandle = editHandle.trim();
-    await updateMyChannel({ name: cleanName, handle: cleanHandle, description: editBio });
-    setChannel((prev) => (prev ? { ...prev, name: cleanName || prev.name, handle: cleanHandle || prev.handle, description: editBio } : prev));
+    await updateMyChannel({
+      name: cleanName,
+      handle: cleanHandle,
+      description: editBio,
+      category: editCategory || undefined,
+    });
+    setChannel((prev) =>
+      prev
+        ? {
+            ...prev,
+            name: cleanName || prev.name,
+            handle: cleanHandle || prev.handle,
+            description: editBio,
+            category: editCategory || undefined,
+          }
+        : prev
+    );
     setChannelVideos((prev) =>
       prev.map((v) =>
         v.ownerUid === channelUid
@@ -1238,7 +1260,11 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
               <span className="truncate">@{channel.handle}</span>
               <span className="inline-flex items-center gap-1 tabular-nums text-neutral-600 dark:text-neutral-400">
                 <Users className="w-3.5 h-3.5" />
-                {formatCompactNumber(Math.max(channel.subscribersCount, serverSubCount))}
+                {formatCompactNumber(
+                  channel.source === 'server_directory'
+                    ? serverSubCount || channel.subscribersCount
+                    : Math.max(0, channel.subscribersCount)
+                )}
               </span>
               <span className="inline-flex items-center gap-1 tabular-nums text-neutral-600 dark:text-neutral-400">
                 <PlaySquare className="w-3.5 h-3.5" />
@@ -1381,6 +1407,19 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
             <input value={editName} onChange={(e) => setEditName(e.target.value)} required placeholder={tr('channelName')} className="w-full h-10 px-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm outline-none focus:ring-2 focus:ring-rose-500" />
             <input value={editHandle} onChange={(e) => setEditHandle(e.target.value)} required placeholder={tr('channelHandle')} className="w-full h-10 px-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm outline-none focus:ring-2 focus:ring-rose-500" />
             <textarea value={editBio} onChange={(e) => setEditBio(e.target.value)} rows={3} placeholder={tr('channelBio')} className="w-full p-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm resize-none outline-none focus:ring-2 focus:ring-rose-500" />
+            <select
+              value={editCategory}
+              onChange={(e) => setEditCategory(e.target.value as VideoCategory | '')}
+              className="w-full h-10 px-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm outline-none focus:ring-2 focus:ring-rose-500"
+              aria-label={lang === 'bn' ? 'চ্যানেলের ক্যাটাগরি' : 'Channel category'}
+            >
+              <option value="">{lang === 'bn' ? 'চ্যানেলের ক্যাটাগরি নির্বাচন করুন' : 'Select channel category'}</option>
+              {VIDEO_CATEGORIES.map((c) => (
+                <option key={c.slug} value={c.slug}>
+                  {lang === 'bn' ? c.nameBn : c.nameEn}
+                </option>
+              ))}
+            </select>
             <div className="flex items-center justify-between gap-2">
               <button
                 type="button"

@@ -75,6 +75,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
     browserNotifEnabled,
     requestBrowserNotifications,
     videos,
+    resolveChannelMeta,
   } = useApp();
   const [filter, setFilter] = useState<NotifFilter>('all');
   const isBn = lang === 'bn';
@@ -222,8 +223,14 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
               const videoId = extractVideoIdFromLink(n.link);
               const linkedVideo = videoId ? videoMap.get(videoId) : undefined;
               const { Icon, cls } = getTypeBadge(n.type);
-              const avatarUrl = linkedVideo?.channelAvatar || '';
-              const avatarLetter = (linkedVideo?.channelName || n.title || 'T').trim().charAt(0).toUpperCase();
+              const liveMeta = linkedVideo
+                ? resolveChannelMeta(linkedVideo.ownerUid, {
+                    name: linkedVideo.channelName,
+                    avatarUrl: linkedVideo.channelAvatar,
+                  })
+                : null;
+              const avatarUrl = liveMeta?.avatarUrl || linkedVideo?.channelAvatar || '';
+              const avatarLetter = (liveMeta?.name || linkedVideo?.channelName || n.title || 'T').trim().charAt(0).toUpperCase();
 
               return (
                 <div

@@ -38,6 +38,12 @@ import {
 } from 'firebase/firestore';
 import { NotificationCenter } from '../components/NotificationCenter';
 import { useApp } from '../context/AppContext';
+import {
+  canCountViewForViewer,
+  markViewCountedForViewer,
+  recordCommentPosted,
+  validateCommentSubmission,
+} from '../lib/commentSpam';
 import { db } from '../lib/firebase';
 import { formatCompactNumber } from '../lib/format';
 import { fetchServerComments, postServerComment } from '../lib/socialApi';
@@ -76,6 +82,7 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
     isSaved,
     toggleSave,
     isChannelVerified,
+    resolveChannelMeta,
     getViralScore,
     markAnnouncementSeen,
     patchVideoCounts,
@@ -237,27 +244,37 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
   }, [goNext, goPrev]);
 
   const shortReactBusyRef = useRef(false);
+  const countedShortIdsRef = useRef<Set<string>>(new Set());
 
-  // Real-time 3-second view counter for active Short (counts every visit watched >= 3s)
+  // Real-time 3-second view counter with 30-min viewer dedupe (no pause/resume or refresh inflation)
   useEffect(() => {
     if (!current || paused) return;
     if (current.visibility !== 'public' && current.visibility !== 'unlisted') return;
     const targetVideoId = current.videoId;
+    if (countedShortIdsRef.current.has(targetVideoId)) return;
+    if (!canCountViewForViewer(targetVideoId, user?.uid)) {
+      countedShortIdsRef.current.add(targetVideoId);
+      return;
+    }
     const currentViews = current.views || 0;
     const minMs = current.durationSec > 0 && current.durationSec < 6 ? Math.max(1000, current.durationSec * 500) : 3000;
     const timer = window.setTimeout(() => {
+      if (countedShortIdsRef.current.has(targetVideoId)) return;
+      countedShortIdsRef.current.add(targetVideoId);
+      markViewCountedForViewer(targetVideoId, user?.uid);
       patchVideoCounts(targetVideoId, { views: currentViews + 1 });
       updateDoc(doc(db, 'videos', targetVideoId), {
         views: increment(1),
         updatedAt: serverTimestamp(),
       }).catch((err) => {
         console.warn('Short view count update failed:', targetVideoId, err);
+        countedShortIdsRef.current.delete(targetVideoId);
         patchVideoCounts(targetVideoId, { views: currentViews });
       });
     }, minMs);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeIdx, current?.videoId, paused]);
+  }, [activeIdx, current?.videoId, paused, user?.uid]);
 
   useEffect(() => {
     if (!current || !user) return;
@@ -432,8 +449,17 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
       notify(isBn ? 'কমেন্ট করার আগে ইমেইল ভেরিফাই করুন।' : 'Please verify your email before posting a comment.', 'info');
       return;
     }
-    const text = commentText.trim().slice(0, 1000);
-    if (!text) return;
+    const check = validateCommentSubmission({
+      videoId: current.videoId,
+      userUid: user.uid,
+      text: commentText,
+      lang,
+    });
+    if (!check.ok) {
+      notify(check.error, 'info');
+      return;
+    }
+    const text = check.cleanText;
     setPostingComment(true);
     try {
       const commentId = `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -455,6 +481,8 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
         updatedAt: serverTimestamp(),
       });
 
+      recordCommentPosted(current.videoId, user.uid, text);
+
       const saved: VideoComment = {
         commentId,
         videoId: current.videoId,
@@ -469,9 +497,11 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
       };
       fsCommentsRef.current = [saved, ...fsCommentsRef.current.filter((c) => c.commentId !== commentId)];
       setComments((prev) => [saved, ...prev.filter((c) => c.commentId !== commentId)]);
+      const nextCommentsCount = (current.commentsCount || 0) + 1;
+      patchVideoCounts(current.videoId, { commentsCount: nextCommentsCount });
       setCommentDeltaMap((prev) => ({
         ...prev,
-        [current.videoId]: (prev[current.videoId] || 0) + 1,
+        [current.videoId]: 0,
       }));
       setCommentText('');
 
@@ -577,6 +607,15 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
   const liked = current ? reactionMap[current.videoId] === 'like' : false;
   const disliked = current ? reactionMap[current.videoId] === 'dislike' : false;
   const subbed = current ? isSubscribed(current.ownerUid) : false;
+  const currentChannelMeta = current
+    ? resolveChannelMeta(current.ownerUid, {
+        name: current.channelName,
+        handle: current.channelHandle,
+        avatarUrl: current.channelAvatar,
+      })
+    : null;
+  const currentCreatorName = currentChannelMeta?.name || current?.channelName || 'Creator';
+  const currentCreatorAvatar = currentChannelMeta?.avatarUrl || current?.channelAvatar || '';
   const iconShadow = 'drop-shadow-[0_1.5px_4px_rgba(0,0,0,0.75)]';
 
   return (
@@ -892,18 +931,18 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
                   e.stopPropagation();
                   onNavigate(`/channel/${encodeURIComponent(current.ownerUid)}`);
                 }}
-                aria-label={current.channelName}
+                aria-label={currentCreatorName}
                 className="w-9 h-9 rounded-lg overflow-hidden border-[1.5px] border-white/85 shadow-lg bg-rose-600 text-white font-bold text-xs flex items-center justify-center active:scale-95 transition cursor-pointer"
               >
-                {current.channelAvatar || current.thumbnailUrl ? (
+                {currentCreatorAvatar || current.thumbnailUrl ? (
                   <img
-                    src={current.channelAvatar || current.thumbnailUrl}
-                    alt={current.channelName}
+                    src={currentCreatorAvatar || current.thumbnailUrl}
+                    alt={currentCreatorName}
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover"
                   />
                 ) : (
-                  current.channelName.charAt(0).toUpperCase()
+                  currentCreatorName.charAt(0).toUpperCase()
                 )}
               </button>
             </div>
@@ -916,15 +955,15 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
                   onClick={() => onNavigate(`/channel/${encodeURIComponent(current.ownerUid)}`)}
                   className="w-9 h-9 rounded-full overflow-hidden ring-1 ring-white/40 bg-rose-600 text-white font-bold text-sm flex items-center justify-center shrink-0 cursor-pointer"
                 >
-                  {current.channelAvatar ? (
+                  {currentCreatorAvatar ? (
                     <img
-                      src={current.channelAvatar}
-                      alt={current.channelName}
+                      src={currentCreatorAvatar}
+                      alt={currentCreatorName}
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
                     />
                   ) : (
-                    current.channelName.charAt(0).toUpperCase()
+                    currentCreatorName.charAt(0).toUpperCase()
                   )}
                 </button>
 
@@ -933,7 +972,7 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
                   onClick={() => onNavigate(`/channel/${encodeURIComponent(current.ownerUid)}`)}
                   className={`font-bold text-[14px] text-white hover:underline cursor-pointer inline-flex items-center gap-1 min-w-0 truncate ${iconShadow}`}
                 >
-                  <span className="truncate">@{current.channelName}</span>
+                  <span className="truncate">@{currentCreatorName}</span>
                   {isChannelVerified(current.ownerUid) && <BadgeCheck className="w-4 h-4 text-sky-400 shrink-0" />}
                 </button>
 
@@ -943,8 +982,8 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
                     onClick={() =>
                       void toggleSubscribe({
                         uid: current.ownerUid,
-                        name: current.channelName,
-                        avatarUrl: current.channelAvatar,
+                        name: currentCreatorName,
+                        avatarUrl: currentCreatorAvatar || undefined,
                       })
                     }
                     className={`shrink-0 whitespace-nowrap h-8 px-3.5 rounded-full text-xs font-semibold cursor-pointer transition ${
@@ -1078,21 +1117,26 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
                 {comments.length === 0 ? (
                   <p className="text-xs text-neutral-400 text-center py-6">{tr('noComments')}</p>
                 ) : (
-                  comments.map((c) => (
+                  comments.map((c) => {
+                    const cMeta = resolveChannelMeta(c.authorUid, { name: c.authorName, avatarUrl: c.authorAvatar });
+                    const cName = cMeta.name || c.authorName;
+                    const cAvatar = cMeta.avatarUrl || c.authorAvatar || '';
+                    return (
                     <div key={c.commentId} className="flex items-start gap-2.5">
                       <div className="w-7 h-7 rounded-full overflow-hidden bg-neutral-700 text-white text-xs font-bold flex items-center justify-center shrink-0">
-                        {c.authorAvatar ? (
-                          <img src={c.authorAvatar} alt={c.authorName} className="w-full h-full object-cover" />
+                        {cAvatar ? (
+                          <img src={cAvatar} alt={cName} className="w-full h-full object-cover" />
                         ) : (
-                          c.authorName.charAt(0).toUpperCase()
+                          cName.charAt(0).toUpperCase()
                         )}
                       </div>
                       <div className="min-w-0 flex-1 space-y-0.5">
-                        <p className="text-xs font-semibold text-neutral-300 truncate">{c.authorName}</p>
+                        <p className="text-xs font-semibold text-neutral-300 truncate">{cName}</p>
                         <p className="text-sm text-white whitespace-pre-wrap break-words">{c.text}</p>
                       </div>
                     </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
               <form

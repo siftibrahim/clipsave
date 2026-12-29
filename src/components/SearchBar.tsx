@@ -13,7 +13,6 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
-  channelMatchesQuery,
   clearSearchHistory,
   getAutoFilterSuggestions,
   getLocationSuggestions,
@@ -22,7 +21,8 @@ import {
   normalizeText,
   rememberSearchQuery,
   removeSearchHistoryItem,
-  videoMatchesQuery,
+  scoreChannelMatch,
+  scoreVideoMatch,
 } from '../lib/searchSuggestions';
 import type { Channel } from '../types/media';
 
@@ -58,14 +58,16 @@ export const SearchBar: React.FC<SearchBarProps> = ({
   const [history, setHistory] = useState<string[]>(() => getSearchHistory());
   const [publicChannels, setPublicChannels] = useState<Channel[]>([]);
   const [brokenThumbs, setBrokenThumbs] = useState<Record<string, boolean>>({});
-  const fetchedChannelsRef = useRef(false);
+  const lastChannelFetchRef = useRef(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (!open || fetchedChannelsRef.current) return;
-    fetchedChannelsRef.current = true;
-    fetch('/api/public/channels')
+    if (!open) return;
+    const now = Date.now();
+    if (now - lastChannelFetchRef.current < 15_000) return;
+    lastChannelFetchRef.current = now;
+    fetch(`/api/public/channels?t=${now}`, { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { channels?: Record<string, unknown>[] } | null) => {
         if (!data || !Array.isArray(data.channels)) return;
@@ -76,6 +78,7 @@ export const SearchBar: React.FC<SearchBarProps> = ({
               name: String(raw.name || 'Channel'),
               handle: String(raw.handle || ''),
               description: String(raw.description || ''),
+              category: raw.category ? (String(raw.category) as Channel['category']) : undefined,
               avatarUrl: raw.avatarUrl ? String(raw.avatarUrl) : undefined,
               subscribersCount: Number(raw.subscribersCount || 0),
               videosCount: Number(raw.videosCount || 0),
@@ -90,22 +93,35 @@ export const SearchBar: React.FC<SearchBarProps> = ({
   const searchableChannels = useMemo<Channel[]>(() => {
     const merged = new Map<string, Channel>();
     publicChannels.forEach((c) => {
-      const meta = resolveChannelMeta(c.uid, { name: c.name, handle: c.handle, avatarUrl: c.avatarUrl });
+      const meta = resolveChannelMeta(c.uid, {
+        name: c.name,
+        handle: c.handle,
+        avatarUrl: c.avatarUrl,
+        description: c.description,
+        category: c.category,
+      });
       merged.set(c.uid, {
         ...c,
         name: meta.name || c.name,
         handle: meta.handle || c.handle,
-        avatarUrl: meta.avatarUrl || c.avatarUrl,
+        avatarUrl: meta.avatarUrl || undefined,
+        description: meta.description || c.description,
+        category: (meta.category || c.category || undefined) as Channel['category'],
       });
     });
     videos.forEach((v) => {
       if (!v.ownerUid || merged.has(v.ownerUid)) return;
-      const meta = resolveChannelMeta(v.ownerUid, { name: v.channelName, handle: v.channelHandle, avatarUrl: v.channelAvatar });
+      const meta = resolveChannelMeta(v.ownerUid, {
+        name: v.channelName,
+        handle: v.channelHandle,
+        avatarUrl: v.channelAvatar,
+      });
       merged.set(v.ownerUid, {
         uid: v.ownerUid,
         name: meta.name || 'Channel',
         handle: meta.handle || '',
-        description: '',
+        description: meta.description || '',
+        category: (meta.category || undefined) as Channel['category'],
         avatarUrl: meta.avatarUrl || undefined,
         subscribersCount: 0,
         videosCount: 0,
@@ -165,19 +181,36 @@ export const SearchBar: React.FC<SearchBarProps> = ({
   const matchedChannels = useMemo(() => {
     if (!q || q.startsWith('#')) return [];
     return searchableChannels
-      .map((ch) => ({ ch, score: channelMatchesQuery(ch, q) }))
+      .map((ch) => ({ ch, score: scoreChannelMatch(ch, q) }))
       .filter((item) => item.score > 0)
       .sort((a, b) => b.score - a.score || b.ch.subscribersCount - a.ch.subscribersCount)
-      .slice(0, 3)
+      .slice(0, 4)
       .map((item) => item.ch);
   }, [q, searchableChannels]);
 
   const matchedVideos = useMemo(() => {
     if (!q) return [];
     return videos
-      .filter((v) => videoMatchesQuery(v, q))
-      .slice(0, 4);
-  }, [q, videos]);
+      .map((v) => {
+        const meta = resolveChannelMeta(v.ownerUid, {
+          name: v.channelName,
+          handle: v.channelHandle,
+          avatarUrl: v.channelAvatar,
+        });
+        return {
+          v: {
+            ...v,
+            channelName: meta.name || v.channelName,
+            channelHandle: meta.handle || v.channelHandle,
+          },
+          score: scoreVideoMatch(v, q, { name: meta.name, handle: meta.handle }),
+        };
+      })
+      .filter((item) => item.score > 0)
+      .sort((a, b) => b.score - a.score || b.v.views - a.v.views)
+      .slice(0, 5)
+      .map((item) => item.v);
+  }, [q, resolveChannelMeta, videos]);
 
   const filteredHistory = useMemo(() => {
     if (!q) return history.slice(0, 6);

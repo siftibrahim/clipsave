@@ -3002,8 +3002,9 @@ async function startServer() {
     const wantsDownload = req.query.download === '1';
 
     if (entry.storage === 'r2' && entry.objectKey) {
-      if (!wantsDownload && entry.publicUrl && /^https?:\/\//i.test(entry.publicUrl)) {
-        res.redirect(302, entry.publicUrl);
+      const resolvedPublicUrl = (R2_CONFIGURED ? r2Storage.getPublicUrl(entry.objectKey) : null) || entry.publicUrl;
+      if (!wantsDownload && resolvedPublicUrl && /^https?:\/\//i.test(resolvedPublicUrl)) {
+        res.redirect(302, resolvedPublicUrl);
         return;
       }
       if (!R2_CONFIGURED) {

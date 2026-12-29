@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { formatDuration } from '../lib/format';
+import { applyPlaylistSeo } from '../lib/seo';
 import type { Playlist } from '../types/media';
 
 interface PlaylistsPageProps {
@@ -43,6 +44,12 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({ playlistId, onNavi
     () => (playlistId ? playlists.find((p) => p.playlistId === playlistId) || null : null),
     [playlistId, playlists]
   );
+
+  useEffect(() => {
+    if (playlistId && activePlaylist) {
+      applyPlaylistSeo(activePlaylist);
+    }
+  }, [activePlaylist, playlistId]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();

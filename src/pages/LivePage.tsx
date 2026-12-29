@@ -49,6 +49,7 @@ import { auth, db } from '../lib/firebase';
 import { formatRelativeTime, formatViews } from '../lib/format';
 import { fetchServerLiveChat, postServerLiveChat, deleteServerLiveChat } from '../lib/socialApi';
 import { uploadMediaFile } from '../lib/storage';
+import { applyLiveSeo } from '../lib/seo';
 import type { LiveChatMessage, LiveStream } from '../types/media';
 
 interface LivePageProps {
@@ -114,6 +115,12 @@ export const LivePage: React.FC<LivePageProps> = ({ streamId, onNavigate }) => {
   const [activeStream, setActiveStream] = useState<LiveStream | null>(() =>
     streamId ? liveStreams.find((s) => s.streamId === streamId) || null : null
   );
+
+  useEffect(() => {
+    if (streamId && activeStream) {
+      applyLiveSeo(activeStream);
+    }
+  }, [activeStream, streamId]);
   const [loadingRoom, setLoadingRoom] = useState(Boolean(streamId));
   const [chat, setChat] = useState<LiveChatMessage[]>([]);
   const [hostMsgIds, setHostMsgIds] = useState<Set<string>>(() => new Set());

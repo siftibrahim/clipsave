@@ -244,7 +244,7 @@ const DEFAULT_SETTINGS: SiteSettingsItem = {
   monetizationEnabled: true,
   newChannelsEnabled: true,
   publicSharingEnabled: true,
-  youtubeEmbedsEnabled: true,
+  youtubeEmbedsEnabled: false,
   temporaryShutdown: false,
   emergencyLockdown: false,
 };
@@ -698,13 +698,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Keep browser tab title, meta description, and favicon synced live with Super Admin settings
   useEffect(() => {
-    const title = (settings.seoTitle || settings.siteName || 'TWING BOX').trim();
-    if (title && document.title !== title) {
-      document.title = title;
-    }
-    if (settings.seoDescription) {
-      const meta = document.querySelector('meta[name="description"]');
-      if (meta) meta.setAttribute('content', settings.seoDescription);
+    if (window.location.pathname === '/') {
+      const title = (settings.seoTitle || settings.siteName || 'TWING BOX').trim();
+      if (title && document.title !== title) {
+        document.title = title;
+      }
+      if (settings.seoDescription) {
+        const meta = document.querySelector('meta[name="description"]');
+        if (meta) meta.setAttribute('content', settings.seoDescription);
+      }
     }
     if (settings.faviconUrl) {
       let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
@@ -3025,9 +3027,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateMyChannel,
         settings,
         updateSettings,
-        videos: settings.youtubeEmbedsEnabled === false
-          ? enrichedVideos.filter((v) => !isYouTubeEmbedVideo(v))
-          : enrichedVideos,
+        videos: settings.youtubeEmbedsEnabled === true
+          ? enrichedVideos
+          : enrichedVideos.filter((v) => !isYouTubeEmbedVideo(v)),
         allVideos: enrichedVideos,
         videosLoading,
         refreshVideos,

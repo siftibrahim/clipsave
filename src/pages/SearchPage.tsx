@@ -35,7 +35,6 @@ import {
   isYouTubeEmbedVideo,
   searchYouTubeApiVideos,
 } from '../lib/youtube';
-import { getStarterPackVideoRecords } from '../lib/youtubeStarterPack';
 import type { Channel, VideoCategory, VideoRecord } from '../types/media';
 
 interface SearchPageProps {
@@ -398,7 +397,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     videos,
   ]);
 
-  const embedsEnabled = settings.youtubeEmbedsEnabled !== false;
+  const embedsEnabled = settings.youtubeEmbedsEnabled === true;
 
   // Fetch unlimited live embed videos from server proxy when switch is ON
   useEffect(() => {
@@ -471,19 +470,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
 
   const combinedVideos = useMemo(() => {
     if (!embedsEnabled) return matchedVideos;
-    const effectiveQ = queryText.trim() || (cleanTagFilter ? cleanTagFilter : '');
-    const starterExtras =
-      liveApiVideos.length === 0 &&
-      hasAnyFilterOrQuery &&
-      typeFilter !== 'channels' &&
-      typeFilter !== 'shorts' &&
-      !cleanLocFilter &&
-      dateFilter === 'any' &&
-      durationFilter === 'any'
-        ? getStarterPackVideoRecords(categoryFilter, effectiveQ)
-        : [];
-    const candidateExtras = liveApiVideos.length > 0 ? liveApiVideos : starterExtras;
-    if (candidateExtras.length === 0) return matchedVideos;
+    if (liveApiVideos.length === 0) return matchedVideos;
     const existingYtIds = new Set<string>();
     for (const v of videos) {
       if (v.externalVideoId) existingYtIds.add(v.externalVideoId);
@@ -491,20 +478,12 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     for (const v of matchedVideos) {
       if (v.externalVideoId) existingYtIds.add(v.externalVideoId);
     }
-    const extra = candidateExtras.filter((v) => !v.externalVideoId || !existingYtIds.has(v.externalVideoId));
+    const extra = liveApiVideos.filter((v) => !v.externalVideoId || !existingYtIds.has(v.externalVideoId));
     return [...matchedVideos, ...extra];
   }, [
-    categoryFilter,
-    cleanLocFilter,
-    cleanTagFilter,
-    dateFilter,
-    durationFilter,
     embedsEnabled,
-    hasAnyFilterOrQuery,
     liveApiVideos,
     matchedVideos,
-    queryText,
-    typeFilter,
     videos,
   ]);
 

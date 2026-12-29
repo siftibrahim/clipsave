@@ -1088,7 +1088,7 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
               {...commonProps}
               videos={mergedVideos}
               reports={reports}
-              youtubeEmbedsEnabled={settings.youtubeEmbedsEnabled !== false}
+              youtubeEmbedsEnabled={settings.youtubeEmbedsEnabled === true}
               onToggleYoutubeEmbeds={(next) => {
                 void updateSettings({ youtubeEmbedsEnabled: next });
                 if (adminToken || isFirebaseAdmin) {

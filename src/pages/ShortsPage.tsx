@@ -48,6 +48,7 @@ import { db } from '../lib/firebase';
 import { formatCompactNumber } from '../lib/format';
 import { fetchServerComments, postServerComment } from '../lib/socialApi';
 import { fetchVideoTrustStats } from '../lib/trustApi';
+import { applyVideoSeo } from '../lib/seo';
 import { getVideoFilterClass } from '../lib/videoFilters';
 import { trackViralEvent } from '../lib/viralApi';
 import { getVideoYouTubeId, getYouTubeEmbedUrl, isYouTubeEmbedVideo } from '../lib/youtube';
@@ -137,6 +138,12 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
 
   const current = shorts[activeIdx];
   const isBn = lang === 'bn';
+
+  useEffect(() => {
+    if (current && (initialId || activeIdx > 0)) {
+      applyVideoSeo(current, true);
+    }
+  }, [activeIdx, current, initialId]);
 
   const clearHideTimer = useCallback(() => {
     if (hideTimerRef.current !== null) {

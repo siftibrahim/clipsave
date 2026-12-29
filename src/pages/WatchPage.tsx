@@ -56,6 +56,7 @@ import {
   toggleServerCommentLike,
 } from '../lib/socialApi';
 import { fetchVideoTrustStats, reportViewProgress } from '../lib/trustApi';
+import { applyVideoSeo } from '../lib/seo';
 import { trackViralEvent } from '../lib/viralApi';
 import {
   extractLiveYouTubeId,
@@ -67,10 +68,6 @@ import {
   isYouTubeEmbedVideo,
   searchYouTubeApiVideos,
 } from '../lib/youtube';
-import {
-  findStarterPackVideoByYtId,
-  getStarterPackVideoRecords,
-} from '../lib/youtubeStarterPack';
 import type { Channel, NotifyMode, VideoComment, VideoRecord } from '../types/media';
 
 interface WatchPageProps {
@@ -153,6 +150,12 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   useEffect(() => {
     activeWatchRef.current = null;
   }, [videoId, activeWatchRef]);
+
+  useEffect(() => {
+    if (video) {
+      applyVideoSeo(video, Boolean(video.isShort));
+    }
+  }, [video]);
 
   const mergeComments = () => {
     const map = new Map<string, VideoComment>();
@@ -248,12 +251,20 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     viewVisitIdRef.current += 1;
     window.scrollTo({ top: 0, behavior: 'auto' });
 
-    // Live API embed video: skip Firestore listeners/writes so playback is instant with zero errors
+    // Live API embed video: blocked unless explicitly enabled
     if (isLiveYouTubeVideoId(videoId)) {
-      const ytId = extractLiveYouTubeId(videoId);
       setComments([]);
       fsCommentsRef.current = [];
       srvCommentsRef.current = [];
+      setLiveRelated([]);
+      if (settings.youtubeEmbedsEnabled !== true) {
+        setVideo(null);
+        setLoading(false);
+        return () => {
+          active = false;
+        };
+      }
+      const ytId = extractLiveYouTubeId(videoId);
       if (!ytId) {
         setVideo(null);
         setLoading(false);
@@ -261,55 +272,19 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
           active = false;
         };
       }
-      const starterHit = findStarterPackVideoByYtId(ytId);
-      if (starterHit) {
-        setVideo(starterHit);
-        setLoading(false);
-        const sameCat = getStarterPackVideoRecords(starterHit.category).filter(
-          (x) => x.externalVideoId !== ytId
-        );
-        const otherCat = getStarterPackVideoRecords('all').filter(
-          (x) => x.externalVideoId !== ytId && x.category !== starterHit.category
-        );
-        setLiveRelated([...sameCat, ...otherCat].slice(0, 12));
-      } else {
-        setLoading(true);
-      }
+      setLoading(true);
       void fetchYouTubeApiVideo(ytId).then((loaded) => {
         if (!active) return;
-        const resolved = loaded
-          ? {
-              ...starterHit,
-              ...loaded,
-              title: loaded.title || starterHit?.title || `Video ${ytId}`,
-              description: loaded.description || starterHit?.description || '',
-              category:
-                loaded.category === 'entertainment' && starterHit?.category
-                  ? starterHit.category
-                  : loaded.category,
-            }
-          : starterHit;
-        setVideo(resolved);
+        setVideo(loaded);
         setLoading(false);
-        if (resolved && settings.youtubeEmbedsEnabled !== false) {
+        if (loaded) {
           void searchYouTubeApiVideos({
-            q: resolved.title.split(/\s+/).slice(0, 4).join(' '),
-            category: resolved.category,
+            q: loaded.title.split(/\s+/).slice(0, 4).join(' '),
+            category: loaded.category,
             maxResults: 10,
           }).then((rel) => {
             if (!active) return;
-            const liveItems = rel.videos.filter((x) => x.externalVideoId !== ytId);
-            if (liveItems.length > 0) {
-              setLiveRelated(liveItems);
-            } else if (!starterHit) {
-              const sameCat = getStarterPackVideoRecords(resolved.category).filter(
-                (x) => x.externalVideoId !== ytId
-              );
-              const otherCat = getStarterPackVideoRecords('all').filter(
-                (x) => x.externalVideoId !== ytId && x.category !== resolved.category
-              );
-              setLiveRelated([...sameCat, ...otherCat].slice(0, 12));
-            }
+            setLiveRelated(rel.videos.filter((x) => x.externalVideoId !== ytId));
           });
         }
       });
@@ -932,7 +907,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   const isEmbedVideo = isYouTubeEmbedVideo(video);
   const embedYtId = isEmbedVideo ? getVideoYouTubeId(video) : null;
   const embedSrc = embedYtId ? getYouTubeEmbedUrl(embedYtId) : '';
-  if (isEmbedVideo && settings.youtubeEmbedsEnabled === false && !isAdmin) {
+  if (isEmbedVideo && settings.youtubeEmbedsEnabled !== true && !isAdmin) {
     return (
       <div className="py-24 text-center space-y-4">
         <p className="text-neutral-500">{tr('videoNotFound')}</p>

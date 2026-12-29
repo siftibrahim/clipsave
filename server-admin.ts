@@ -689,7 +689,7 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
       monetizationEnabled: true,
       newChannelsEnabled: true,
       publicSharingEnabled: true,
-      youtubeEmbedsEnabled: true,
+      youtubeEmbedsEnabled: false,
       maintenanceMode: false,
       temporaryShutdown: false,
       emergencyLockdown: false,

@@ -18,6 +18,7 @@ import { StudioPage } from './pages/StudioPage';
 import { SubscriptionsPage } from './pages/SubscriptionsPage';
 import { UploadPage } from './pages/UploadPage';
 import { WatchPage } from './pages/WatchPage';
+import { applyPageSeo } from './lib/seo';
 import type { VideoRecord } from './types/media';
 
 function parseLocation() {
@@ -109,6 +110,66 @@ function TwingBoxRouter() {
     !loc.pathname.startsWith('/admin') &&
     !loc.pathname.startsWith('/studio') &&
     !loc.pathname.startsWith('/upload');
+
+  useEffect(() => {
+    const p = loc.pathname || '/';
+    const siteName = (settings.siteName || 'TWING BOX').trim();
+    if (p.startsWith('/watch/') || p.startsWith('/channel/') || p.startsWith('/live/') || p.startsWith('/playlist/')) {
+      return;
+    }
+    if (p === '/shorts' || p.startsWith('/shorts/')) {
+      const id = new URLSearchParams(loc.search).get('id');
+      if (id) return;
+      applyPageSeo({
+        title: `Shorts – Quick Vertical Videos | ${siteName}`,
+        description: `Swipe through trending short videos, entertainment clips, music, and creator highlights on ${siteName} Shorts.`,
+        path: '/shorts',
+      });
+    } else if (p === '/live') {
+      applyPageSeo({
+        title: `Live Streams & Broadcasts | ${siteName}`,
+        description: `Watch live video streams, join real-time chat, and discover upcoming creator broadcasts on ${siteName}.`,
+        path: '/live',
+      });
+    } else if (p === '/playlists') {
+      applyPageSeo({
+        title: `Playlists & Collections | ${siteName}`,
+        description: `Browse curated public video playlists and collections created on ${siteName}.`,
+        path: '/playlists',
+      });
+    } else if (p.startsWith('/search')) {
+      const q = (new URLSearchParams(loc.search).get('q') || '').trim();
+      applyPageSeo({
+        title: q ? `${q} – Search | ${siteName}` : `Search Videos & Channels | ${siteName}`,
+        description: q
+          ? `Search results for "${q}" on ${siteName}. Watch videos, Shorts, and channels.`
+          : `Search videos, Shorts, music, tutorials, and channels on ${siteName}.`,
+        path: `/search${q ? `?q=${encodeURIComponent(q)}` : ''}`,
+        robots: 'noindex, follow',
+      });
+    } else if (
+      p.startsWith('/admin') ||
+      p.startsWith('/studio') ||
+      p.startsWith('/upload') ||
+      p.startsWith('/library') ||
+      p.startsWith('/subscriptions')
+    ) {
+      applyPageSeo({
+        title: `${siteName} – Account`,
+        description: `Manage your ${siteName} account, uploads, and subscriptions.`,
+        path: p,
+        robots: 'noindex, nofollow',
+      });
+    } else {
+      applyPageSeo({
+        title: (settings.seoTitle || `${siteName} – Watch, Upload & Stream Videos & Shorts`).trim(),
+        description:
+          settings.seoDescription ||
+          `Watch, upload, subscribe, comment, and stream videos, Shorts, and live broadcasts on ${siteName} — Bangladesh's fast bilingual video platform.`,
+        path: '/',
+      });
+    }
+  }, [loc.pathname, loc.search, settings.seoDescription, settings.seoTitle, settings.siteName]);
 
   useEffect(() => {
     if (!isPublicProtectedRoute) {

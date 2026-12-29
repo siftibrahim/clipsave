@@ -57,6 +57,7 @@ import { BOOTSTRAPPED_ADMIN_EMAIL, db } from '../lib/firebase';
 import { formatCompactNumber, formatRelativeTime } from '../lib/format';
 import { compressImageForUpload } from '../lib/imageCompress';
 import { uploadMediaFile } from '../lib/storage';
+import { applyChannelSeo } from '../lib/seo';
 import { fetchServerChannelSubStats } from '../lib/socialApi';
 import {
   fetchMyChannelApplication,
@@ -143,6 +144,12 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
   const [posting, setPosting] = useState(false);
 
   const isOwner = Boolean(user && user.uid === channelUid);
+
+  useEffect(() => {
+    if (channel && (channel.verified || !isOwner)) {
+      applyChannelSeo(channel);
+    }
+  }, [channel, isOwner]);
   const isSuperAdminOwner = Boolean(
     isOwner &&
     user &&

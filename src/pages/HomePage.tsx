@@ -11,7 +11,6 @@ import {
   isYouTubeEmbedVideo,
   searchYouTubeApiVideos,
 } from '../lib/youtube';
-import { getStarterPackVideoRecords } from '../lib/youtubeStarterPack';
 import type { Channel, VideoCategory, VideoRecord } from '../types/media';
 
 interface HomePageProps {
@@ -33,7 +32,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
   const [liveFeedLoadingMore, setLiveFeedLoadingMore] = useState(false);
   const hoverPreviewIdRef = useRef<string | null>(null);
   const ratiosRef = useRef<Map<string, number>>(new Map());
-  const embedsEnabled = settings.youtubeEmbedsEnabled !== false;
+  const embedsEnabled = settings.youtubeEmbedsEnabled === true;
 
   useEffect(() => {
     let active = true;
@@ -161,10 +160,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
     if (!embedsEnabled || selectedTab === 'subs' || selectedTab === 'live') {
       return regularVideos;
     }
-    const candidateExtras =
-      liveFeedVideos.length > 0
-        ? liveFeedVideos
-        : getStarterPackVideoRecords(selectedTab);
+    const candidateExtras = liveFeedVideos;
     if (candidateExtras.length === 0) return regularVideos;
     const existingYtIds = new Set<string>();
     for (const v of videos) {

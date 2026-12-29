@@ -67,7 +67,7 @@ export const AdminVideosView: React.FC<Props> = ({
   reports,
   onRefresh,
   onAuditLogged,
-  youtubeEmbedsEnabled = true,
+  youtubeEmbedsEnabled = false,
   onToggleYoutubeEmbeds,
   currentUserUid,
   currentChannelName,
@@ -646,6 +646,15 @@ export const AdminVideosView: React.FC<Props> = ({
 
   const handleRemoveAllEmbeds = async () => {
     if (!canDelete || embedVideos.length === 0) return;
+    if (!isFirebaseAdmin) {
+      notify(
+        lang === 'bn'
+          ? 'Firestore থেকে সব ইউটিউব এমবেড স্থায়ীভাবে মুছতে অ্যাডমিন ইমেইল দিয়ে সাইন-ইন করুন।'
+          : 'Sign in with your Firebase Admin email to permanently delete all YouTube embeds from Firestore.',
+        'error'
+      );
+      return;
+    }
     setBusy(true);
     let removed = 0;
     try {
@@ -654,9 +663,7 @@ export const AdminVideosView: React.FC<Props> = ({
           method: 'DELETE',
           token: adminToken,
         }).catch(() => {});
-        if (isFirebaseAdmin) {
-          await deleteDoc(doc(db, 'videos', v.videoId)).catch(() => {});
-        }
+        await deleteDoc(doc(db, 'videos', v.videoId));
         removed += 1;
       }
       await logClientAudit({
@@ -672,8 +679,8 @@ export const AdminVideosView: React.FC<Props> = ({
       });
       notify(
         lang === 'bn'
-          ? `${removed}টি এমবেড ভিডিও সরিয়ে দেওয়া হয়েছে।`
-          : `Removed ${removed} embedded video(s).`,
+          ? `${removed}টি ইউটিউব এমবেড ভিডিও স্থায়ীভাবে মুছে ফেলা হয়েছে।`
+          : `Permanently removed ${removed} YouTube embed video(s).`,
         'success'
       );
       setRemoveAllEmbedsOpen(false);
@@ -708,24 +715,6 @@ export const AdminVideosView: React.FC<Props> = ({
                 {lang === 'bn'
                   ? `এমবেড: ${youtubeEmbedsEnabled ? 'চালু' : 'বন্ধ'} (${embedVideos.length})`
                   : `Embeds: ${youtubeEmbedsEnabled ? 'ON' : 'OFF'} (${embedVideos.length})`}
-              </button>
-            )}
-            {canEdit && missingStarterEmbeds.length > 0 && (
-              <button
-                type="button"
-                disabled={starterBusy}
-                onClick={() => void handleImportStarterPack()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer disabled:opacity-60"
-                title="Import verified curated videos across all categories in one click"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                {starterBusy && starterProgress
-                  ? lang === 'bn'
-                    ? `যোগ হচ্ছে ${starterProgress.done}/${starterProgress.total}...`
-                    : `Importing ${starterProgress.done}/${starterProgress.total}…`
-                  : lang === 'bn'
-                    ? `স্টার্টার প্যাক যোগ করুন (${missingStarterEmbeds.length})`
-                    : `Add Starter Pack (${missingStarterEmbeds.length})`}
               </button>
             )}
             {canEdit && (

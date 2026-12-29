@@ -1,36 +1,89 @@
 <!doctype html>
-<html lang="en">
+<html lang="bn">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>TWING BOX – Video Upload, Streaming & Channel Platform</title>
+    <title>TWING BOX – Watch, Upload & Stream Videos & Shorts</title>
     <meta
       name="description"
-      content="Upload, stream, subscribe, comment, and share videos on TWING BOX — a fast bilingual video platform with built-in storage."
+      content="Watch, upload, subscribe, comment, and stream videos, Shorts, and live broadcasts on TWING BOX — Bangladesh's fast bilingual video platform."
     />
+    <meta
+      name="keywords"
+      content="TWING BOX, twingbox, video platform, Bangla videos, shorts, live streaming, music, natok, tutorials, upload video, ভিডিও প্ল্যাটফর্ম"
+    />
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
+    <meta name="author" content="TWING BOX" />
     <meta name="theme-color" content="#E11D48" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="TWING BOX" />
+
+    <link rel="canonical" href="https://twingbox.com/" />
+    <link rel="sitemap" type="application/xml" title="Sitemap" href="/sitemap.xml" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 
     <!-- OpenGraph -->
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="TWING BOX" />
-    <meta property="og:title" content="TWING BOX – ভিডিও আপলোড, স্ট্রিমিং ও চ্যানেল প্ল্যাটফর্ম" />
+    <meta property="og:locale" content="bn_BD" />
+    <meta property="og:locale:alternate" content="en_US" />
+    <meta property="og:url" content="https://twingbox.com/" />
+    <meta property="og:title" content="TWING BOX – Watch, Upload & Stream Videos & Shorts" />
     <meta
       property="og:description"
-      content="Upload, stream, subscribe, comment, and share videos on TWING BOX — a fast bilingual video platform with built-in storage."
+      content="Watch, upload, subscribe, comment, and stream videos, Shorts, and live broadcasts on TWING BOX — Bangladesh's fast bilingual video platform."
     />
+    <meta property="og:image" content="https://twingbox.com/pwa-512x512.png" />
+    <meta property="og:image:alt" content="TWING BOX – Video Upload, Streaming & Channel Platform" />
+
     <!-- Twitter Card -->
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="TWING BOX – Video Upload & Streaming Platform" />
+    <meta name="twitter:title" content="TWING BOX – Watch, Upload & Stream Videos & Shorts" />
     <meta
       name="twitter:description"
-      content="Upload, stream, subscribe, comment, and share videos on TWING BOX — a fast bilingual video platform with built-in storage."
+      content="Watch, upload, subscribe, comment, and stream videos, Shorts, and live broadcasts on TWING BOX — Bangladesh's fast bilingual video platform."
     />
+    <meta name="twitter:image" content="https://twingbox.com/pwa-512x512.png" />
+
+    <!-- Base Schema.org Structured Data (YouTube-style WebSite SearchAction + Organization) -->
+    <script id="twingbox-base-jsonld" type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "@id": "https://twingbox.com/#website",
+            "name": "TWING BOX",
+            "alternateName": ["twingbox", "TWING BOX Video"],
+            "url": "https://twingbox.com/",
+            "inLanguage": ["bn", "en"],
+            "potentialAction": {
+              "@type": "SearchAction",
+              "target": {
+                "@type": "EntryPoint",
+                "urlTemplate": "https://twingbox.com/search?q={search_term_string}"
+              },
+              "query-input": "required name=search_term_string"
+            }
+          },
+          {
+            "@type": "Organization",
+            "@id": "https://twingbox.com/#organization",
+            "name": "TWING BOX",
+            "url": "https://twingbox.com/",
+            "logo": {
+              "@type": "ImageObject",
+              "url": "https://twingbox.com/pwa-512x512.png",
+              "width": 512,
+              "height": 512
+            }
+          }
+        ]
+      }
+    </script>
 
     <!-- Fonts: Plus Jakarta Sans (Latin) + Hind Siliguri (Bengali) + JetBrains Mono (Tabular Numerals) -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />

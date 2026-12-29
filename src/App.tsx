@@ -12,6 +12,7 @@ import { HomePage } from './pages/HomePage';
 import { LibraryPage } from './pages/LibraryPage';
 import { LivePage } from './pages/LivePage';
 import { PlaylistsPage } from './pages/PlaylistsPage';
+import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage';
 import { SearchPage } from './pages/SearchPage';
 import { ShortsPage } from './pages/ShortsPage';
 import { StudioPage } from './pages/StudioPage';
@@ -136,6 +137,12 @@ function TwingBoxRouter() {
         title: `Playlists & Collections | ${siteName}`,
         description: `Browse curated public video playlists and collections created on ${siteName}.`,
         path: '/playlists',
+      });
+    } else if (p === '/privacy' || p === '/privacy-policy') {
+      applyPageSeo({
+        title: `Privacy Policy | ${siteName}`,
+        description: `Read the ${siteName} Privacy Policy to learn how we collect, use, and protect your account, uploaded content, and viewing data.`,
+        path: '/privacy',
       });
     } else if (p.startsWith('/search')) {
       const q = (new URLSearchParams(loc.search).get('q') || '').trim();
@@ -282,6 +289,8 @@ function TwingBoxRouter() {
     content = <PlaylistsPage playlistId={decodeURIComponent(playlistMatch[1])} onNavigate={navigate} />;
   } else if (loc.pathname.startsWith('/playlists')) {
     content = <PlaylistsPage onNavigate={navigate} />;
+  } else if (loc.pathname === '/privacy' || loc.pathname === '/privacy-policy') {
+    content = <PrivacyPolicyPage onNavigate={navigate} />;
   } else if (loc.pathname.startsWith('/studio')) {
     content = <StudioPage onNavigate={navigate} />;
   } else if (loc.pathname.startsWith('/upload')) {

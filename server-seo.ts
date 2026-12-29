@@ -357,6 +357,7 @@ export function createSeoSubsystem(options: SeoSubsystemOptions) {
       buildUrlEntry({ loc: `${origin}/shorts`, lastmod: nowIso, changefreq: 'hourly', priority: '0.9' }),
       buildUrlEntry({ loc: `${origin}/live`, lastmod: nowIso, changefreq: 'hourly', priority: '0.8' }),
       buildUrlEntry({ loc: `${origin}/playlists`, lastmod: nowIso, changefreq: 'daily', priority: '0.7' }),
+      buildUrlEntry({ loc: `${origin}/privacy`, lastmod: nowIso, changefreq: 'monthly', priority: '0.4' }),
     ];
     const staticXml = wrapUrlset(staticEntries);
 
@@ -599,6 +600,7 @@ export function createSeoSubsystem(options: SeoSubsystemOptions) {
         'Allow: /live',
         'Allow: /playlists',
         'Allow: /playlist/',
+        'Allow: /privacy',
         'Disallow: /admin',
         'Disallow: /studio',
         'Disallow: /upload',
@@ -992,6 +994,14 @@ export function createSeoSubsystem(options: SeoSubsystemOptions) {
         title: `Playlists & Collections | ${siteName}`,
         description: `Browse curated public video playlists and collections created on ${siteName}.`,
         canonicalUrl: `${origin}/playlists`,
+        image: defaultImage,
+      });
+    }
+    if (reqPath === '/privacy' || reqPath === '/privacy-policy') {
+      return injectPageSeo(baseHtml, {
+        title: `Privacy Policy | ${siteName}`,
+        description: `Read the ${siteName} Privacy Policy to learn how we collect, use, and protect your account, uploaded content, and viewing data.`,
+        canonicalUrl: `${origin}/privacy`,
         image: defaultImage,
       });
     }

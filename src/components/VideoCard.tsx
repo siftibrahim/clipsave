@@ -142,20 +142,28 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   const initial = (liveChannelName || 'C').trim().charAt(0).toUpperCase();
   const displayHandle = liveChannelHandle ? `@${liveChannelHandle}` : liveChannelName;
 
+  const isPreviewPlaying = autoplayPreview && previewReady;
+
   useEffect(() => {
+    const el = previewVideoRef.current;
     if (!autoplayPreview) {
       setPreviewReady(false);
       setPreviewPct(0);
+      if (el) {
+        el.pause();
+      }
       return;
     }
-    const el = previewVideoRef.current;
     if (!el) return;
     el.muted = previewMuted;
-    void el.play().catch(() => {
-      // If unmuted autoplay blocked by browser policy, retry muted immediately
-      el.muted = true;
-      void el.play().catch(() => {});
-    });
+    const playPromise = el.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      void playPromise.catch(() => {
+        // If unmuted autoplay blocked by browser policy, retry muted immediately
+        el.muted = true;
+        void el.play().catch(() => {});
+      });
+    }
   }, [autoplayPreview, previewMuted, video.videoUrl]);
 
   const handleToggleLike = async (e: React.MouseEvent) => {
@@ -411,8 +419,13 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   return (
     <article
       data-preview-id={video.videoId}
-      onMouseEnter={() => onHoverStart?.(video.videoId)}
-      onMouseLeave={() => onHoverEnd?.(video.videoId)}
+      data-preview-playable={canUseVideoFrame ? '1' : '0'}
+      onPointerEnter={(e) => {
+        if (e.pointerType === 'mouse') onHoverStart?.(video.videoId);
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType === 'mouse') onHoverEnd?.(video.videoId);
+      }}
       className="group flex flex-col relative"
     >
       {/* Full-bleed edge-to-edge 16:9 media frame on mobile, rounded-xl YouTube Desktop card on md+ */}
@@ -428,7 +441,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
         }}
         className="relative w-full aspect-video rounded-none md:rounded-xl overflow-hidden bg-black cursor-pointer md:transition-[border-radius] md:duration-150 md:group-hover:rounded-lg"
       >
-        {/* Subtle blurred ambient backdrop only for non-16:9 native uploads (not needed for full-bleed embeds) */}
+        {/* Subtle blurred ambient backdrop only for non-16:9 native uploads (hidden during active video preview) */}
         {hasImageThumb && !isEmbed && (
           <img
             src={effectiveThumbUrl}
@@ -436,7 +449,9 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             aria-hidden="true"
             loading="lazy"
             referrerPolicy="no-referrer"
-            className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-45 brightness-50 pointer-events-none"
+            className={`absolute inset-0 w-full h-full object-cover scale-110 blur-2xl brightness-50 pointer-events-none transition-opacity duration-200 ${
+              isPreviewPlaying ? 'opacity-0' : 'opacity-45'
+            }`}
           />
         )}
 
@@ -448,9 +463,9 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             referrerPolicy="no-referrer"
             onLoad={handleThumbLoad}
             onError={handleThumbError}
-            className={`relative z-[1] w-full h-full ${
+            className={`relative z-[1] w-full h-full transition-opacity duration-200 ${
               isEmbed ? 'object-cover' : 'object-contain'
-            }`}
+            } ${isPreviewPlaying ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
           />
         ) : canUseVideoFrame && !autoplayPreview ? (
           <video
@@ -468,7 +483,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
           </div>
         )}
 
-        {/* Inline YouTube-style autoplay video preview (no zoom/crop — full frame visible!) */}
+        {/* Inline YouTube-style autoplay video preview (solid black backdrop so thumbnail never bleeds around portrait videos) */}
         {autoplayPreview && canUseVideoFrame && (
           <video
             ref={previewVideoRef}
@@ -482,6 +497,10 @@ export const VideoCard: React.FC<VideoCardProps> = ({
               setPreviewReady(true);
               handleMetaLoaded(e);
             }}
+            onPlaying={(e) => {
+              setPreviewReady(true);
+              handleMetaLoaded(e);
+            }}
             onTimeUpdate={(e) => {
               const el = e.currentTarget;
               if (Number.isFinite(el.duration) && el.duration > 0) {
@@ -492,7 +511,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
               setPreviewReady(false);
               setVideoThumbErr(true);
             }}
-            className={`absolute inset-0 z-[2] w-full h-full object-contain transition-opacity duration-300 ${
+            className={`absolute inset-0 z-[2] w-full h-full bg-black object-contain transition-opacity duration-200 ${
               previewReady ? 'opacity-100' : 'opacity-0'
             }`}
           />

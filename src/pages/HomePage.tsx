@@ -31,7 +31,6 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
   const [liveFeedNextToken, setLiveFeedNextToken] = useState('');
   const [liveFeedLoadingMore, setLiveFeedLoadingMore] = useState(false);
   const hoverPreviewIdRef = useRef<string | null>(null);
-  const ratiosRef = useRef<Map<string, number>>(new Map());
   const embedsEnabled = settings.youtubeEmbedsEnabled === true;
 
   useEffect(() => {
@@ -252,49 +251,94 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
     shortsVideos.slice(0, 10).forEach((v) => trackViralEvent(v.videoId, 'impression'));
   }, [regularVideos, shortsVideos]);
 
-  // YouTube-style inline feed autoplay: pick the single most visible card in viewport
+  // YouTube-style inline feed autoplay: always play the single playable card closest to the viewport focus band
   useEffect(() => {
-    if (videosLoading || regularVideos.length === 0 || typeof IntersectionObserver === 'undefined') {
+    if (videosLoading || displayedVideos.length === 0) {
+      setActivePreviewId(null);
       return;
     }
-    const ratios = ratiosRef.current;
-    ratios.clear();
 
     let debounceTimer: number | null = null;
     const pickBest = () => {
       if (hoverPreviewIdRef.current) return;
+      const cards = document.querySelectorAll<HTMLElement>('[data-preview-id][data-preview-playable="1"]');
+      if (cards.length === 0) {
+        setActivePreviewId(null);
+        return;
+      }
+
+      const vh = window.innerHeight || 720;
+      const isMobile = window.innerWidth < 768;
+      // Safe visible vertical zone excluding sticky header/chips and mobile bottom bar
+      const topBound = isMobile ? 120 : 88;
+      const bottomBound = vh - (isMobile ? 64 : 24);
+      const focusY = topBound + (bottomBound - topBound) * 0.42;
+
       let bestId: string | null = null;
-      let bestRatio = 0.52;
-      ratios.forEach((ratio, id) => {
-        if (ratio > bestRatio) {
-          bestRatio = ratio;
+      let bestScore = Number.POSITIVE_INFINITY;
+
+      cards.forEach((card) => {
+        const id = card.dataset.previewId;
+        if (!id) return;
+        const rect = card.getBoundingClientRect();
+        if (rect.height <= 0 || rect.width <= 0) return;
+
+        // Measure the visible portion inside the safe band
+        const visibleTop = Math.max(rect.top, topBound);
+        const visibleBottom = Math.min(rect.bottom, bottomBound);
+        const visibleHeight = Math.max(0, visibleBottom - visibleTop);
+        const visibleRatio = visibleHeight / rect.height;
+
+        if (visibleRatio < 0.45) return;
+
+        const cardCenterY = rect.top + rect.height / 2;
+        const distanceToFocus = Math.abs(cardCenterY - focusY);
+        // Favor cards closest to the focus line, gently rewarding fuller visibility
+        const score = distanceToFocus - visibleRatio * 40;
+        if (score < bestScore) {
+          bestScore = score;
           bestId = id;
         }
       });
+
       setActivePreviewId(bestId);
     };
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          const id = (entry.target as HTMLElement).dataset.previewId;
-          if (!id) return;
-          ratios.set(id, entry.intersectionRatio);
-        });
-        if (debounceTimer) window.clearTimeout(debounceTimer);
-        debounceTimer = window.setTimeout(pickBest, 260);
-      },
-      { threshold: [0, 0.25, 0.5, 0.75, 1], rootMargin: '-72px 0px -64px 0px' }
-    );
+    const schedulePick = (delay = 110) => {
+      if (debounceTimer) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(pickBest, delay);
+    };
 
-    const cards = document.querySelectorAll<HTMLElement>('[data-preview-id]');
-    cards.forEach((card) => observer.observe(card));
+    const handleScroll = () => {
+      // Scrolling always transfers focus back to whichever card is now in front
+      hoverPreviewIdRef.current = null;
+      schedulePick(100);
+    };
+
+    const observer =
+      typeof IntersectionObserver !== 'undefined'
+        ? new IntersectionObserver(() => schedulePick(110), {
+            threshold: [0, 0.25, 0.5, 0.75, 1],
+          })
+        : null;
+
+    if (observer) {
+      document
+        .querySelectorAll<HTMLElement>('[data-preview-id][data-preview-playable="1"]')
+        .forEach((card) => observer.observe(card));
+    }
+
+    window.addEventListener('scroll', handleScroll, { passive: true, capture: true });
+    window.addEventListener('resize', handleScroll, { passive: true });
+    schedulePick(160);
 
     return () => {
       if (debounceTimer) window.clearTimeout(debounceTimer);
-      observer.disconnect();
+      observer?.disconnect();
+      window.removeEventListener('scroll', handleScroll, { capture: true });
+      window.removeEventListener('resize', handleScroll);
     };
-  }, [videosLoading, regularVideos, selectedTab, sortBy]);
+  }, [videosLoading, displayedVideos, embedsEnabled, selectedTab, sortBy]);
 
   const handleHoverStart = useCallback((videoId: string) => {
     hoverPreviewIdRef.current = videoId;

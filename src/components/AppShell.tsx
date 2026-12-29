@@ -439,6 +439,17 @@ export const AppShell: React.FC<AppShellProps> = ({
                         )}
                         <span>{theme === 'dark' ? tr('lightMode') : tr('darkMode')}</span>
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          onNavigate('/privacy');
+                        }}
+                        className="w-full px-4 py-2 flex items-center gap-3 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-left cursor-pointer"
+                      >
+                        <ShieldCheck className="w-4 h-4 text-neutral-600 dark:text-neutral-300" />
+                        <span>{lang === 'bn' ? 'প্রাইভেসি পলিসি' : 'Privacy Policy'}</span>
+                      </button>
                     </div>
 
                     <div className="border-t border-neutral-200 dark:border-neutral-800 pt-1 text-sm">
@@ -600,6 +611,20 @@ export const AppShell: React.FC<AppShellProps> = ({
                   {theme === 'dark' ? <Sun className="w-5 h-5 shrink-0" /> : <Moon className="w-5 h-5 shrink-0" />}
                   <span className="flex-1 text-left">
                     {theme === 'dark' ? tr('lightMode') : tr('darkMode')}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    onNavigate('/privacy');
+                  }}
+                  className="w-full flex items-center gap-4 px-3 py-2.5 rounded-xl text-sm text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100/80 dark:hover:bg-neutral-800/60 cursor-pointer"
+                >
+                  <ShieldCheck className="w-5 h-5 shrink-0" />
+                  <span className="flex-1 text-left">
+                    {lang === 'bn' ? 'প্রাইভেসি পলিসি' : 'Privacy Policy'}
                   </span>
                 </button>
               </div>
@@ -797,6 +822,18 @@ export const AppShell: React.FC<AppShellProps> = ({
                     {theme === 'dark' ? <Sun className="w-4 h-4 shrink-0" /> : <Moon className="w-4 h-4 shrink-0" />}
                     <span className="flex-1 text-left truncate">{theme === 'dark' ? tr('lightMode') : tr('darkMode')}</span>
                   </button>
+                  <div className="pt-2 px-3 pb-1 space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('/privacy')}
+                      className="text-[12px] font-medium text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors cursor-pointer"
+                    >
+                      {lang === 'bn' ? 'প্রাইভেসি পলিসি' : 'Privacy Policy'}
+                    </button>
+                    <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                      © {new Date().getFullYear()} TWING BOX
+                    </p>
+                  </div>
                 </div>
               </div>
             ) : (

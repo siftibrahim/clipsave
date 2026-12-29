@@ -91,15 +91,29 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const lastTickTimeRef = useRef<number | null>(null);
   const pendingWatchDeltaRef = useRef<number>(0);
   const durationRef = useRef<number>(0);
+  const onWatchTimeDeltaRef = useRef(onWatchTimeDelta);
+  onWatchTimeDeltaRef.current = onWatchTimeDelta;
 
   const flushWatchDelta = useCallback(() => {
-    if (!onWatchTimeDelta) return;
+    const fn = onWatchTimeDeltaRef.current;
+    if (!fn) return;
     const delta = pendingWatchDeltaRef.current;
     if (delta >= 0.5) {
       pendingWatchDeltaRef.current = 0;
-      onWatchTimeDelta(Math.min(15, delta), durationRef.current);
+      fn(Math.min(15, delta), durationRef.current);
     }
-  }, [onWatchTimeDelta]);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      const fn = onWatchTimeDeltaRef.current;
+      const delta = pendingWatchDeltaRef.current;
+      if (fn && delta >= 0.5) {
+        pendingWatchDeltaRef.current = 0;
+        fn(Math.min(15, delta), durationRef.current);
+      }
+    };
+  }, [src]);
 
   const [playing, setPlaying] = useState(false);
   const [buffering, setBuffering] = useState(false);
@@ -445,7 +459,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               const dt = v.currentTime - lastTickTimeRef.current;
               if (dt > 0 && dt <= 2.5 * Math.max(1, v.playbackRate)) {
                 pendingWatchDeltaRef.current += dt;
-                if (pendingWatchDeltaRef.current >= 5) {
+                if (pendingWatchDeltaRef.current >= 3) {
                   flushWatchDelta();
                 }
               }

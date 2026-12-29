@@ -180,7 +180,12 @@ interface AppContextValue {
 
   notifications: NotificationItem[];
   unreadNotifications: number;
+  markNotificationRead: (notifId: string) => Promise<void>;
   markAllNotificationsRead: () => Promise<void>;
+  deleteNotification: (notifId: string) => Promise<void>;
+  getVideoReaction: (videoId: string) => 'like' | 'dislike' | null;
+  ensureVideoReactionLoaded: (videoId: string) => void;
+  setLocalVideoReaction: (videoId: string, reaction: 'like' | 'dislike' | null) => void;
   browserNotifPermission: NotificationPermission | 'unsupported';
   browserNotifEnabled: boolean;
   requestBrowserNotifications: () => Promise<void>;
@@ -448,6 +453,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [watchHistory, setWatchHistory] = useState<WatchHistoryItem[]>([]);
   const [subscriptions, setSubscriptions] = useState<SubscriptionEntry[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [myReactions, setMyReactions] = useState<Record<string, 'like' | 'dislike'>>({});
+  const reactionLoadedRef = useRef<Set<string>>(new Set());
   const [miniPlayer, setMiniPlayer] = useState<{ video: VideoRecord; startAtSec: number } | null>(null);
   const activeWatchRef = useRef<{ video: VideoRecord; currentTime: number; playing: boolean } | null>(null);
   const [browserNotifPermission, setBrowserNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
@@ -790,12 +797,118 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
+  // Real-time public videos feed listener so views, likes, comments & new uploads sync live across all devices
   useEffect(() => {
     void refreshVideos();
     void refreshViralStats();
     void refreshLiveStreams();
     void refreshPlaylists();
-  }, [refreshVideos, refreshViralStats, refreshLiveStreams, refreshPlaylists]);
+
+    let unsubFallback: (() => void) | null = null;
+    const mapAndSet = (docs: { id: string; data: () => unknown }[]) => {
+      const list = dedupeVideos(
+        docs
+          .map((d) => mapVideoDoc(d.id, d.data() as Record<string, unknown>))
+          .filter((v) => v.visibility === 'public' && !v.softDeleted)
+          .sort((a, b) => b.createdAtMs - a.createdAtMs)
+      );
+      setVideos(list);
+      setVideosLoading(false);
+    };
+
+    const qOrdered = query(
+      collection(db, 'videos'),
+      where('visibility', '==', 'public'),
+      orderBy('createdAt', 'desc'),
+      limit(80)
+    );
+    const unsubOrdered = onSnapshot(
+      qOrdered,
+      (snap) => mapAndSet(snap.docs),
+      () => {
+        if (unsubFallback) return;
+        unsubFallback = onSnapshot(
+          query(collection(db, 'videos'), where('visibility', '==', 'public'), limit(80)),
+          (snap2) => mapAndSet(snap2.docs),
+          () => {}
+        );
+      }
+    );
+
+    return () => {
+      unsubOrdered();
+      if (unsubFallback) unsubFallback();
+    };
+  }, [dedupeVideos, refreshVideos, refreshViralStats, refreshLiveStreams, refreshPlaylists]);
+
+  // Hydrate persistent per-user reaction cache so likes never flicker/disappear on reload
+  useEffect(() => {
+    reactionLoadedRef.current.clear();
+    if (!user) {
+      setMyReactions({});
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(`twingbox_reactions_${user.uid}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        const clean: Record<string, 'like' | 'dislike'> = {};
+        Object.entries(parsed).forEach(([vid, val]) => {
+          if (val === 'like' || val === 'dislike') clean[vid] = val;
+        });
+        setMyReactions(clean);
+        return;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    setMyReactions({});
+  }, [user]);
+
+  const setLocalVideoReaction = useCallback(
+    (videoId: string, next: 'like' | 'dislike' | null) => {
+      if (!videoId) return;
+      reactionLoadedRef.current.add(videoId);
+      setMyReactions((prev) => {
+        const updated = { ...prev };
+        if (next === 'like' || next === 'dislike') updated[videoId] = next;
+        else delete updated[videoId];
+        if (user) {
+          try {
+            localStorage.setItem(`twingbox_reactions_${user.uid}`, JSON.stringify(updated));
+          } catch {
+            // ignore
+          }
+        }
+        return updated;
+      });
+    },
+    [user]
+  );
+
+  const getVideoReaction = useCallback(
+    (videoId: string): 'like' | 'dislike' | null => myReactions[videoId] ?? null,
+    [myReactions]
+  );
+
+  const ensureVideoReactionLoaded = useCallback(
+    (videoId: string) => {
+      if (!user || !videoId || reactionLoadedRef.current.has(videoId)) return;
+      reactionLoadedRef.current.add(videoId);
+      getDoc(doc(db, 'videos', videoId, 'likes', user.uid))
+        .then((snap) => {
+          if (!snap.exists()) {
+            setLocalVideoReaction(videoId, null);
+          } else {
+            setLocalVideoReaction(videoId, snap.data().reaction === 'dislike' ? 'dislike' : 'like');
+          }
+        })
+        .catch(() => {
+          reactionLoadedRef.current.delete(videoId);
+        });
+    },
+    [setLocalVideoReaction, user]
+  );
 
   const pushNotification = useCallback(
     async (targetUid: string, item: Omit<NotificationItem, 'notifId' | 'read' | 'createdAtMs'>) => {
@@ -810,14 +923,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           read: false,
           createdAt: serverTimestamp(),
         });
-      } catch {
-        // non-blocking
+      } catch (err) {
+        console.warn('Notification write failed:', targetUid, err);
       }
     },
     [user]
   );
 
-  // Real-time notifications listener + browser push alerts
+  // Real-time notifications listener + in-app toast & browser push alerts (with unordered fallback)
   useEffect(() => {
     if (!user) {
       setNotifications([]);
@@ -827,40 +940,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     notifInitializedRef.current = false;
     seenNotifIdsRef.current.clear();
-    const q = query(collection(db, 'users', user.uid, 'notifications'), orderBy('createdAt', 'desc'), limit(40));
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const items: NotificationItem[] = snap.docs.map((d) => {
+
+    const handleSnap = (docs: { id: string; data: () => unknown }[]) => {
+      const items: NotificationItem[] = docs
+        .map((d) => {
           const x = d.data() as Record<string, unknown>;
           return {
             notifId: String(x.notifId || d.id),
-            type: (String(x.type || 'system') as NotificationItem['type']),
+            type: String(x.type || 'system') as NotificationItem['type'],
             title: String(x.title || ''),
             link: String(x.link || '/'),
             read: Boolean(x.read),
             createdAtMs: tsToMs(x.createdAt),
           };
-        });
-        setNotifications(items);
+        })
+        .sort((a, b) => b.createdAtMs - a.createdAtMs)
+        .slice(0, 50);
+      setNotifications(items);
 
-        if (!notifInitializedRef.current) {
-          items.forEach((n) => seenNotifIdsRef.current.add(n.notifId));
-          notifInitializedRef.current = true;
-          return;
-        }
-
-        const freshUnread = items.filter((n) => !n.read && !seenNotifIdsRef.current.has(n.notifId));
+      if (!notifInitializedRef.current) {
         items.forEach((n) => seenNotifIdsRef.current.add(n.notifId));
+        notifInitializedRef.current = true;
+        return;
+      }
+
+      const freshUnread = items.filter((n) => !n.read && !seenNotifIdsRef.current.has(n.notifId));
+      items.forEach((n) => seenNotifIdsRef.current.add(n.notifId));
+
+      if (freshUnread.length > 0) {
+        const latest = freshUnread[0];
+        // Live in-app toast alert so connected subscribers see uploads/subs instantly
+        notify(latest.title, 'info');
 
         if (
-          freshUnread.length > 0 &&
           typeof window !== 'undefined' &&
           'Notification' in window &&
           Notification.permission === 'granted' &&
           browserNotifEnabled
         ) {
-          const latest = freshUnread[0];
           try {
             const notif = new Notification('TWING BOX', {
               body: latest.title,
@@ -876,28 +993,61 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             // ignore unsupported Notification constructor on certain mobile webviews
           }
         }
-      },
+      }
+    };
+
+    let unsubFallback: (() => void) | null = null;
+    const q = query(collection(db, 'users', user.uid, 'notifications'), orderBy('createdAt', 'desc'), limit(50));
+    const unsub = onSnapshot(
+      q,
+      (snap) => handleSnap(snap.docs),
       () => {
-        // ignore if index missing
+        if (unsubFallback) return;
+        unsubFallback = onSnapshot(
+          query(collection(db, 'users', user.uid, 'notifications'), limit(50)),
+          (snap2) => handleSnap(snap2.docs),
+          (err) => console.warn('Notifications listener error:', err)
+        );
       }
     );
-    return unsub;
-  }, [user, browserNotifEnabled]);
+    return () => {
+      unsub();
+      if (unsubFallback) unsubFallback();
+    };
+  }, [user, browserNotifEnabled, notify]);
 
   const unreadNotifications = useMemo(
     () => notifications.filter((n) => !n.read).length,
     [notifications]
   );
 
+  const markNotificationRead = useCallback(
+    async (notifId: string) => {
+      if (!user || !notifId) return;
+      setNotifications((prev) => prev.map((n) => (n.notifId === notifId ? { ...n, read: true } : n)));
+      await updateDoc(doc(db, 'users', user.uid, 'notifications', notifId), { read: true }).catch(() => {});
+    },
+    [user]
+  );
+
+  const deleteNotification = useCallback(
+    async (notifId: string) => {
+      if (!user || !notifId) return;
+      setNotifications((prev) => prev.filter((n) => n.notifId !== notifId));
+      await deleteDoc(doc(db, 'users', user.uid, 'notifications', notifId)).catch(() => {});
+    },
+    [user]
+  );
+
   const markAllNotificationsRead = useCallback(async () => {
     if (!user || unreadNotifications === 0) return;
-    const unread = notifications.filter((n) => !n.read).slice(0, 30);
+    const unread = notifications.filter((n) => !n.read).slice(0, 40);
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
     const batch = writeBatch(db);
     unread.forEach((n) => {
       batch.update(doc(db, 'users', user.uid, 'notifications', n.notifId), { read: true });
     });
     await batch.commit().catch(() => {});
-    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
   }, [notifications, unreadNotifications, user]);
 
   // Auth listener + profile/channel hydration
@@ -2455,7 +2605,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         getViralScore,
         notifications,
         unreadNotifications,
+        markNotificationRead,
         markAllNotificationsRead,
+        deleteNotification,
+        getVideoReaction,
+        ensureVideoReactionLoaded,
+        setLocalVideoReaction,
         browserNotifPermission,
         browserNotifEnabled,
         requestBrowserNotifications,

@@ -26,15 +26,14 @@ import {
 import {
   collection,
   doc,
-  getDoc,
   increment,
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
-  writeBatch,
 } from 'firebase/firestore';
 import { useApp } from '../context/AppContext';
 import { db } from '../lib/firebase';
@@ -77,6 +76,9 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
     isChannelVerified,
     getViralScore,
     markAnnouncementSeen,
+    patchVideoCounts,
+    getVideoReaction,
+    setLocalVideoReaction,
     openAuthModal,
     notify,
     tr,
@@ -230,17 +232,53 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [goNext, goPrev]);
 
+  const shortReactBusyRef = useRef(false);
+
+  // Real-time 3-second view counter for active Short (counts every visit watched >= 3s)
+  useEffect(() => {
+    if (!current || paused) return;
+    if (current.visibility !== 'public' && current.visibility !== 'unlisted') return;
+    const targetVideoId = current.videoId;
+    const currentViews = current.views || 0;
+    const minMs = current.durationSec > 0 && current.durationSec < 6 ? Math.max(1000, current.durationSec * 500) : 3000;
+    const timer = window.setTimeout(() => {
+      patchVideoCounts(targetVideoId, { views: currentViews + 1 });
+      updateDoc(doc(db, 'videos', targetVideoId), {
+        views: increment(1),
+        updatedAt: serverTimestamp(),
+      }).catch((err) => {
+        console.warn('Short view count update failed:', targetVideoId, err);
+        patchVideoCounts(targetVideoId, { views: currentViews });
+      });
+    }, minMs);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeIdx, current?.videoId, paused]);
+
   useEffect(() => {
     if (!current || !user) return;
-    getDoc(doc(db, 'videos', current.videoId, 'likes', user.uid))
-      .then((snap) => {
+    const cached = getVideoReaction(current.videoId);
+    if (cached) {
+      setReactionMap((prev) => ({ ...prev, [current.videoId]: cached }));
+    }
+    const vid = current.videoId;
+    const unsub = onSnapshot(
+      doc(db, 'videos', vid, 'likes', user.uid),
+      (snap) => {
+        if (shortReactBusyRef.current) return;
         if (snap.exists()) {
           const r = snap.data().reaction === 'dislike' ? 'dislike' : 'like';
-          setReactionMap((prev) => ({ ...prev, [current.videoId]: r }));
+          setReactionMap((prev) => ({ ...prev, [vid]: r }));
+          setLocalVideoReaction(vid, r);
+        } else {
+          setReactionMap((prev) => ({ ...prev, [vid]: null }));
+          setLocalVideoReaction(vid, null);
         }
-      })
-      .catch(() => {});
-  }, [current, user]);
+      },
+      () => {}
+    );
+    return unsub;
+  }, [current?.videoId, getVideoReaction, setLocalVideoReaction, user]);
 
   useEffect(() => {
     if (!commentsOpen || !current) return;
@@ -305,40 +343,77 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
   }, [commentsOpen, current?.videoId]);
 
   const handleReact = async (video: VideoRecord, kind: 'like' | 'dislike') => {
+    if (shortReactBusyRef.current) return;
     if (!user) {
       openAuthModal();
       return;
     }
-    const prev = reactionMap[video.videoId] || null;
-    const ref = doc(db, 'videos', video.videoId, 'likes', user.uid);
-    const vRef = doc(db, 'videos', video.videoId);
-    const batch = writeBatch(db);
-    if (prev === kind) {
-      batch.delete(ref);
-      batch.update(vRef, {
-        [kind === 'like' ? 'likesCount' : 'dislikesCount']: increment(-1),
-        updatedAt: serverTimestamp(),
+    if (!user.emailVerified) {
+      notify(isBn ? 'লাইক করার আগে ইমেইল ভেরিফাই করুন।' : 'Please verify your email before liking.', 'info');
+      return;
+    }
+    shortReactBusyRef.current = true;
+    const prev = reactionMap[video.videoId] ?? getVideoReaction(video.videoId);
+    const nextReaction: 'like' | 'dislike' | null = prev === kind ? null : kind;
+    setReactionMap((p) => ({ ...p, [video.videoId]: nextReaction }));
+    setLocalVideoReaction(video.videoId, nextReaction);
+    const optimisticDelta =
+      kind === 'like' ? (prev === 'like' ? -1 : 1) : prev === 'like' ? -1 : 0;
+    if (optimisticDelta !== 0) {
+      setLikeDeltaMap((p) => ({ ...p, [video.videoId]: (p[video.videoId] || 0) + optimisticDelta }));
+    }
+
+    try {
+      const rRef = doc(db, 'videos', video.videoId, 'likes', user.uid);
+      const vRef = doc(db, 'videos', video.videoId);
+      const txRes = await runTransaction(db, async (tx) => {
+        const [vSnap, rSnap] = await Promise.all([tx.get(vRef), tx.get(rRef)]);
+        if (!vSnap.exists()) throw new Error('Video not found');
+        const vData = vSnap.data() as Record<string, unknown>;
+        const curLikes = Number(vData.likesCount || 0);
+        const curDislikes = Number(vData.dislikesCount || 0);
+        const prevSrv: 'like' | 'dislike' | null = rSnap.exists()
+          ? (rSnap.data().reaction === 'dislike' ? 'dislike' : 'like')
+          : null;
+
+        if (prevSrv === kind) {
+          const likesNext = kind === 'like' ? Math.max(0, curLikes - 1) : curLikes;
+          const dislikesNext = kind === 'dislike' ? Math.max(0, curDislikes - 1) : curDislikes;
+          tx.delete(rRef);
+          tx.update(vRef, { likesCount: likesNext, dislikesCount: dislikesNext, updatedAt: serverTimestamp() });
+          return { reaction: null as 'like' | 'dislike' | null, likesCount: likesNext, dislikesCount: dislikesNext };
+        }
+
+        let likesNext = curLikes;
+        let dislikesNext = curDislikes;
+        if (prevSrv === 'like') likesNext = Math.max(0, likesNext - 1);
+        if (prevSrv === 'dislike') dislikesNext = Math.max(0, dislikesNext - 1);
+        if (kind === 'like') likesNext += 1;
+        else dislikesNext += 1;
+
+        if (rSnap.exists()) {
+          tx.update(rRef, { reaction: kind, likedAt: serverTimestamp() });
+        } else {
+          tx.set(rRef, { uid: user.uid, reaction: kind, likedAt: serverTimestamp() });
+        }
+        tx.update(vRef, { likesCount: likesNext, dislikesCount: dislikesNext, updatedAt: serverTimestamp() });
+        return { reaction: kind, likesCount: likesNext, dislikesCount: dislikesNext };
       });
-      setReactionMap((p) => ({ ...p, [video.videoId]: null }));
-      if (kind === 'like') {
-        setLikeDeltaMap((p) => ({ ...p, [video.videoId]: (p[video.videoId] || 0) - 1 }));
+
+      setReactionMap((p) => ({ ...p, [video.videoId]: txRes.reaction }));
+      setLocalVideoReaction(video.videoId, txRes.reaction);
+      setLikeDeltaMap((p) => ({ ...p, [video.videoId]: 0 }));
+      patchVideoCounts(video.videoId, { likesCount: txRes.likesCount, dislikesCount: txRes.dislikesCount });
+    } catch (err) {
+      console.warn('Shorts reaction update failed:', err);
+      setReactionMap((p) => ({ ...p, [video.videoId]: prev }));
+      setLocalVideoReaction(video.videoId, prev);
+      if (optimisticDelta !== 0) {
+        setLikeDeltaMap((p) => ({ ...p, [video.videoId]: (p[video.videoId] || 0) - optimisticDelta }));
       }
-      await batch.commit().catch(() => {});
-    } else {
-      batch.set(ref, { uid: user.uid, reaction: kind, likedAt: serverTimestamp() });
-      const patch: Record<string, unknown> = {
-        [kind === 'like' ? 'likesCount' : 'dislikesCount']: increment(1),
-        updatedAt: serverTimestamp(),
-      };
-      if (prev) patch[prev === 'like' ? 'likesCount' : 'dislikesCount'] = increment(-1);
-      batch.update(vRef, patch);
-      setReactionMap((p) => ({ ...p, [video.videoId]: kind }));
-      if (kind === 'like') {
-        setLikeDeltaMap((p) => ({ ...p, [video.videoId]: (p[video.videoId] || 0) + 1 }));
-      } else if (prev === 'like') {
-        setLikeDeltaMap((p) => ({ ...p, [video.videoId]: (p[video.videoId] || 0) - 1 }));
-      }
-      await batch.commit().catch(() => {});
+      notify(isBn ? 'লাইক আপডেট করা যায়নি, আবার চেষ্টা করুন।' : 'Could not update reaction. Please try again.', 'error');
+    } finally {
+      shortReactBusyRef.current = false;
     }
   };
 

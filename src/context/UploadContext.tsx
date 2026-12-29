@@ -14,6 +14,7 @@ import { useApp } from './AppContext';
 import { syncVideoToDirectory } from '../lib/adminApi';
 import { db } from '../lib/firebase';
 import { makeSafeDocId } from '../lib/format';
+import { fetchChannelSubscribersForNotify } from '../lib/socialApi';
 import { deleteStoredFile, uploadMediaFile } from '../lib/storage';
 import {
   blobToCompactJpegDataUrl,
@@ -650,22 +651,41 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           });
 
           if (input.visibility === 'public' && !input.scheduledAt) {
-            void getDocs(query(collection(db, 'channels', ownerUid, 'subscribers'), limit(50)))
-              .then((subSnap) => {
-                const link = input.isShort ? `/shorts?id=${videoId}` : `/watch/${videoId}`;
-                const notifTitle = `${channelName} uploaded: ${input.title}`.slice(0, 140);
-                subSnap.docs.forEach((d) => {
+            void (async () => {
+              try {
+                const [subSnap, serverSubs] = await Promise.all([
+                  getDocs(query(collection(db, 'channels', ownerUid, 'subscribers'), limit(200))).catch(() => null),
+                  fetchChannelSubscribersForNotify(ownerUid),
+                ]);
+                const recipientSet = new Set<string>();
+                const mutedSet = new Set<string>();
+                serverSubs.forEach((s) => {
+                  if (s.notifyMode === 'none') mutedSet.add(s.uid);
+                  else if (s.uid && s.uid !== ownerUid) recipientSet.add(s.uid);
+                });
+                subSnap?.docs.forEach((d) => {
                   const subUid = String(d.data().subUid || d.id);
-                  if (subUid && subUid !== ownerUid) {
-                    void pushNotification(subUid, {
+                  if (subUid && subUid !== ownerUid && !mutedSet.has(subUid)) {
+                    recipientSet.add(subUid);
+                  }
+                });
+                const link = input.isShort ? `/shorts?id=${videoId}` : `/watch/${videoId}`;
+                const kindLabel = input.isShort ? 'uploaded a Short' : 'uploaded';
+                const notifTitle = `${channelName} ${kindLabel}: ${input.title}`.slice(0, 140);
+                const targets = Array.from(recipientSet).slice(0, 200);
+                await Promise.allSettled(
+                  targets.map((subUid) =>
+                    pushNotification(subUid, {
                       type: 'upload',
                       title: notifTitle,
                       link,
-                    });
-                  }
-                });
-              })
-              .catch(() => {});
+                    })
+                  )
+                );
+              } catch (err) {
+                console.warn('Upload notification fan-out failed:', err);
+              }
+            })();
           }
 
           await refreshVideos();

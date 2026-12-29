@@ -1,9 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Bell,
-  BellRing,
   Bookmark,
-  CheckCheck,
   Clapperboard,
   Globe,
   History,
@@ -27,9 +25,9 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useUploadManager } from '../context/UploadContext';
-import { formatRelativeTime } from '../lib/format';
 import { AuthModal } from './AuthModal';
 import { BrandLogo } from './BrandLogo';
+import { NotificationCenter } from './NotificationCenter';
 import { SearchBar } from './SearchBar';
 
 interface AppShellProps {
@@ -58,12 +56,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     openAuthModal,
     resendVerification,
     refreshCurrentUser,
-    notifications,
     unreadNotifications,
-    markAllNotificationsRead,
-    browserNotifPermission,
-    browserNotifEnabled,
-    requestBrowserNotifications,
   } = useApp();
   const { activeJobsCount } = useUploadManager();
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -173,7 +166,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             {/* Right: Clean Mobile-Rule Bell + Search Icon */}
             <div className="flex items-center gap-1 shrink-0">
               {user && (
-                <div className="relative">
+                <>
                   <button
                     type="button"
                     onClick={() => setNotifOpen((v) => !v)}
@@ -182,80 +175,17 @@ export const AppShell: React.FC<AppShellProps> = ({
                   >
                     <Bell className="w-5 h-5 stroke-[1.9]" />
                     {unreadNotifications > 0 && (
-                      <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">
-                        {unreadNotifications > 9 ? '9+' : unreadNotifications}
+                      <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                        {unreadNotifications > 99 ? '99+' : unreadNotifications}
                       </span>
                     )}
                   </button>
-
-                  {notifOpen && (
-                    <>
-                      <div className="fixed inset-0 z-40" onClick={() => setNotifOpen(false)} />
-                      <div className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-24px)] z-50 rounded-2xl bg-white dark:bg-[#181818] border border-neutral-200 dark:border-neutral-800 shadow-2xl overflow-hidden">
-                        <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-neutral-200 dark:border-neutral-800">
-                          <span className="font-semibold text-sm">{tr('notifications')}</span>
-                          <div className="flex items-center gap-2">
-                            {browserNotifPermission !== 'unsupported' && (
-                              <button
-                                type="button"
-                                onClick={() => void requestBrowserNotifications()}
-                                title={
-                                  browserNotifPermission === 'granted' && browserNotifEnabled
-                                    ? lang === 'bn' ? 'ব্রাউজার নোটিফিকেশন চালু আছে' : 'Push alerts on'
-                                    : lang === 'bn' ? 'ব্রাউজার নোটিফিকেশন চালু করুন' : 'Enable push alerts'
-                                }
-                                className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10.5px] font-semibold cursor-pointer transition-colors ${
-                                  browserNotifPermission === 'granted' && browserNotifEnabled
-                                    ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
-                                    : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-700'
-                                }`}
-                              >
-                                <BellRing className="w-3 h-3" />
-                                <span>
-                                  {browserNotifPermission === 'granted' && browserNotifEnabled
-                                    ? lang === 'bn' ? 'চালু' : 'On'
-                                    : lang === 'bn' ? 'পুশ' : 'Push'}
-                                </span>
-                              </button>
-                            )}
-                            {unreadNotifications > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => void markAllNotificationsRead()}
-                                className="inline-flex items-center gap-1 text-xs text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
-                              >
-                                <CheckCheck className="w-3.5 h-3.5" />
-                                {tr('markAllRead')}
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                        <div className="max-h-80 overflow-y-auto divide-y divide-neutral-100 dark:divide-neutral-800/70">
-                          {notifications.length === 0 ? (
-                            <p className="p-5 text-center text-xs text-neutral-500">{tr('noNotifications')}</p>
-                          ) : (
-                            notifications.map((n) => (
-                              <button
-                                key={n.notifId}
-                                type="button"
-                                onClick={() => {
-                                  setNotifOpen(false);
-                                  onNavigate(n.link);
-                                }}
-                                className={`w-full text-left px-4 py-3 hover:bg-neutral-50 dark:hover:bg-neutral-800/60 transition cursor-pointer ${
-                                  !n.read ? 'bg-rose-50/50 dark:bg-rose-950/15' : ''
-                                }`}
-                              >
-                                <p className="text-xs font-medium leading-snug">{n.title}</p>
-                                <p className="text-[11px] text-neutral-400 mt-1">{formatRelativeTime(n.createdAtMs, lang)}</p>
-                              </button>
-                            ))
-                          )}
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </div>
+                  <NotificationCenter
+                    open={notifOpen}
+                    onClose={() => setNotifOpen(false)}
+                    onNavigate={onNavigate}
+                  />
+                </>
               )}
 
               <button

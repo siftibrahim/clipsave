@@ -11,7 +11,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { doc, getDoc, runTransaction, serverTimestamp } from 'firebase/firestore';
+import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { useApp } from '../context/AppContext';
 import { db } from '../lib/firebase';
 import { formatDuration, formatRelativeTime, formatViews } from '../lib/format';
@@ -44,7 +44,19 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   onHoverStart,
   onHoverEnd,
 }) => {
-  const { lang, tr, user, isSaved, toggleSave, patchVideoCounts, openAuthModal, notify } = useApp();
+  const {
+    lang,
+    tr,
+    user,
+    isSaved,
+    toggleSave,
+    patchVideoCounts,
+    getVideoReaction,
+    ensureVideoReactionLoaded,
+    setLocalVideoReaction,
+    openAuthModal,
+    notify,
+  } = useApp();
   const [thumbErr, setThumbErr] = useState(false);
   const [videoThumbErr, setVideoThumbErr] = useState(false);
   const [previewReady, setPreviewReady] = useState(false);
@@ -52,10 +64,16 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   const [detectedDuration, setDetectedDuration] = useState(0);
   const [avatarErr, setAvatarErr] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [liked, setLiked] = useState(false);
   const [likeBusy, setLikeBusy] = useState(false);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
 
+  useEffect(() => {
+    if (user && video.videoId) {
+      ensureVideoReactionLoaded(video.videoId);
+    }
+  }, [ensureVideoReactionLoaded, user, video.videoId]);
+
+  const liked = getVideoReaction(video.videoId) === 'like';
   const saved = isSaved(video.videoId);
   const effectiveDuration = video.durationSec > 0 ? video.durationSec : detectedDuration;
   const durationText = effectiveDuration > 0 ? formatDuration(effectiveDuration) : '';
@@ -102,8 +120,8 @@ export const VideoCard: React.FC<VideoCardProps> = ({
     const prevLiked = liked;
     const nextLiked = !prevLiked;
     const nextCount = Math.max(0, video.likesCount + (nextLiked ? 1 : -1));
-    // Instant 0ms optimistic feedback
-    setLiked(nextLiked);
+    // Instant 0ms optimistic feedback persisted across routes
+    setLocalVideoReaction(video.videoId, nextLiked ? 'like' : null);
     patchVideoCounts(video.videoId, { likesCount: nextCount });
     setLikeBusy(true);
     try {
@@ -138,11 +156,11 @@ export const VideoCard: React.FC<VideoCardProps> = ({
         tx.update(vRef, patch);
         return { liked: true, likesCount: likesNext, dislikesCount: dislikesNext };
       });
-      setLiked(res.liked);
+      setLocalVideoReaction(video.videoId, res.liked ? 'like' : null);
       patchVideoCounts(video.videoId, { likesCount: res.likesCount, dislikesCount: res.dislikesCount });
     } catch (err) {
       console.warn('VideoCard like update failed:', err);
-      setLiked(prevLiked);
+      setLocalVideoReaction(video.videoId, prevLiked ? 'like' : null);
       patchVideoCounts(video.videoId, { likesCount: video.likesCount });
       notify(lang === 'bn' ? 'লাইক আপডেট করা যায়নি।' : 'Could not update like.', 'error');
     } finally {

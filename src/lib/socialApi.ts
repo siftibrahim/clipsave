@@ -211,3 +211,27 @@ export async function updateServerSubscriptionNotifyMode(
   }).catch(() => {});
 }
 
+export async function fetchChannelSubscribersForNotify(
+  channelUid: string
+): Promise<{ uid: string; notifyMode: 'all' | 'personalized' | 'none' }[]> {
+  try {
+    const headers = await getRequiredAuthHeaders();
+    const resp = await fetch(`/api/social/channels/${encodeURIComponent(channelUid)}/subscribers`, {
+      headers,
+    });
+    if (!resp.ok) return [];
+    const data = (await resp.json()) as {
+      subscribers?: { uid?: string; notifyMode?: string }[];
+    };
+    if (!Array.isArray(data.subscribers)) return [];
+    return data.subscribers
+      .filter((s) => typeof s.uid === 'string' && s.uid.length > 0)
+      .map((s) => ({
+        uid: String(s.uid),
+        notifyMode:
+          s.notifyMode === 'none' ? 'none' : s.notifyMode === 'personalized' ? 'personalized' : 'all',
+      }));
+  } catch {
+    return [];
+  }
+}

@@ -647,6 +647,37 @@ export function createSocialSubsystem(deps: SocialSubsystemDeps) {
       });
     });
 
+    // Owner-only list of subscribers for reliable upload notification fan-out
+    app.get('/api/social/channels/:channelUid/subscribers', deps.rateLimit(60), async (req, res) => {
+      let user: SocialVerifiedUser;
+      try {
+        user = await deps.verifyFirebaseIdToken(req.headers.authorization);
+      } catch (err) {
+        res.status(401).json({ error: err instanceof Error ? err.message : 'Please sign in first.' });
+        return;
+      }
+      const channelUid = String(req.params.channelUid || '').trim();
+      if (!SAFE_ID_RE.test(channelUid)) {
+        res.status(400).json({ error: 'Invalid channel ID.' });
+        return;
+      }
+      if (user.uid !== channelUid) {
+        res.status(403).json({ error: 'Only the channel owner can view subscriber notification recipients.' });
+        return;
+      }
+      const subscribers: { uid: string; notifyMode: 'all' | 'personalized' | 'none' }[] = [];
+      Object.entries(store.subscriptions).forEach(([subUid, map]) => {
+        const entry = map?.[channelUid];
+        if (entry && subUid && subUid !== channelUid) {
+          subscribers.push({
+            uid: subUid,
+            notifyMode: entry.notifyMode === 'none' ? 'none' : entry.notifyMode === 'personalized' ? 'personalized' : 'all',
+          });
+        }
+      });
+      res.json({ subscribers: subscribers.slice(0, 500) });
+    });
+
     // Authenticated toggle subscribe/unsubscribe
     app.post('/api/social/subscriptions/toggle', deps.rateLimit(40), async (req, res) => {
       let user: SocialVerifiedUser;

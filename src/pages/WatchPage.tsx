@@ -80,6 +80,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     openMiniPlayer,
     activeWatchRef,
     patchVideoCounts,
+    getVideoReaction,
+    setLocalVideoReaction,
     openAuthModal,
     notify,
   } = useApp();
@@ -106,7 +108,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   const [playlistModalOpen, setPlaylistModalOpen] = useState(false);
   const [reportModalOpen, setReportModalOpen] = useState(false);
   const [bellOpen, setBellOpen] = useState(false);
-  const viewCountedRef = useRef<string>('');
+  const viewCountedRef = useRef<boolean>(false);
+  const viewVisitIdRef = useRef<number>(0);
   const watchAccumRef = useRef<number>(0);
   const reactBusyRef = useRef<boolean>(false);
   const fsCommentsRef = useRef<VideoComment[]>([]);
@@ -205,12 +208,17 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
       setLoading(true);
     }
     setDescExpanded(false);
-    setReaction(null);
+    setReaction(getVideoReaction(videoId));
     setReplyTo(null);
     watchAccumRef.current = 0;
+    viewCountedRef.current = false;
+    viewVisitIdRef.current += 1;
 
-    getDoc(doc(db, 'videos', videoId))
-      .then(async (snap) => {
+    // Real-time Firestore listener so views, likes, dislikes & comments update live like YouTube
+    let metaFetched = false;
+    const unsubVideo = onSnapshot(
+      doc(db, 'videos', videoId),
+      async (snap) => {
         if (!active) return;
         if (!snap.exists()) {
           if (!hit) setVideo(null);
@@ -226,6 +234,9 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
           commentsCount: loaded.commentsCount,
         });
         setLoading(false);
+
+        if (metaFetched) return;
+        metaFetched = true;
 
         const [chSnap, subStats, trustStats] = await Promise.all([
           getDoc(doc(db, 'channels', loaded.ownerUid)).catch(() => null),
@@ -275,16 +286,17 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
           }
         }
 
-        // Views are incremented permanently in Firestore after >= 3s cumulative watch time
+        // Views increment permanently in Firestore after >= 3s cumulative watch time per open/click
         void recordWatch(loaded, 0);
         trackViralEvent(loaded.videoId, 'click');
-      })
-      .catch(() => {
+      },
+      () => {
         if (active) {
-          setVideo(null);
+          if (!hit) setVideo(null);
           setLoading(false);
         }
-      });
+      }
+    );
 
     fsCommentsRef.current = [];
     srvCommentsRef.current = [];
@@ -325,21 +337,36 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
 
     return () => {
       active = false;
+      unsubVideo();
       unsubComments();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [videoId]);
 
   useEffect(() => {
-    if (!user || !videoId) return;
-    getDoc(doc(db, 'videos', videoId, 'likes', user.uid))
-      .then((snap) => {
+    if (!user || !videoId) {
+      setReaction(null);
+      return;
+    }
+    const cached = getVideoReaction(videoId);
+    if (cached) setReaction(cached);
+    const unsub = onSnapshot(
+      doc(db, 'videos', videoId, 'likes', user.uid),
+      (snap) => {
+        if (reactBusyRef.current) return;
         if (snap.exists()) {
-          setReaction(snap.data().reaction === 'dislike' ? 'dislike' : 'like');
+          const r = snap.data().reaction === 'dislike' ? 'dislike' : 'like';
+          setReaction(r);
+          setLocalVideoReaction(videoId, r);
+        } else {
+          setReaction(null);
+          setLocalVideoReaction(videoId, null);
         }
-      })
-      .catch(() => {});
-  }, [user, videoId]);
+      },
+      () => {}
+    );
+    return unsub;
+  }, [getVideoReaction, setLocalVideoReaction, user, videoId]);
 
   const upNext = useMemo(
     () => videos.filter((v) => v.videoId !== videoId && !v.isShort).slice(0, 12),
@@ -374,43 +401,27 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     if (!video || (video.visibility !== 'public' && video.visibility !== 'unlisted')) return;
     if (deltaSec >= 3) trackViralEvent(video.videoId, 'watch', deltaSec);
 
-    // Reliable permanent Firestore view count (once per session per video after >= 3s cumulative playback)
+    // Reliable permanent Firestore view count: counts EVERY click/open once >= 3s watch time is reached
     watchAccumRef.current += deltaSec;
     const minWatchSec = dur > 0 && dur < 6 ? Math.max(1, dur * 0.5) : 3;
-    if (watchAccumRef.current >= minWatchSec && viewCountedRef.current !== video.videoId) {
-      const viewKey = `cs_viewed_${video.videoId}`;
-      let alreadyCounted = false;
-      try {
-        alreadyCounted = sessionStorage.getItem(viewKey) === '1';
-      } catch {
-        alreadyCounted = false;
-      }
-      viewCountedRef.current = video.videoId;
-      if (!alreadyCounted) {
-        try {
-          sessionStorage.setItem(viewKey, '1');
-        } catch {
-          // ignore
+    if (watchAccumRef.current >= minWatchSec && !viewCountedRef.current) {
+      const visitId = viewVisitIdRef.current;
+      viewCountedRef.current = true;
+      const prevViews = video.views || 0;
+      const nextViews = prevViews + 1;
+      setVideo((prev) => (prev ? { ...prev, views: nextViews } : prev));
+      patchVideoCounts(video.videoId, { views: nextViews });
+      updateDoc(doc(db, 'videos', video.videoId), {
+        views: increment(1),
+        updatedAt: serverTimestamp(),
+      }).catch((err) => {
+        console.warn('View count update failed:', video.videoId, err);
+        if (viewVisitIdRef.current === visitId) {
+          viewCountedRef.current = false;
         }
-        const prevViews = video.views || 0;
-        const nextViews = prevViews + 1;
-        setVideo((prev) => (prev ? { ...prev, views: nextViews } : prev));
-        patchVideoCounts(video.videoId, { views: nextViews });
-        updateDoc(doc(db, 'videos', video.videoId), {
-          views: increment(1),
-          updatedAt: serverTimestamp(),
-        }).catch(() => {
-          // Revert optimistic view count if Firestore rejects
-          viewCountedRef.current = '';
-          setVideo((prev) => (prev && prev.videoId === video.videoId ? { ...prev, views: prevViews } : prev));
-          patchVideoCounts(video.videoId, { views: prevViews });
-          try {
-            sessionStorage.removeItem(viewKey);
-          } catch {
-            // ignore
-          }
-        });
-      }
+        setVideo((prev) => (prev && prev.videoId === video.videoId ? { ...prev, views: prevViews } : prev));
+        patchVideoCounts(video.videoId, { views: prevViews });
+      });
     }
 
     // Continue reporting qualified watch time to server analytics in background
@@ -453,6 +464,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
       else nextDislikes += 1;
     }
     setReaction(nextReaction);
+    setLocalVideoReaction(video.videoId, nextReaction);
     setVideo((prev) => (prev ? { ...prev, likesCount: nextLikes, dislikesCount: nextDislikes } : prev));
     patchVideoCounts(video.videoId, { likesCount: nextLikes, dislikesCount: nextDislikes });
 
@@ -502,6 +514,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
       });
 
       setReaction(txResult.reaction);
+      setLocalVideoReaction(video.videoId, txResult.reaction);
       setVideo((prev) =>
         prev ? { ...prev, likesCount: txResult.likesCount, dislikesCount: txResult.dislikesCount } : prev
       );
@@ -518,6 +531,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
       console.warn('Reaction update failed:', err);
       // Revert cleanly if Firestore rejects
       setReaction(prevReaction);
+      setLocalVideoReaction(video.videoId, prevReaction);
       setVideo((prev) => (prev ? { ...prev, likesCount: prevLikes, dislikesCount: prevDislikes } : prev));
       patchVideoCounts(video.videoId, { likesCount: prevLikes, dislikesCount: prevDislikes });
       notify(lang === 'bn' ? 'লাইক আপডেট করা যায়নি, আবার চেষ্টা করুন।' : 'Could not update reaction. Please try again.', 'error');

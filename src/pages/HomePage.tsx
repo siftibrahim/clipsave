@@ -151,13 +151,13 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
 
   return (
     <div className="w-full">
-      {/* Clean Horizontal Pill/Text Filter Strip (unified across all devices) */}
-      <div className="sticky top-14 z-30 bg-white/95 dark:bg-[#0F0F0F]/95 backdrop-blur-md">
-        <div className="max-w-[720px] mx-auto px-3 py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+      {/* Sticky Category Filter Bar (mobile rounded-full pills, desktop YouTube rounded-lg chips) */}
+      <div className="sticky top-14 z-20 bg-white/95 dark:bg-[#0F0F0F]/95 backdrop-blur-md">
+        <div className="w-full max-w-[1800px] mx-auto px-3 md:px-6 py-2 md:py-3 flex items-center gap-1.5 md:gap-2.5 overflow-x-auto no-scrollbar">
           <button
             type="button"
             onClick={() => onNavigate('/upload')}
-            className="shrink-0 w-9 h-9 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-center text-neutral-900 dark:text-neutral-100 cursor-pointer"
+            className="md:hidden shrink-0 w-9 h-9 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-center text-neutral-900 dark:text-neutral-100 cursor-pointer"
             aria-label={tr('upload')}
           >
             <Plus className="w-5 h-5 stroke-[2]" />
@@ -170,10 +170,10 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                 key={tab.id}
                 type="button"
                 onClick={() => setSelectedTab(tab.id)}
-                className={`shrink-0 h-9 px-3.5 rounded-full text-[15px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                className={`shrink-0 h-9 md:h-8 px-3.5 md:px-3 rounded-full md:rounded-lg text-[15px] md:text-[13.5px] font-semibold md:font-medium whitespace-nowrap cursor-pointer transition-colors ${
                   active
-                    ? 'bg-rose-50 dark:bg-rose-950/40 text-neutral-950 dark:text-white border border-rose-200/80 dark:border-rose-800/50'
-                    : 'text-neutral-900 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 border border-transparent'
+                    ? 'bg-rose-50 dark:bg-rose-950/40 text-neutral-950 dark:text-white border border-rose-200/80 dark:border-rose-800/50 md:bg-neutral-950 md:dark:bg-white md:text-white md:dark:text-neutral-950 md:border-transparent'
+                    : 'text-neutral-900 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 border border-transparent md:bg-neutral-100 md:dark:bg-neutral-800/90 md:hover:bg-neutral-200 md:dark:hover:bg-neutral-700'
                 }`}
               >
                 {tab.label}
@@ -183,11 +183,11 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
         </div>
       </div>
 
-      {/* Main Content — Unified mobile-rule single-column feed across all devices */}
-      <div className="max-w-[720px] mx-auto px-0 py-1 space-y-6">
-        {/* Compact Sort Row (visible on ALL devices) */}
+      {/* Main Content — 1-col mobile feed, authentic multi-column YouTube Desktop grid on md+ */}
+      <div className="w-full max-w-[1800px] mx-auto px-0 md:px-6 py-1 md:py-2 space-y-6 md:space-y-8">
+        {/* Compact Sort Row */}
         {videos.length > 0 && selectedTab !== 'live' && (
-          <div className="flex items-center justify-between gap-2 px-3 overflow-x-auto no-scrollbar">
+          <div className="flex items-center justify-between gap-2 px-3 md:px-0 overflow-x-auto no-scrollbar">
             <div className="flex items-center gap-1.5 shrink-0">
               {([
                 { id: 'viral', label: lang === 'bn' ? 'ভাইরাল' : 'For You', icon: Sparkles },
@@ -229,11 +229,11 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
 
         {/* Loading Skeleton */}
         {videosLoading && (
-          <div className="grid grid-cols-1 gap-y-4">
-            {Array.from({ length: 4 }).map((_, i) => (
+          <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-4 gap-y-4 md:gap-x-4 md:gap-y-8">
+            {Array.from({ length: 8 }).map((_, i) => (
               <div key={i} className="animate-pulse space-y-3">
-                <div className="w-full aspect-video rounded-none bg-neutral-200 dark:bg-neutral-800" />
-                <div className="px-3.5 flex gap-3">
+                <div className="w-full aspect-video rounded-none md:rounded-xl bg-neutral-200 dark:bg-neutral-800" />
+                <div className="px-3.5 md:px-0 flex gap-3">
                   <div className="w-9 h-9 rounded-full bg-neutral-200 dark:bg-neutral-800 shrink-0" />
                   <div className="flex-1 space-y-2">
                     <div className="h-4 bg-neutral-200 dark:bg-neutral-800 rounded w-5/6" />
@@ -245,9 +245,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
           </div>
         )}
 
-
-
-        {/* Empty catalog state (never show a blank white screen) */}
+        {/* Empty catalog state */}
         {!videosLoading && videos.length === 0 && activeLive.length === 0 && (
           <div className="py-20 px-4 text-center space-y-3">
             <p className="text-sm font-medium text-neutral-500">
@@ -275,16 +273,16 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
         {/* Live Now Shelf */}
         {!videosLoading && activeLive.length > 0 && (selectedTab === 'all' || selectedTab === 'live') && (
           <section className="space-y-3">
-            <div className="px-3.5 flex items-center justify-between">
-              <h2 className="text-base font-bold flex items-center gap-2">
-                <Radio className="w-4 h-4 text-rose-600" />
+            <div className="px-3.5 md:px-0 flex items-center justify-between">
+              <h2 className="text-base md:text-lg font-bold flex items-center gap-2">
+                <Radio className="w-4 h-4 md:w-5 md:h-5 text-rose-600" />
                 {tr('liveNow')}
               </h2>
               <button type="button" onClick={() => onNavigate('/live')} className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer">
                 {tr('showMore')}
               </button>
             </div>
-            <div className="grid grid-cols-1 gap-0">
+            <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-4 gap-0 md:gap-4">
               {activeLive.slice(0, 4).map((stream) => (
                 <button
                   key={stream.streamId}
@@ -292,7 +290,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                   onClick={() => onNavigate(`/live/${encodeURIComponent(stream.streamId)}`)}
                   className="text-left group cursor-pointer"
                 >
-                  <div className="relative aspect-video rounded-none overflow-hidden bg-neutral-900">
+                  <div className="relative aspect-video rounded-none md:rounded-xl overflow-hidden bg-neutral-900">
                     {stream.thumbnailUrl ? (
                       <img src={stream.thumbnailUrl} alt={stream.title} className="w-full h-full object-cover group-hover:scale-[1.03] transition" />
                     ) : (
@@ -305,7 +303,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                       LIVE
                     </span>
                   </div>
-                  <div className="px-3.5 pt-2.5 pb-4">
+                  <div className="px-3.5 md:px-0 pt-2.5 pb-4 md:pb-1">
                     <p className="font-semibold text-[15px] line-clamp-1 group-hover:text-rose-600">{stream.title}</p>
                     <p className="text-xs text-neutral-500 mt-0.5">{stream.channelName}</p>
                   </div>
@@ -318,11 +316,11 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
         {/* Continue Watching Shelf */}
         {!videosLoading && selectedTab === 'all' && continueWatching.length > 0 && (
           <section className="space-y-3">
-            <h2 className="px-3.5 text-base font-bold flex items-center gap-2">
-              <History className="w-4 h-4 text-rose-600" />
+            <h2 className="px-3.5 md:px-0 text-base md:text-lg font-bold flex items-center gap-2">
+              <History className="w-4 h-4 md:w-5 md:h-5 text-rose-600" />
               {tr('continueWatching')}
             </h2>
-            <div className="grid grid-cols-1 gap-0">
+            <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-4 gap-0 md:gap-x-4 md:gap-y-8">
               {continueWatching.map(({ video, pct }) => (
                 <VideoCard
                   key={`cw-${video.videoId}`}
@@ -337,9 +335,9 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
           </section>
         )}
 
-        {/* Main Video Feed */}
+        {/* Main Video Feed — Authentic YouTube Desktop 3-col (md/980px), 4-col (xl/1280px+) */}
         {!videosLoading && videos.length > 0 && regularVideos.length > 0 && (
-          <section className="grid grid-cols-1 gap-y-0">
+          <section className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-4 gap-y-0 md:gap-x-4 md:gap-y-8">
             {regularVideos.map((video) => (
               <VideoCard
                 key={video.videoId}
@@ -359,17 +357,17 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
 
         {/* Shorts Shelf */}
         {!videosLoading && shortsVideos.length > 0 && (
-          <section className="space-y-3 pt-2 border-t border-neutral-200 dark:border-neutral-800">
-            <div className="px-3.5 flex items-center justify-between">
-              <h2 className="text-base font-bold flex items-center gap-2">
-                <Clapperboard className="w-4 h-4 text-rose-600" />
+          <section className="space-y-3 pt-4 md:pt-6 border-t border-neutral-200 dark:border-neutral-800">
+            <div className="px-3.5 md:px-0 flex items-center justify-between">
+              <h2 className="text-base md:text-lg font-bold flex items-center gap-2">
+                <Clapperboard className="w-4 h-4 md:w-5 md:h-5 text-rose-600" />
                 {tr('shortsShelf')}
               </h2>
               <button type="button" onClick={() => onNavigate('/shorts')} className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer">
                 {tr('showMore')}
               </button>
             </div>
-            <div className="px-3.5 flex gap-3 overflow-x-auto no-scrollbar pb-2">
+            <div className="px-3.5 md:px-0 flex gap-3 md:gap-4 overflow-x-auto no-scrollbar pb-2">
               {shortsVideos.map((short) => (
                 <VideoCard
                   key={`sh-${short.videoId}`}

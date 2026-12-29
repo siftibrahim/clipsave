@@ -750,7 +750,7 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
                   setNotifOpen((v) => !v);
                 }}
                 aria-label={tr('notifications')}
-                className="relative w-10 h-10 rounded-full flex items-center justify-center text-white hover:bg-black/25 active:scale-95 transition cursor-pointer"
+                className="relative w-10 h-10 rounded-full flex md:hidden items-center justify-center text-white hover:bg-black/25 active:scale-95 transition cursor-pointer"
               >
                 <Bell className={`w-6 h-6 ${iconShadow}`} strokeWidth={2} />
                 {user && unreadNotifications > 0 && (
@@ -767,7 +767,7 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
                   onNavigate('/search');
                 }}
                 aria-label={tr('searchBtn')}
-                className="w-10 h-10 rounded-full flex items-center justify-center text-white hover:bg-black/25 active:scale-95 transition cursor-pointer"
+                className="w-10 h-10 rounded-full flex md:hidden items-center justify-center text-white hover:bg-black/25 active:scale-95 transition cursor-pointer"
               >
                 <Search className={`w-6 h-6 ${iconShadow}`} strokeWidth={2.1} />
               </button>

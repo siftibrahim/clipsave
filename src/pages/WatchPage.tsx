@@ -708,8 +708,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
 
   if (loading) {
     return (
-      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 py-6 grid grid-cols-1 lg:grid-cols-3 gap-6 animate-pulse">
-        <div className="lg:col-span-2 aspect-video rounded-2xl bg-neutral-200 dark:bg-neutral-800" />
+      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 py-6 grid grid-cols-1 md:grid-cols-3 gap-6 animate-pulse">
+        <div className="md:col-span-2 aspect-video rounded-2xl bg-neutral-200 dark:bg-neutral-800" />
         <div className="space-y-3">
           {Array.from({ length: 5 }).map((_, i) => (
             <div key={i} className="h-20 rounded-xl bg-neutral-200 dark:bg-neutral-800" />
@@ -868,10 +868,10 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
         </div>
       )}
 
-      <div className="max-w-[1480px] mx-auto px-0 md:px-6 py-0 md:py-5 grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 space-y-4">
+      <div className="max-w-[1480px] mx-auto px-0 md:px-6 py-0 md:py-5 grid grid-cols-1 md:grid-cols-3 gap-6">
+        <div className="md:col-span-2 space-y-4">
           {!isTheater && (
-            <div className="sticky top-14 z-30 lg:static bg-black">
+            <div className="sticky top-14 z-30 md:static bg-black md:rounded-xl md:overflow-hidden">
               {video.ageRestricted && ageConfirmedForId !== video.videoId ? (
                 <div className="aspect-video md:rounded-2xl w-full flex flex-col items-center justify-center bg-neutral-950 text-white p-6 text-center gap-3">
                   <ShieldAlert className="w-11 h-11 text-amber-400" />

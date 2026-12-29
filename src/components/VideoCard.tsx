@@ -6,6 +6,7 @@ import {
   Film,
   MessageSquare,
   MoreHorizontal,
+  MoreVertical,
   Share2,
   ThumbsUp,
   Volume2,
@@ -345,7 +346,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
       onMouseLeave={() => onHoverEnd?.(video.videoId)}
       className="group flex flex-col relative"
     >
-      {/* Full-bleed edge-to-edge 16:9 media frame on mobile (exact YouTube design), rounded on sm+ */}
+      {/* Full-bleed edge-to-edge 16:9 media frame on mobile, rounded-xl YouTube Desktop card on md+ */}
       <div
         role="button"
         tabIndex={0}
@@ -356,7 +357,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             onOpen(video);
           }
         }}
-        className="relative w-full aspect-video rounded-none overflow-hidden bg-black cursor-pointer"
+        className="relative w-full aspect-video rounded-none md:rounded-xl overflow-hidden bg-black cursor-pointer md:transition-[border-radius] md:duration-150 md:group-hover:rounded-lg"
       >
         {/* Subtle blurred ambient backdrop prevents harsh black sidebars for portrait/square videos */}
         {hasImageThumb && (
@@ -456,8 +457,111 @@ export const VideoCard: React.FC<VideoCardProps> = ({
         )}
       </div>
 
-      {/* Exact YouTube Mobile Feed Metadata & Quick Action Row */}
-      <div className="px-3.5 pt-2.5 pb-5 space-y-2">
+      {/* Exact YouTube Desktop Card Metadata (md+) */}
+      <div className="hidden md:flex items-start gap-3 pt-3">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenChannel?.(video.ownerUid);
+          }}
+          className="w-9 h-9 rounded-full overflow-hidden bg-neutral-200 dark:bg-neutral-800 shrink-0 cursor-pointer mt-0.5"
+          aria-label={video.channelName}
+        >
+          {video.channelAvatar && !avatarErr ? (
+            <img
+              src={video.channelAvatar}
+              alt={video.channelName}
+              referrerPolicy="no-referrer"
+              onError={() => setAvatarErr(true)}
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <div className="w-full h-full bg-gradient-to-br from-rose-600 to-orange-500 text-white text-xs font-bold flex items-center justify-center">
+              {initial}
+            </div>
+          )}
+        </button>
+
+        <div className="min-w-0 flex-1 pr-1">
+          <button
+            type="button"
+            onClick={() => onOpen(video)}
+            className="text-left w-full text-[15px] font-semibold leading-snug text-neutral-950 dark:text-neutral-100 line-clamp-2 hover:text-neutral-700 dark:hover:text-white cursor-pointer"
+          >
+            {video.title}
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenChannel?.(video.ownerUid);
+            }}
+            className="mt-1 flex items-center gap-1 text-[13px] text-neutral-600 dark:text-neutral-400 hover:text-neutral-950 dark:hover:text-white cursor-pointer max-w-full"
+          >
+            <span className="truncate">{video.channelName || displayHandle}</span>
+            {verified && <BadgeCheck className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400 shrink-0" />}
+          </button>
+          <p className="text-[13px] text-neutral-600 dark:text-neutral-400 truncate tabular-nums">
+            {viewsText} · {relTime}
+          </p>
+        </div>
+
+        <div className="relative shrink-0">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setMenuOpen((v) => !v);
+            }}
+            className="w-8 h-8 -mr-1.5 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-center text-neutral-700 dark:text-neutral-300 cursor-pointer"
+            aria-label="More options"
+          >
+            <MoreVertical className="w-[18px] h-[18px]" />
+          </button>
+
+          {menuOpen && (
+            <>
+              <div className="fixed inset-0 z-30" onClick={() => setMenuOpen(false)} />
+              <div className="absolute right-0 top-9 z-40 w-44 rounded-xl bg-white dark:bg-[#1a1a1a] border border-neutral-200 dark:border-neutral-800 shadow-xl py-1 text-xs font-medium overflow-hidden">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMenuOpen(false);
+                    void toggleSave(video);
+                  }}
+                  className="w-full px-3.5 py-2.5 flex items-center gap-2.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-left cursor-pointer"
+                >
+                  <Bookmark className="w-4 h-4" fill={saved ? 'currentColor' : 'none'} />
+                  {saved ? tr('saved') : tr('save')}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleShare}
+                  className="w-full px-3.5 py-2.5 flex items-center gap-2.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-left cursor-pointer"
+                >
+                  <Share2 className="w-4 h-4" />
+                  {tr('share')}
+                </button>
+                {video.allowDownload && (
+                  <button
+                    type="button"
+                    onClick={handleDownload}
+                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-left cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    {tr('download')}
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Exact YouTube Mobile Feed Metadata & Quick Action Row (< md) */}
+      <div className="md:hidden px-3.5 pt-2.5 pb-5 space-y-2">
         <button
           type="button"
           onClick={() => onOpen(video)}

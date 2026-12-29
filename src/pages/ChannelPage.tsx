@@ -982,9 +982,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
   const bioText = channel.description?.trim() || (lang === 'bn' ? `${channel.name}-এ স্বাগতম!` : `Welcome to ${channel.name}!`);
 
   return (
-    <div className="max-w-5xl mx-auto pb-8 bg-white dark:bg-[#0F0F0F]">
-      {/* Native-Style Channel Top Bar (<-  Bell  Search  More) — visible on all devices */}
-      <div className="sticky top-0 z-30 h-14 px-2 sm:px-4 bg-white/95 dark:bg-[#0F0F0F]/95 backdrop-blur-sm flex items-center justify-between gap-2">
+    <div className="max-w-[1280px] mx-auto pb-8 bg-white dark:bg-[#0F0F0F] md:px-4">
+      {/* Native-Style Channel Top Bar (<-  Bell  Search  More) — mobile only, desktop uses AppShell YouTube header */}
+      <div className="sticky top-0 z-30 h-14 px-2 sm:px-4 bg-white/95 dark:bg-[#0F0F0F]/95 backdrop-blur-sm flex md:hidden items-center justify-between gap-2">
         {mobileSearchOpen ? (
           <form onSubmit={handleMobileSearchSubmit} className="flex items-center gap-2 w-full px-1">
             <button

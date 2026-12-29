@@ -742,7 +742,7 @@ export const SearchBar: React.FC<SearchBarProps> = ({
   }
 
   return (
-    <div ref={containerRef} className="relative flex-1 max-w-[580px] mx-2 hidden sm:block">
+    <div ref={containerRef} className="relative flex-1 max-w-[600px] w-full">
       <form onSubmit={handleSubmit} className="flex items-center w-full">
         <div className="relative flex-1 min-w-0">
           <input
@@ -756,7 +756,7 @@ export const SearchBar: React.FC<SearchBarProps> = ({
             }}
             onKeyDown={handleKeyDown}
             placeholder={tr('searchPlaceholder')}
-            className="w-full h-10 pl-4 pr-9 rounded-l-full bg-neutral-50 dark:bg-[#121212] border border-neutral-300 dark:border-neutral-700 focus:border-rose-500 dark:focus:border-rose-500 text-sm outline-none transition-colors"
+            className="w-full h-10 pl-4 pr-9 rounded-l-full bg-white dark:bg-[#121212] border border-neutral-300 dark:border-neutral-700 focus:border-sky-600 dark:focus:border-sky-500 text-sm outline-none transition-colors shadow-[inset_0_1px_2px_rgba(0,0,0,0.04)]"
           />
           {value && (
             <button

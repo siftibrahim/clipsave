@@ -109,7 +109,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
       <div
         role="dialog"
         aria-label={tr('notifications')}
-        className="fixed z-50 left-2 right-2 top-[60px] sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:w-full sm:max-w-[440px] max-h-[calc(100dvh-84px)] rounded-2xl bg-white dark:bg-[#181818] border border-neutral-200 dark:border-neutral-800 shadow-2xl flex flex-col overflow-hidden"
+        className="fixed z-50 left-2 right-2 top-[60px] sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:w-full sm:max-w-[440px] md:left-auto md:right-4 md:translate-x-0 md:top-[56px] md:max-w-[420px] max-h-[calc(100dvh-84px)] rounded-2xl bg-white dark:bg-[#181818] border border-neutral-200 dark:border-neutral-800 shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Header */}
         <div className="px-4 py-3 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-2 shrink-0">

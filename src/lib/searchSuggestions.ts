@@ -166,7 +166,7 @@ export function clearSearchHistory(): void {
 }
 
 /**
- * Returns ranked location suggestions merging real ClipSave video locations,
+ * Returns ranked location suggestions merging real TWING BOX video locations,
  * recent user locations, and popular Bangladesh + global cities (BN + EN aware).
  */
 export function getLocationSuggestions(
@@ -263,7 +263,7 @@ export function getLocationSuggestions(
 }
 
 /**
- * Returns ranked tag suggestions combining real ClipSave video tags,
+ * Returns ranked tag suggestions combining real TWING BOX video tags,
  * category-specific tags, and title keyword tags.
  */
 export function getTagSuggestions(options: {

@@ -13,7 +13,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   }
 
   componentDidCatch(error: Error): void {
-    console.error('ClipSave ErrorBoundary:', error);
+    console.error('TWING BOX ErrorBoundary:', error);
   }
 
   render() {
@@ -21,7 +21,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
       return (
         <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#0B0F17] p-6">
           <div className="max-w-md w-full rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131A26] p-6 text-center shadow-sm">
-            <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">ClipSave</h1>
+            <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">TWING BOX</h1>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
               একটি অপ্রত্যাশিত ত্রুটি ঘটেছে। পেজটি রিলোড করে আবার চেষ্টা করুন।
             </p>

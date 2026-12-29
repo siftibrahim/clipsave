@@ -370,7 +370,7 @@ export const LivePage: React.FC<LivePageProps> = ({ streamId, onNavigate }) => {
       if (!navigator.mediaDevices?.getUserMedia) {
         const msg = isBn
           ? 'এই ব্রাউজারে ক্যামেরা সাপোর্ট করে না — অনুগ্রহ করে Chrome বা Safari (HTTPS) ব্যবহার করুন।'
-          : 'Camera API is unavailable. Please open ClipSave in Chrome or Safari over HTTPS.';
+          : 'Camera API is unavailable. Please open TWING BOX in Chrome or Safari over HTTPS.';
         setMediaPermError(msg);
         notify(msg, 'error');
         return;

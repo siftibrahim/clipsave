@@ -837,7 +837,7 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
           <div className="flex items-center gap-2 min-w-0">
             <Shield className="w-5 h-5 text-neutral-900 dark:text-neutral-100 shrink-0" />
             <div className="min-w-0">
-              <div className="text-sm font-semibold truncate">{settings.siteName || 'ClipSave'}</div>
+              <div className="text-sm font-semibold truncate">{settings.siteName || 'TWING BOX'}</div>
               <div className="text-[11px] font-mono text-neutral-500 truncate">Control Center</div>
             </div>
           </div>

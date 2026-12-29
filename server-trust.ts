@@ -274,7 +274,7 @@ interface HardBlockPattern {
 const HARD_BLOCK_PATTERNS: HardBlockPattern[] = [
   {
     category: 'csam_or_child_safety',
-    reason: 'Child safety violation detected by ClipSave automated filter.',
+    reason: 'Child safety violation detected by TWING BOX automated filter.',
     patterns: [
       /\b(csam|child\s*porn|underage\s*sex|cp\s*video|minor\s*nude)\b/i,
       /(শিশু\s*পর্ন|অপ্রাপ্তবয়স্ক\s*যৌন|নাবালিকা\s*নগ্ন)/i,
@@ -282,7 +282,7 @@ const HARD_BLOCK_PATTERNS: HardBlockPattern[] = [
   },
   {
     category: 'adult_explicit',
-    reason: 'Explicit adult or pornographic content is never allowed on ClipSave.',
+    reason: 'Explicit adult or pornographic content is never allowed on TWING BOX.',
     patterns: [
       /\b(porn|pornhub|xnxx|xvideos|xxx\s*video|hardcore\s*sex|nude\s*leak|sex\s*tape|blowjob|hentai\s*18\+|onlyfans\s*leak|call\s*girl\s*rate|escort\s*service)\b/i,
       /\b(choda|chodi|chuda|magi\s*nude|khanki\s*magi|bessa\s*video)\b/i,
@@ -496,7 +496,7 @@ function runContextAwareRulesScan(
       warningLabel: 'Blocked Violation',
       reason: isBangla
         ? 'উচ্চ ঝুঁকিপূর্ণ অনুপযুক্ত কনটেন্ট শনাক্ত হওয়ায় আপলোড ব্লক করা হয়েছে।'
-        : 'High-risk unsafe content blocked by ClipSave safety algorithm.',
+        : 'High-risk unsafe content blocked by TWING BOX safety algorithm.',
     };
   }
 
@@ -579,7 +579,7 @@ async function runGeminiSafetyReview(params: {
     {
       type: 'text',
       text: [
-        'You are ClipSave\'s YouTube-style EDSA (Educational, Documentary, Scientific, Artistic/Drama/Movie) trust & safety classifier.',
+        'You are TWING BOX\'s YouTube-style EDSA (Educational, Documentary, Scientific, Artistic/Drama/Movie) trust & safety classifier.',
         'IMPORTANT CONTEXT RULE: Legitimate movies, Bangla natoks, web series, trailers, horror stories, action scenes, gaming clips, and news reports often contain mild romance, kissing, scary visuals, fake blood, or dramatic fighting.',
         `Settings: dramaContextEnabled=${params.cfg.dramaContextEnabled}, newsContextEnabled=${params.cfg.newsContextEnabled}, gamingContextEnabled=${params.cfg.gamingContextEnabled}, ageGateEnabled=${params.cfg.ageGateEnabled}, sensitivity=${params.cfg.sensitivity}.`,
         'Return one of 4 verdicts:',
@@ -663,7 +663,7 @@ async function runGeminiSafetyReview(params: {
     category: cleanText(parsed.category || 'none', 60) || 'none',
     ageRestricted: verdict === 'age_restricted' || Boolean(parsed.ageRestricted && verdict === 'review'),
     warningLabel: cleanText(parsed.warningLabel || '', 60),
-    reason: cleanText(parsed.reason || 'Reviewed by ClipSave context-aware AI algorithm.', 240),
+    reason: cleanText(parsed.reason || 'Reviewed by TWING BOX context-aware AI algorithm.', 240),
   };
 }
 
@@ -1403,7 +1403,7 @@ export function createTrustSubsystem(deps: TrustSubsystemDeps) {
       });
       if (dup) {
         res.status(409).json({
-          error: 'This video matches an existing upload on another ClipSave channel.',
+          error: 'This video matches an existing upload on another TWING BOX channel.',
           originalChannelName: dup.original.channelName,
           originalTitle: dup.original.title,
         });

@@ -45,6 +45,17 @@ interface VideoPlayerProps {
 }
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+const SEEK_STEP_KEY = 'twingbox_seek_step';
+
+function loadSavedSeekStep(): 5 | 10 {
+  try {
+    const raw = localStorage.getItem(SEEK_STEP_KEY);
+    if (raw === '5') return 5;
+  } catch {
+    // ignore
+  }
+  return 10;
+}
 
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   src,
@@ -70,7 +81,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const seekBarRef = useRef<HTMLDivElement | null>(null);
   const hideTimerRef = useRef<number | null>(null);
+  const skipTimerRef = useRef<number | null>(null);
+  const tapTimerRef = useRef<number | null>(null);
+  const lastTapRef = useRef<{ time: number; side: 'left' | 'right' } | null>(null);
   const lastReportedRef = useRef<number>(0);
   const appliedStartRef = useRef<string>('');
   const lastTickTimeRef = useRef<number | null>(null);
@@ -98,6 +113,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [showControls, setShowControls] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [captionsOn, setCaptionsOn] = useState(Boolean(subtitleUrl));
+  const [scrubbing, setScrubbing] = useState(false);
+  const [seekStep, setSeekStep] = useState<5 | 10>(() => loadSavedSeekStep());
+  const [skipBadge, setSkipBadge] = useState<{ side: 'left' | 'right'; label: string } | null>(null);
 
   useEffect(() => {
     setMediaError(null);
@@ -156,7 +174,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (videoRef.current && !videoRef.current.paused) {
         setShowControls(false);
       }
-    }, 2600);
+    }, 2800);
   }, []);
 
   useEffect(() => {
@@ -177,6 +195,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => {
       document.removeEventListener('fullscreenchange', onFs);
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+      if (skipTimerRef.current) window.clearTimeout(skipTimerRef.current);
+      if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current);
     };
   }, []);
 
@@ -207,11 +227,35 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     (delta: number) => {
       const v = videoRef.current;
       if (!v) return;
-      v.currentTime = Math.max(0, Math.min(v.duration || 0, v.currentTime + delta));
+      const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : durationRef.current;
+      const next = Math.max(0, Math.min(dur || v.currentTime + Math.max(0, delta), v.currentTime + delta));
+      try {
+        v.currentTime = next;
+      } catch {
+        // ignore before metadata
+      }
+      setCurrentTime(next);
+      if (skipTimerRef.current) window.clearTimeout(skipTimerRef.current);
+      setSkipBadge({
+        side: delta < 0 ? 'left' : 'right',
+        label: `${delta < 0 ? '-' : '+'}${Math.abs(delta)}s`,
+      });
+      skipTimerRef.current = window.setTimeout(() => setSkipBadge(null), 650);
       bumpControls();
     },
     [bumpControls]
   );
+
+  const cycleSeekStep = () => {
+    const next: 5 | 10 = seekStep === 10 ? 5 : 10;
+    setSeekStep(next);
+    try {
+      localStorage.setItem(SEEK_STEP_KEY, String(next));
+    } catch {
+      // ignore
+    }
+    bumpControls();
+  };
 
   const toggleMute = useCallback(() => {
     const v = videoRef.current;
@@ -261,16 +305,58 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       } else if (k === 'c' && subtitleUrl) {
         setCaptionsOn((prev) => !prev);
       } else if (e.key === 'ArrowRight' || k === 'l') {
-        seekBy(10);
+        seekBy(seekStep);
       } else if (e.key === 'ArrowLeft' || k === 'j') {
-        seekBy(-10);
+        seekBy(-seekStep);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onToggleTheater, seekBy, subtitleUrl, toggleFullscreen, toggleMute, togglePlay]);
+  }, [onToggleTheater, seekBy, seekStep, subtitleUrl, toggleFullscreen, toggleMute, togglePlay]);
 
-  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const seekFromClientX = (clientX: number) => {
+    const bar = seekBarRef.current;
+    const v = videoRef.current;
+    if (!bar || !v) return;
+    const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : durationRef.current;
+    if (!dur || dur <= 0) return;
+    const rect = bar.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(1, rect.width)));
+    const target = ratio * dur;
+    try {
+      v.currentTime = target;
+    } catch {
+      // ignore
+    }
+    setCurrentTime(target);
+    bumpControls();
+  };
+
+  const handleVideoSurfaceClick = (e: React.MouseEvent<HTMLVideoElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+    const side: 'left' | 'right' = relX < 0.5 ? 'left' : 'right';
+    const now = Date.now();
+
+    if (lastTapRef.current && lastTapRef.current.side === side && now - lastTapRef.current.time < 280) {
+      if (tapTimerRef.current) {
+        window.clearTimeout(tapTimerRef.current);
+        tapTimerRef.current = null;
+      }
+      lastTapRef.current = null;
+      seekBy(side === 'left' ? -seekStep : seekStep);
+      return;
+    }
+
+    lastTapRef.current = { time: now, side };
+    if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current);
+    tapTimerRef.current = window.setTimeout(() => {
+      togglePlay();
+      lastTapRef.current = null;
+    }, 230);
+  };
+
+  const progressPct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
   const activeChapter = getActiveChapter(chapters, currentTime);
 
   return (
@@ -279,7 +365,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       onMouseMove={bumpControls}
       onTouchStart={bumpControls}
       className={`relative w-full bg-black overflow-hidden group select-none ${
-        isTheater ? 'aspect-[21/9] max-h-[75vh] rounded-none' : 'aspect-video md:rounded-2xl'
+        isTheater ? 'aspect-[21/9] max-h-[75vh] rounded-none' : 'aspect-video'
       }`}
     >
       <video
@@ -289,8 +375,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         playsInline
         crossOrigin={subtitleUrl ? 'anonymous' : undefined}
         preload="metadata"
-        onClick={togglePlay}
-        onDoubleClick={() => void toggleFullscreen()}
+        onClick={handleVideoSurfaceClick}
         onPlay={() => {
           setPlaying(true);
           setMediaError(null);
@@ -348,7 +433,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         }}
         onTimeUpdate={(e) => {
           const v = e.currentTarget;
-          setCurrentTime(v.currentTime);
+          if (!scrubbing) setCurrentTime(v.currentTime);
           if (Number.isFinite(v.duration) && v.duration > 0) {
             durationRef.current = v.duration;
           }
@@ -358,7 +443,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           if (!v.paused && !v.seeking && !v.ended) {
             if (lastTickTimeRef.current !== null) {
               const dt = v.currentTime - lastTickTimeRef.current;
-              // Count only natural forward playback (ignore seeks and negative jumps)
               if (dt > 0 && dt <= 2.5 * Math.max(1, v.playbackRate)) {
                 pendingWatchDeltaRef.current += dt;
                 if (pendingWatchDeltaRef.current >= 5) {
@@ -397,6 +481,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           <span className="px-3 py-1 rounded-lg bg-black/55 backdrop-blur-sm text-white text-sm sm:text-base font-bold drop-shadow text-center max-w-[85%]">
             {overlayText}
           </span>
+        </div>
+      )}
+
+      {/* Double-tap seek feedback indicator */}
+      {skipBadge && !mediaError && (
+        <div
+          className={`pointer-events-none absolute top-1/2 -translate-y-1/2 z-20 px-4 py-2 rounded-full bg-black/75 backdrop-blur-sm text-white text-sm font-bold font-mono shadow-xl ${
+            skipBadge.side === 'left' ? 'left-6' : 'right-6'
+          }`}
+        >
+          {skipBadge.label}
         </div>
       )}
 
@@ -476,13 +571,49 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       )}
 
       <div
-        className={`absolute inset-x-0 bottom-0 pt-10 pb-2.5 px-3 bg-gradient-to-t from-black/85 via-black/45 to-transparent transition-opacity duration-200 ${
-          showControls || !playing ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        className={`absolute inset-x-0 bottom-0 pt-10 pb-2 px-3 bg-gradient-to-t from-black/85 via-black/45 to-transparent transition-opacity duration-200 ${
+          showControls || !playing || scrubbing ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
-        <div className="relative h-4 flex items-center cursor-pointer group/bar">
-          <div className="relative w-full h-1 group-hover/bar:h-1.5 rounded-full bg-white/25 transition-all overflow-hidden">
-            <div className="absolute inset-y-0 left-0 bg-white/40" style={{ width: `${bufferedPct}%` }} />
+        {/* Finger-friendly Seek / Scrub Bar (identical on mobile & desktop) */}
+        <div
+          ref={seekBarRef}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            setScrubbing(true);
+            seekFromClientX(e.clientX);
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore
+            }
+          }}
+          onPointerMove={(e) => {
+            if (!scrubbing) return;
+            e.stopPropagation();
+            seekFromClientX(e.clientX);
+          }}
+          onPointerUp={(e) => {
+            e.stopPropagation();
+            try {
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              }
+            } catch {
+              // ignore
+            }
+            setScrubbing(false);
+          }}
+          onPointerCancel={() => setScrubbing(false)}
+          className="relative h-7 flex items-center cursor-pointer touch-none"
+          role="slider"
+          aria-label="Seek"
+          aria-valuemin={0}
+          aria-valuemax={Math.round(duration || 0)}
+          aria-valuenow={Math.round(currentTime || 0)}
+        >
+          <div className="relative w-full h-1.5 rounded-full bg-white/30 overflow-hidden">
+            <div className="absolute inset-y-0 left-0 bg-white/45" style={{ width: `${bufferedPct}%` }} />
             <div className="absolute inset-y-0 left-0 bg-rose-600" style={{ width: `${progressPct}%` }} />
             {duration > 0 && chapters.length >= 2 && chapters.map((ch) => {
               if (ch.timeSec <= 0 || ch.timeSec >= duration) return null;
@@ -496,74 +627,102 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               );
             })}
           </div>
-          <input
-            type="range"
-            min={0}
-            max={duration || 1}
-            step={0.1}
-            value={currentTime}
-            onChange={(e) => {
-              const t = Number(e.target.value);
-              if (videoRef.current) videoRef.current.currentTime = t;
-              setCurrentTime(t);
-            }}
-            className="absolute inset-0 w-full opacity-0 cursor-pointer"
-            aria-label="Seek"
+          <div
+            className={`pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-rose-500 border-2 border-white shadow transition-transform ${
+              scrubbing ? 'scale-125' : ''
+            }`}
+            style={{ left: `${progressPct}%` }}
           />
+          {scrubbing && (
+            <span
+              className="pointer-events-none absolute -top-6 -translate-x-1/2 px-2 py-0.5 rounded bg-black/85 text-white font-mono text-[10px] font-bold tabular-nums"
+              style={{ left: `${Math.min(92, Math.max(8, progressPct))}%` }}
+            >
+              {formatDuration(currentTime)}
+            </span>
+          )}
         </div>
 
-        <div className="mt-1 flex items-center justify-between gap-2 text-white">
-          <div className="flex items-center gap-1 sm:gap-2">
-            <button type="button" onClick={togglePlay} className="w-9 h-9 rounded-full hover:bg-white/15 flex items-center justify-center cursor-pointer" aria-label={playing ? 'Pause' : 'Play'}>
-              {playing ? <Pause className="w-5 h-5" fill="currentColor" /> : <Play className="w-5 h-5 ml-0.5" fill="currentColor" />}
+        {/* Same controls visible across ALL devices (mobile, tablet, desktop) */}
+        <div className="flex items-center justify-between gap-1 text-white">
+          <div className="flex items-center gap-0.5 sm:gap-1 min-w-0">
+            <button
+              type="button"
+              onClick={togglePlay}
+              className="w-8 h-8 rounded-full hover:bg-white/15 flex items-center justify-center shrink-0 cursor-pointer"
+              aria-label={playing ? 'Pause' : 'Play'}
+            >
+              {playing ? <Pause className="w-4 h-4" fill="currentColor" /> : <Play className="w-4 h-4 ml-0.5" fill="currentColor" />}
             </button>
-            <button type="button" onClick={() => seekBy(-10)} className="hidden sm:flex w-8 h-8 rounded-full hover:bg-white/15 items-center justify-center cursor-pointer" aria-label="Rewind 10s">
-              <RotateCcw className="w-4 h-4" />
+            <button
+              type="button"
+              onClick={() => seekBy(-seekStep)}
+              className="h-8 px-1.5 rounded-full hover:bg-white/15 flex items-center gap-0.5 text-[10.5px] font-mono font-bold shrink-0 cursor-pointer"
+              aria-label={`Rewind ${seekStep} seconds`}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{seekStep}</span>
             </button>
-            <button type="button" onClick={() => seekBy(10)} className="hidden sm:flex w-8 h-8 rounded-full hover:bg-white/15 items-center justify-center cursor-pointer" aria-label="Forward 10s">
-              <RotateCw className="w-4 h-4" />
+            <button
+              type="button"
+              onClick={() => seekBy(seekStep)}
+              className="h-8 px-1.5 rounded-full hover:bg-white/15 flex items-center gap-0.5 text-[10.5px] font-mono font-bold shrink-0 cursor-pointer"
+              aria-label={`Forward ${seekStep} seconds`}
+            >
+              <span>{seekStep}</span>
+              <RotateCw className="w-3.5 h-3.5" />
             </button>
-
-            <div className="flex items-center gap-1">
-              <button type="button" onClick={toggleMute} className="w-8 h-8 rounded-full hover:bg-white/15 flex items-center justify-center cursor-pointer" aria-label={muted ? 'Unmute' : 'Mute'}>
-                {muted || volume === 0 ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-              </button>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.05}
-                value={muted ? 0 : volume}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  setVolume(val);
-                  if (videoRef.current) {
-                    videoRef.current.volume = val;
-                    videoRef.current.muted = val === 0;
-                  }
-                  setMuted(val === 0);
-                }}
-                className="hidden sm:block w-16 accent-rose-500 cursor-pointer"
-                aria-label="Volume"
-              />
-            </div>
-
-            <span className="font-mono text-[11.5px] sm:text-xs tabular-nums text-white/90 pl-1 whitespace-nowrap">
-              {formatDuration(currentTime)} / {formatDuration(duration)}
+            <button
+              type="button"
+              onClick={cycleSeekStep}
+              className="h-6 px-1.5 rounded bg-white/15 hover:bg-white/25 text-[9.5px] font-mono font-bold shrink-0 cursor-pointer"
+              title="Switch 5s / 10s skip"
+              aria-label="Toggle skip interval"
+            >
+              {seekStep}s
+            </button>
+            <button
+              type="button"
+              onClick={toggleMute}
+              className="w-8 h-8 rounded-full hover:bg-white/15 flex items-center justify-center shrink-0 cursor-pointer"
+              aria-label={muted ? 'Unmute' : 'Mute'}
+            >
+              {muted || volume === 0 ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={muted ? 0 : volume}
+              onChange={(e) => {
+                const val = Number(e.target.value);
+                setVolume(val);
+                if (videoRef.current) {
+                  videoRef.current.volume = val;
+                  videoRef.current.muted = val === 0;
+                }
+                setMuted(val === 0);
+              }}
+              className="hidden sm:block w-14 accent-rose-500 cursor-pointer"
+              aria-label="Volume"
+            />
+            <span className="font-mono text-[10.5px] sm:text-xs tabular-nums text-white/90 pl-0.5 whitespace-nowrap">
+              {formatDuration(currentTime)}/{formatDuration(duration)}
             </span>
             {activeChapter && (
-              <span className="hidden sm:inline-block max-w-[160px] md:max-w-[240px] truncate text-[11.5px] font-medium text-white/90 pl-2 border-l border-white/25">
+              <span className="hidden md:inline-block max-w-[180px] truncate text-[11px] font-medium text-white/90 pl-2 border-l border-white/25">
                 {activeChapter.label}
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-0.5 shrink-0">
             {subtitleUrl && (
               <button
                 type="button"
                 onClick={() => setCaptionsOn((prev) => !prev)}
-                className={`w-8 h-8 rounded-full flex items-center justify-center cursor-pointer ${
+                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center cursor-pointer ${
                   captionsOn ? 'bg-white/25 text-rose-400' : 'hover:bg-white/15 text-white/80'
                 }`}
                 title="Captions (C)"
@@ -572,7 +731,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 <Captions className="w-4 h-4" />
               </button>
             )}
-            <button type="button" onClick={cycleSpeed} className="h-8 px-2 rounded-lg hover:bg-white/15 font-mono text-xs font-semibold tabular-nums cursor-pointer" title="Playback speed">
+            <button
+              type="button"
+              onClick={cycleSpeed}
+              className="h-7 px-1.5 rounded-lg hover:bg-white/15 font-mono text-[11px] font-semibold tabular-nums cursor-pointer"
+              title="Playback speed"
+            >
               {speed}x
             </button>
             {onToggleTheater && (
@@ -592,17 +756,29 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               <button
                 type="button"
                 onClick={() => onMinimize(videoRef.current?.currentTime || currentTime)}
-                className="w-8 h-8 rounded-full hover:bg-white/15 flex items-center justify-center cursor-pointer"
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-full hover:bg-white/15 flex items-center justify-center cursor-pointer"
                 title={lang === 'bn' ? 'মিনি প্লেয়ার' : 'Mini player'}
                 aria-label="Mini player"
               >
                 <PanelBottomClose className="w-4 h-4" />
               </button>
             )}
-            <button type="button" onClick={() => void togglePiP()} className="hidden sm:flex w-8 h-8 rounded-full hover:bg-white/15 items-center justify-center cursor-pointer" title="Picture in Picture" aria-label="Picture in Picture">
+            <button
+              type="button"
+              onClick={() => void togglePiP()}
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full hover:bg-white/15 flex items-center justify-center cursor-pointer"
+              title="Picture in Picture"
+              aria-label="Picture in Picture"
+            >
               <PictureInPicture2 className="w-4 h-4" />
             </button>
-            <button type="button" onClick={() => void toggleFullscreen()} className="w-8 h-8 rounded-full hover:bg-white/15 flex items-center justify-center cursor-pointer" title="Fullscreen (F)" aria-label="Fullscreen">
+            <button
+              type="button"
+              onClick={() => void toggleFullscreen()}
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full hover:bg-white/15 flex items-center justify-center cursor-pointer"
+              title="Fullscreen (F)"
+              aria-label="Fullscreen"
+            >
               {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
             </button>
           </div>

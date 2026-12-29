@@ -34,16 +34,31 @@ import {
   DEFAULT_MONETIZATION_POLICY,
   fetchChannelMonetizationStatus,
 } from '../lib/trustApi';
+import { StudioUploadsPanel } from '../components/BackgroundUploadBanner';
 import { StudioPromotionsTab } from '../components/StudioPromotionsTab';
+import { useUploadManager } from '../context/UploadContext';
 import type { PayoutRequest, VideoRecord, VideoVisibility } from '../types/media';
 
 interface StudioPageProps {
   onNavigate: (to: string) => void;
 }
 
+type StudioTab = 'overview' | 'content' | 'monetization' | 'promotions';
+
+function getInitialStudioTab(): StudioTab {
+  try {
+    const t = new URLSearchParams(window.location.search).get('tab');
+    if (t === 'content' || t === 'monetization' || t === 'promotions' || t === 'overview') return t;
+  } catch {
+    // ignore
+  }
+  return 'overview';
+}
+
 export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
   const { user, myChannel, settings, updateVideoMetadata, deleteVideoRecord, openAuthModal, notify, tr, lang } = useApp();
-  const [tab, setTab] = useState<'overview' | 'content' | 'monetization' | 'promotions'>('overview');
+  const { activeJobsCount } = useUploadManager();
+  const [tab, setTab] = useState<StudioTab>(getInitialStudioTab);
   const [myVideos, setMyVideos] = useState<VideoRecord[]>([]);
   const [payouts, setPayouts] = useState<PayoutRequest[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -314,10 +329,18 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
             >
               <Icon className="w-4 h-4" />
               {item.label}
+              {item.id === 'content' && activeJobsCount > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold tabular-nums leading-none">
+                  {activeJobsCount}
+                </span>
+              )}
             </button>
           );
         })}
       </div>
+
+      {/* Inline YouTube Studio–style upload queue (never floats over other pages) */}
+      <StudioUploadsPanel onNavigate={onNavigate} />
 
       {tab === 'overview' && (
         <div className="space-y-6">
@@ -567,7 +590,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
             <p className={`text-xs font-semibold ${eligible ? 'text-emerald-600' : 'text-neutral-500'}`}>
               {eligible
                 ? lang === 'bn'
-                  ? 'অভিনন্দন! আপনার চ্যানেল ClipSave মনিটাইজেশনের সব শর্ত পূরণ করেছে।'
+                  ? 'অভিনন্দন! আপনার চ্যানেল TWING BOX মনিটাইজেশনের সব শর্ত পূরণ করেছে।'
                   : 'Congratulations! Your channel meets all monetization requirements.'
                 : lang === 'bn'
                   ? 'সব শর্ত পূরণ করতে নিয়মিত মৌলিক ভিডিও আপলোড করুন।'
@@ -651,7 +674,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
               <div className="space-y-1">
                 <h2 className="font-bold text-base">Delete video?</h2>
                 <p className="text-xs text-neutral-500">
-                  This will permanently remove <span className="font-semibold text-neutral-800 dark:text-neutral-200">{confirmDeleteVideo.title}</span> from ClipSave. This cannot be undone.
+                  This will permanently remove <span className="font-semibold text-neutral-800 dark:text-neutral-200">{confirmDeleteVideo.title}</span> from TWING BOX. This cannot be undone.
                 </p>
               </div>
               <button

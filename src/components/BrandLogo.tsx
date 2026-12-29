@@ -63,7 +63,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
             inverted ? 'text-white' : 'text-slate-900 dark:text-slate-100'
           }`}
         >
-          Clip<span className={inverted ? 'text-amber-200' : 'text-rose-600 dark:text-rose-500'}>Save</span>
+          TWING <span className={inverted ? 'text-amber-200' : 'text-rose-600 dark:text-rose-500'}>BOX</span>
         </span>
       )}
     </span>

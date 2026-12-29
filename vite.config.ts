@@ -15,8 +15,8 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'ClipSave – Video Discovery & Download Manager',
-          short_name: 'ClipSave',
+          name: 'TWING BOX – Video Upload, Streaming & Channel Platform',
+          short_name: 'TWING BOX',
           description: 'Discover, stream, detect video links, and manage authorized MP4 & MP3 downloads across devices.',
           theme_color: '#E11D48',
           background_color: '#0B0F17',

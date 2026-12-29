@@ -160,7 +160,7 @@ export const AdminFinanceView: React.FC<Props> = ({
               type="button"
               onClick={() =>
                 exportToCsv(
-                  'clipsave-ledger.csv',
+                  'twingbox-ledger.csv',
                   ['TxID', 'Type', 'AmountUSD', 'Note', 'Actor', 'Date'],
                   transactions.map((t) => [
                     t.txId,

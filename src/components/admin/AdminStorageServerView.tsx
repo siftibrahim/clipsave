@@ -301,8 +301,8 @@ export const AdminStorageServerView: React.FC<Props> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-neutral-600 dark:text-neutral-400">
               {lang === 'bn'
-                ? 'Cloudflare Dashboard → R2 → clipsave-media → Settings → CORS Policy-তে এটি পেস্ট করুন:'
-                : 'Paste into Cloudflare Dashboard → R2 → clipsave-media → Settings → CORS Policy:'}
+                ? 'Cloudflare Dashboard → R2 → twingbox-media → Settings → CORS Policy-তে এটি পেস্ট করুন:'
+                : 'Paste into Cloudflare Dashboard → R2 → twingbox-media → Settings → CORS Policy:'}
             </span>
             <button
               type="button"

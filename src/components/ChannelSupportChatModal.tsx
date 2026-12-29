@@ -277,7 +277,7 @@ export const ChannelSupportChatModal: React.FC<ChannelSupportChatModalProps> = (
     >
       <div
         role="dialog"
-        aria-label={isBn ? 'ক্লিপসেভ লাইভ সাপোর্ট' : 'ClipSave Live Support'}
+        aria-label={isBn ? 'TWING BOX লাইভ সাপোর্ট' : 'TWING BOX Live Support'}
         data-allow-copy="true"
         onClick={(e) => e.stopPropagation()}
         onTouchStart={(e) => e.stopPropagation()}
@@ -294,7 +294,7 @@ export const ChannelSupportChatModal: React.FC<ChannelSupportChatModalProps> = (
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <span className="font-semibold text-sm truncate">ClipSave Support</span>
+                <span className="font-semibold text-sm truncate">TWING BOX Support</span>
                 <BadgeCheck className="w-4 h-4 text-white/95 shrink-0" />
               </div>
               <div className="text-[11px] text-white/85 flex items-center gap-1.5 truncate">
@@ -357,7 +357,7 @@ export const ChannelSupportChatModal: React.FC<ChannelSupportChatModalProps> = (
                 <ShieldCheck className="w-6 h-6" />
               </div>
               <p className="text-sm font-semibold text-neutral-900 dark:text-white">
-                {isBn ? 'ক্লিপসেভ সাপোর্টে স্বাগতম' : 'Welcome to ClipSave Support'}
+                {isBn ? 'TWING BOX সাপোর্টে স্বাগতম' : 'Welcome to TWING BOX Support'}
               </p>
               <p className="text-xs text-neutral-500 leading-relaxed">
                 {isBn

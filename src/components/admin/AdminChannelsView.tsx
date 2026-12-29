@@ -371,7 +371,7 @@ export const AdminChannelsView: React.FC<Props> = ({
             type="button"
             onClick={() =>
               exportToCsv(
-                'clipsave-channels.csv',
+                'twingbox-channels.csv',
                 ['UID', 'Name', 'Handle', 'Subscribers', 'Videos', 'Verified', 'Monetized', 'Suspended'],
                 filtered.map((c) => [
                   c.uid,

@@ -44,11 +44,11 @@ export const AdminSettingsControlsView: React.FC<Props> = ({
   const w = platformState?.website;
   const c = platformState?.controls;
 
-  const [siteName, setSiteName] = useState(w?.siteName || 'ClipSave');
+  const [siteName, setSiteName] = useState(w?.siteName || 'TWING BOX');
   const [logoUrl, setLogoUrl] = useState(w?.logoUrl || '');
   const [faviconUrl, setFaviconUrl] = useState(w?.faviconUrl || '');
   const [description, setDescription] = useState(w?.description || '');
-  const [seoTitle, setSeoTitle] = useState(w?.seoTitle || 'ClipSave – Video Streaming Platform');
+  const [seoTitle, setSeoTitle] = useState(w?.seoTitle || 'TWING BOX – Video Streaming Platform');
   const [seoDescription, setSeoDescription] = useState(w?.seoDescription || '');
   const [homepageLayout, setHomepageLayout] = useState<'grid' | 'compact' | 'featured'>(
     w?.homepageLayout || 'grid'
@@ -85,7 +85,7 @@ export const AdminSettingsControlsView: React.FC<Props> = ({
     setSaving(true);
     try {
       const websitePayload = {
-        siteName: siteName.trim().slice(0, 80) || 'ClipSave',
+        siteName: siteName.trim().slice(0, 80) || 'TWING BOX',
         logoUrl: logoUrl.trim().slice(0, 500),
         faviconUrl: faviconUrl.trim().slice(0, 500),
         description: description.trim().slice(0, 300),

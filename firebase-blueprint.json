@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Authenticated ClipSave user profile and privacy preferences (PII-free)",
+      "description": "Authenticated TWING BOX user profile and privacy preferences (PII-free)",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -61,7 +61,7 @@
     },
     "Video": {
       "title": "Video",
-      "description": "Uploaded video or vertical Short hosted in ClipSave storage",
+      "description": "Uploaded video or vertical Short hosted in TWING BOX storage",
       "type": "object",
       "properties": {
         "videoId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },

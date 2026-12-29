@@ -304,7 +304,7 @@ export const AdminReportsCopyrightView: React.FC<Props> = ({
               description={
                 lang === 'bn'
                   ? 'কেউ এক চ্যানেলের ভিডিও অন্য চ্যানেলে আপলোড করার চেষ্টা করলে সাথে সাথে ব্লক হয়ে এখানে দেখা যাবে।'
-                  : 'Re-uploads matching another ClipSave channel are blocked automatically and logged here.'
+                  : 'Re-uploads matching another TWING BOX channel are blocked automatically and logged here.'
               }
             />
           ) : (
@@ -379,7 +379,7 @@ export const AdminReportsCopyrightView: React.FC<Props> = ({
               <div>
                 <h3 className="text-sm font-semibold">
                   {lang === 'bn'
-                    ? 'ClipSave কন্টেক্সট-সচেতন অ্যালগরিদম (ইউটিউব EDSA মডেল)'
+                    ? 'TWING BOX কন্টেক্সট-সচেতন অ্যালগরিদম (ইউটিউব EDSA মডেল)'
                     : 'Context-Aware Safety Algorithm (YouTube EDSA Model)'}
                 </h3>
                 <p className="text-xs text-neutral-500">
@@ -437,7 +437,7 @@ export const AdminReportsCopyrightView: React.FC<Props> = ({
               description={
                 lang === 'bn'
                   ? 'ক্ষতিকর, অশ্লীল, হিংসাত্মক বা প্রতারণামূলক ভিডিও আপলোড করার চেষ্টা করলে অ্যালগরিদম তা ধরে এখানে দেখাবে।'
-                  : 'Unsafe or abusive uploads blocked/flagged by ClipSave automated screening appear here.'
+                  : 'Unsafe or abusive uploads blocked/flagged by TWING BOX automated screening appear here.'
               }
             />
           ) : (

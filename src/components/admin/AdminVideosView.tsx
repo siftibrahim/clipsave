@@ -283,7 +283,7 @@ export const AdminVideosView: React.FC<Props> = ({
             type="button"
             onClick={() =>
               exportToCsv(
-                'clipsave-videos.csv',
+                'twingbox-videos.csv',
                 ['VideoID', 'Title', 'Channel', 'Category', 'Visibility', 'Views', 'Likes', 'SizeBytes', 'PublishIP', 'PublishLocation', 'PublishDevice'],
                 filtered.map((v) => [
                   v.videoId,

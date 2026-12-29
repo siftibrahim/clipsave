@@ -2,7 +2,7 @@ import type { AppLanguage } from '../types/media';
 
 const dict = {
   bn: {
-    brand: 'ClipSave',
+    brand: 'TWING BOX',
     searchPlaceholder: 'ভিডিও বা চ্যানেল খুঁজুন...',
     searchBtn: 'খুঁজুন',
     upload: 'আপলোড',
@@ -76,7 +76,7 @@ const dict = {
     phoneVerifiedBadge: 'মোবাইল ভেরিফায়েড',
     emailVerifiedBadge: 'ইমেইল ভেরিফায়েড',
     creatorVerifyTitle: 'চ্যানেল ও ভিডিও পাবলিশের আগে ভেরিফিকেশন প্রয়োজন',
-    creatorVerifyDesc: 'প্রতিটি ClipSave ক্রিয়েটরের ইমেইল ও মোবাইল নাম্বার (ওটিপি) দুটোই ভেরিফায়েড হতে হবে।',
+    creatorVerifyDesc: 'প্রতিটি TWING BOX ক্রিয়েটরের ইমেইল ও মোবাইল নাম্বার (ওটিপি) দুটোই ভেরিফায়েড হতে হবে।',
     superAdminTitle: 'সুপার অ্যাডমিন কমান্ড সেন্টার',
     superAdminLogout: 'অ্যাডমিন সেশন লগআউট',
 
@@ -102,7 +102,7 @@ const dict = {
 
     // Home
     welcomeTitle: 'আপনার নিজস্ব ভিডিও প্ল্যাটফর্ম',
-    welcomeSubtitle: 'যেকোনো MP4, WebM বা MOV ভিডিও সরাসরি ClipSave স্টোরেজে আপলোড করুন, শর্টস বানান, লাইভে যান, চ্যানেল সাজান ও শেয়ার করুন।',
+    welcomeSubtitle: 'যেকোনো MP4, WebM বা MOV ভিডিও সরাসরি TWING BOX স্টোরেজে আপলোড করুন, শর্টস বানান, লাইভে যান, চ্যানেল সাজান ও শেয়ার করুন।',
     uploadFirstVideo: 'প্রথম ভিডিও আপলোড করুন',
     noVideosYet: 'এখনো কোনো ভিডিও আপলোড করা হয়নি',
     noCategoryVideos: 'এই ক্যাটাগরিতে এখনো কোনো ভিডিও নেই।',
@@ -117,7 +117,7 @@ const dict = {
 
     // Upload Studio
     uploadTitle: 'ভিডিও আপলোড স্টুডিও',
-    uploadSubtitle: 'ভিডিও সরাসরি ClipSave-এর নিজস্ব স্টোরেজে সংরক্ষিত হবে এবং সাথে সাথেই সবাই দেখতে ও শেয়ার করতে পারবে।',
+    uploadSubtitle: 'ভিডিও সরাসরি TWING BOX-এর নিজস্ব স্টোরেজে সংরক্ষিত হবে এবং সাথে সাথেই সবাই দেখতে ও শেয়ার করতে পারবে।',
     dropTitle: 'আপলোড করতে ভিডিও ফাইল টেনে আনুন বা নির্বাচন করুন',
     dropHint: 'সমর্থিত ফরম্যাট: MP4, WebM, MOV (সর্বোচ্চ ২৫০ MB)',
     chooseFile: 'ফাইল নির্বাচন করুন',
@@ -230,7 +230,7 @@ const dict = {
     totalViews: 'মোট ভিউ',
     maintenanceMode: 'মেইনটেন্যান্স মোড',
     maintenanceDesc: 'চালু থাকলে সাধারণ দর্শকদের জন্য সাইট সাময়িকভাবে বন্ধ দেখাবে।',
-    maintenanceScreenTitle: 'ClipSave রক্ষণাবেক্ষণ চলছে',
+    maintenanceScreenTitle: 'TWING BOX রক্ষণাবেক্ষণ চলছে',
     maintenanceScreenDesc: 'আমরা সিস্টেম আপডেট করছি। কিছুক্ষণ পর আবার চেষ্টা করুন।',
     allVideos: 'সব আপলোডেড ভিডিও',
     lightMode: 'লাইট মোড',
@@ -238,7 +238,7 @@ const dict = {
     languageLabel: 'ভাষা',
   },
   en: {
-    brand: 'ClipSave',
+    brand: 'TWING BOX',
     searchPlaceholder: 'Search videos or channels...',
     searchBtn: 'Search',
     upload: 'Upload',
@@ -311,7 +311,7 @@ const dict = {
     phoneVerifiedBadge: 'Mobile verified',
     emailVerifiedBadge: 'Email verified',
     creatorVerifyTitle: 'Verification required before creating channels or publishing',
-    creatorVerifyDesc: 'Every ClipSave creator must verify both their email address and mobile number via SMS OTP.',
+    creatorVerifyDesc: 'Every TWING BOX creator must verify both their email address and mobile number via SMS OTP.',
     superAdminTitle: 'Super Admin Command Center',
     superAdminLogout: 'End admin session',
 
@@ -334,7 +334,7 @@ const dict = {
     noNotifications: 'You are all caught up.',
 
     welcomeTitle: 'Your own video platform',
-    welcomeSubtitle: 'Upload MP4, WebM, or MOV videos directly to ClipSave storage. Create Shorts, go live, build playlists, and manage your own channel.',
+    welcomeSubtitle: 'Upload MP4, WebM, or MOV videos directly to TWING BOX storage. Create Shorts, go live, build playlists, and manage your own channel.',
     uploadFirstVideo: 'Upload your first video',
     noVideosYet: 'No videos uploaded yet',
     noCategoryVideos: 'No videos in this category yet.',
@@ -348,7 +348,7 @@ const dict = {
     retry: 'Retry',
 
     uploadTitle: 'Creator Upload Studio',
-    uploadSubtitle: 'Videos are stored directly on ClipSave storage and ready to stream, like, comment, and share immediately.',
+    uploadSubtitle: 'Videos are stored directly on TWING BOX storage and ready to stream, like, comment, and share immediately.',
     dropTitle: 'Drag and drop video file to upload',
     dropHint: 'Supported formats: MP4, WebM, MOV (up to 250 MB)',
     chooseFile: 'Select file',
@@ -428,7 +428,7 @@ const dict = {
     clearHistory: 'Clear history',
     pauseHistory: 'Pause history',
     resumeHistory: 'Resume history',
-    confirmDeleteVideo: 'Permanently delete this video from ClipSave storage?',
+    confirmDeleteVideo: 'Permanently delete this video from TWING BOX storage?',
     videoDeleted: 'Video deleted',
 
     searchTitle: 'Search results',
@@ -453,7 +453,7 @@ const dict = {
     totalViews: 'Total views',
     maintenanceMode: 'Maintenance mode',
     maintenanceDesc: 'Temporarily show a maintenance screen to non-admin visitors.',
-    maintenanceScreenTitle: 'ClipSave is under maintenance',
+    maintenanceScreenTitle: 'TWING BOX is under maintenance',
     maintenanceScreenDesc: 'We are updating our systems. Please check back shortly.',
     allVideos: 'All uploaded videos',
     lightMode: 'Light mode',

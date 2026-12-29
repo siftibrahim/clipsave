@@ -98,7 +98,7 @@ export const AnnouncementVideoModal: React.FC<AnnouncementVideoModalProps> = ({
               {lang === 'bn' ? 'অ্যানাউন্সমেন্ট' : 'Announcement'}
             </span>
             <span className="inline-flex items-center gap-1 text-xs font-semibold text-neutral-200 truncate">
-              <span className="truncate">{activeAnnouncement.channelName || 'ClipSave Official'}</span>
+              <span className="truncate">{activeAnnouncement.channelName || 'TWING BOX Official'}</span>
               <BadgeCheck className="w-3.5 h-3.5 text-sky-400 shrink-0" />
             </span>
           </div>

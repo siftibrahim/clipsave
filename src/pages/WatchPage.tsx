@@ -26,6 +26,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -107,6 +108,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   const [bellOpen, setBellOpen] = useState(false);
   const viewCountedRef = useRef<string>('');
   const watchAccumRef = useRef<number>(0);
+  const reactBusyRef = useRef<boolean>(false);
   const fsCommentsRef = useRef<VideoComment[]>([]);
   const srvCommentsRef = useRef<VideoComment[]>([]);
   const [qualifiedViews, setQualifiedViews] = useState(0);
@@ -425,13 +427,14 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   };
 
   const handleReact = async (kind: 'like' | 'dislike') => {
-    if (!video) return;
+    if (!video || reactBusyRef.current) return;
     if (!user) { openAuthModal(); return; }
     if (!user.emailVerified) {
       notify(lang === 'bn' ? 'লাইক করার আগে ইমেইল ভেরিফাই করুন।' : 'Please verify your email before liking.', 'info');
       return;
     }
 
+    reactBusyRef.current = true;
     // 0ms optimistic UI update so Like/Dislike feels instant!
     const prevReaction = reaction;
     const prevLikes = video.likesCount;
@@ -454,39 +457,72 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     patchVideoCounts(video.videoId, { likesCount: nextLikes, dislikesCount: nextDislikes });
 
     try {
-      const ref = doc(db, 'videos', video.videoId, 'likes', user.uid);
+      const rRef = doc(db, 'videos', video.videoId, 'likes', user.uid);
       const vRef = doc(db, 'videos', video.videoId);
-      const batch = writeBatch(db);
-      if (prevReaction === kind) {
-        batch.delete(ref);
-        batch.update(vRef, {
-          [kind === 'like' ? 'likesCount' : 'dislikesCount']: increment(-1),
+      const txResult = await runTransaction(db, async (tx) => {
+        const [vSnap, rSnap] = await Promise.all([tx.get(vRef), tx.get(rRef)]);
+        if (!vSnap.exists()) throw new Error('Video not found');
+        const vData = vSnap.data() as Record<string, unknown>;
+        const curLikes = Number(vData.likesCount || 0);
+        const curDislikes = Number(vData.dislikesCount || 0);
+        const prevSrv: 'like' | 'dislike' | null = rSnap.exists()
+          ? (rSnap.data().reaction === 'dislike' ? 'dislike' : 'like')
+          : null;
+
+        if (prevSrv === kind) {
+          const likesNext = kind === 'like' ? Math.max(0, curLikes - 1) : curLikes;
+          const dislikesNext = kind === 'dislike' ? Math.max(0, curDislikes - 1) : curDislikes;
+          tx.delete(rRef);
+          tx.update(vRef, {
+            likesCount: likesNext,
+            dislikesCount: dislikesNext,
+            updatedAt: serverTimestamp(),
+          });
+          return { reaction: null as 'like' | 'dislike' | null, likesCount: likesNext, dislikesCount: dislikesNext, addedLike: false };
+        }
+
+        let likesNext = curLikes;
+        let dislikesNext = curDislikes;
+        if (prevSrv === 'like') likesNext = Math.max(0, likesNext - 1);
+        if (prevSrv === 'dislike') dislikesNext = Math.max(0, dislikesNext - 1);
+        if (kind === 'like') likesNext += 1;
+        else dislikesNext += 1;
+
+        if (rSnap.exists()) {
+          tx.update(rRef, { reaction: kind, likedAt: serverTimestamp() });
+        } else {
+          tx.set(rRef, { uid: user.uid, reaction: kind, likedAt: serverTimestamp() });
+        }
+        tx.update(vRef, {
+          likesCount: likesNext,
+          dislikesCount: dislikesNext,
           updatedAt: serverTimestamp(),
         });
-        await batch.commit();
-      } else {
-        batch.set(ref, { uid: user.uid, reaction: kind, likedAt: serverTimestamp() });
-        const patch: Record<string, unknown> = {
-          [kind === 'like' ? 'likesCount' : 'dislikesCount']: increment(1),
-          updatedAt: serverTimestamp(),
-        };
-        if (prevReaction) patch[prevReaction === 'like' ? 'likesCount' : 'dislikesCount'] = increment(-1);
-        batch.update(vRef, patch);
-        await batch.commit();
-        if (kind === 'like') {
-          void pushNotification(video.ownerUid, {
-            type: 'like',
-            title: `${myChannel?.name || user.displayName || 'Someone'} liked "${video.title.slice(0, 60)}"`,
-            link: `/watch/${video.videoId}`,
-          });
-        }
+        return { reaction: kind, likesCount: likesNext, dislikesCount: dislikesNext, addedLike: kind === 'like' };
+      });
+
+      setReaction(txResult.reaction);
+      setVideo((prev) =>
+        prev ? { ...prev, likesCount: txResult.likesCount, dislikesCount: txResult.dislikesCount } : prev
+      );
+      patchVideoCounts(video.videoId, { likesCount: txResult.likesCount, dislikesCount: txResult.dislikesCount });
+
+      if (txResult.addedLike) {
+        void pushNotification(video.ownerUid, {
+          type: 'like',
+          title: `${myChannel?.name || user.displayName || 'Someone'} liked "${video.title.slice(0, 60)}"`,
+          link: `/watch/${video.videoId}`,
+        });
       }
-    } catch {
+    } catch (err) {
+      console.warn('Reaction update failed:', err);
       // Revert cleanly if Firestore rejects
       setReaction(prevReaction);
       setVideo((prev) => (prev ? { ...prev, likesCount: prevLikes, dislikesCount: prevDislikes } : prev));
       patchVideoCounts(video.videoId, { likesCount: prevLikes, dislikesCount: prevDislikes });
       notify(lang === 'bn' ? 'লাইক আপডেট করা যায়নি, আবার চেষ্টা করুন।' : 'Could not update reaction. Please try again.', 'error');
+    } finally {
+      reactBusyRef.current = false;
     }
   };
 

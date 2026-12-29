@@ -130,7 +130,7 @@ export const AdminSecurityAuditView: React.FC<Props> = ({
                 type="button"
                 onClick={() =>
                   exportToCsv(
-                    'clipsave-audit-logs.csv',
+                    'twingbox-audit-logs.csv',
                     ['Timestamp', 'Actor', 'Role', 'Action', 'Target', 'Previous', 'New', 'IP', 'Status'],
                     filteredLogs.map((l) => [
                       l.timestamp,

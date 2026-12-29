@@ -114,22 +114,38 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
     window.addEventListener('beforeunload', onBeforeUnload);
 
-    // Best-effort Wake Lock so mobile screen doesn't sleep mid-upload
+    // Best-effort Wake Lock so mobile screen doesn't sleep mid-upload, re-acquired on return from Home button/app switch.
+    // Uploads are intentionally NEVER aborted on visibilitychange, pagehide, or blur.
+    let disposed = false;
     let wakeLockSentinel: { release?: () => Promise<void> } | null = null;
     const navWithWakeLock = navigator as Navigator & {
       wakeLock?: { request?: (type: 'screen') => Promise<{ release?: () => Promise<void> }> };
     };
-    if (navWithWakeLock.wakeLock?.request) {
+    const requestWakeLock = () => {
+      if (disposed || document.visibilityState !== 'visible' || !navWithWakeLock.wakeLock?.request) return;
       void navWithWakeLock.wakeLock
         .request('screen')
         .then((sentinel) => {
+          if (disposed) {
+            if (sentinel?.release) void sentinel.release().catch(() => {});
+            return;
+          }
           wakeLockSentinel = sentinel;
         })
         .catch(() => {});
-    }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        requestWakeLock();
+      }
+    };
+    requestWakeLock();
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
+      disposed = true;
       window.removeEventListener('beforeunload', onBeforeUnload);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (wakeLockSentinel?.release) {
         void wakeLockSentinel.release().catch(() => {});
       }
@@ -233,8 +249,8 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setJobs((prev) => [initialJob, ...prev.slice(0, 4)]);
       notify(
         isBn
-          ? 'ব্যাকগ্রাউন্ডে আপলোড শুরু হয়েছে — আপনি অন্য পেজে ঘুরতে পারবেন!'
-          : 'Uploading in background — feel free to browse ClipSave!',
+          ? 'স্টুডিওতে আপলোড শুরু হয়েছে — অন্য পেজে গেলেও বা ভিডিও দেখলেও বন্ধ হবে না!'
+          : 'Uploading in Studio — keeps running while you browse or watch!',
         'info'
       );
 
@@ -449,7 +465,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             const reason = safetySettled.value.reason;
             const msg = isBn
               ? `আপলোড ব্লক করা হয়েছে (নিরাপত্তা নীতি): ${reason || 'অনুপযুক্ত বা ক্ষতিকর ভিডিও শনাক্ত হয়েছে।'}`
-              : `Upload blocked by ClipSave safety policy: ${reason || 'Harmful or unsafe content detected.'}`;
+              : `Upload blocked by TWING BOX safety policy: ${reason || 'Harmful or unsafe content detected.'}`;
             patchJob(jobId, (j) => ({ ...j, status: 'error', error: msg, stage: '', speedBps: 0 }));
             notify(msg, 'error');
             return;

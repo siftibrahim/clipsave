@@ -859,7 +859,7 @@ export async function runR2CorsDiagnostic(superAdminToken?: string): Promise<{
         message: 'Timed out contacting Cloudflare R2 endpoint.',
       });
     };
-    xhr.send('clipsave-r2-diag-ok');
+    xhr.send('twingbox-r2-diag-ok');
   });
 }
 

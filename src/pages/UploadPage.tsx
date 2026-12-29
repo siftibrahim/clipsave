@@ -389,8 +389,8 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
     });
 
     if (jobId) {
-      // Handed off safely to global background uploader — user can now freely browse ClipSave!
-      onNavigate('/');
+      // Handed off safely to background uploader inside Studio — user can browse/watch or minimize freely
+      onNavigate('/studio?tab=content');
     }
   };
 

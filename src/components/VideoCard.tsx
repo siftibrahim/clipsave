@@ -11,7 +11,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { doc, getDoc, increment, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { doc, getDoc, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { useApp } from '../context/AppContext';
 import { db } from '../lib/firebase';
 import { formatDuration, formatRelativeTime, formatViews } from '../lib/format';
@@ -109,27 +109,39 @@ export const VideoCard: React.FC<VideoCardProps> = ({
     try {
       const rRef = doc(db, 'videos', video.videoId, 'likes', user.uid);
       const vRef = doc(db, 'videos', video.videoId);
-      const snap = await getDoc(rRef);
-      const wasLiked = snap.exists() && (snap.data().reaction === 'like' || !snap.data().reaction);
-      const batch = writeBatch(db);
-      if (wasLiked) {
-        batch.delete(rRef);
-        batch.update(vRef, { likesCount: increment(-1), updatedAt: serverTimestamp() });
-        await batch.commit();
-        setLiked(false);
-      } else {
-        const hadDislike = snap.exists() && snap.data().reaction === 'dislike';
-        batch.set(rRef, { uid: user.uid, reaction: 'like', likedAt: serverTimestamp() });
-        const patch: Record<string, unknown> = {
-          likesCount: increment(1),
-          updatedAt: serverTimestamp(),
-        };
-        if (hadDislike) patch.dislikesCount = increment(-1);
-        batch.update(vRef, patch);
-        await batch.commit();
-        setLiked(true);
-      }
-    } catch {
+      const res = await runTransaction(db, async (tx) => {
+        const [vSnap, rSnap] = await Promise.all([tx.get(vRef), tx.get(rRef)]);
+        if (!vSnap.exists()) throw new Error('Video not found');
+        const vData = vSnap.data() as Record<string, unknown>;
+        const curLikes = Number(vData.likesCount || 0);
+        const curDislikes = Number(vData.dislikesCount || 0);
+        const prevSrv = rSnap.exists()
+          ? (rSnap.data().reaction === 'dislike' ? 'dislike' : 'like')
+          : null;
+
+        if (prevSrv === 'like') {
+          const likesNext = Math.max(0, curLikes - 1);
+          tx.delete(rRef);
+          tx.update(vRef, { likesCount: likesNext, updatedAt: serverTimestamp() });
+          return { liked: false, likesCount: likesNext, dislikesCount: curDislikes };
+        }
+
+        const likesNext = curLikes + 1;
+        const dislikesNext = prevSrv === 'dislike' ? Math.max(0, curDislikes - 1) : curDislikes;
+        if (rSnap.exists()) {
+          tx.update(rRef, { reaction: 'like', likedAt: serverTimestamp() });
+        } else {
+          tx.set(rRef, { uid: user.uid, reaction: 'like', likedAt: serverTimestamp() });
+        }
+        const patch: Record<string, unknown> = { likesCount: likesNext, updatedAt: serverTimestamp() };
+        if (prevSrv === 'dislike') patch.dislikesCount = dislikesNext;
+        tx.update(vRef, patch);
+        return { liked: true, likesCount: likesNext, dislikesCount: dislikesNext };
+      });
+      setLiked(res.liked);
+      patchVideoCounts(video.videoId, { likesCount: res.likesCount, dislikesCount: res.dislikesCount });
+    } catch (err) {
+      console.warn('VideoCard like update failed:', err);
       setLiked(prevLiked);
       patchVideoCounts(video.videoId, { likesCount: video.likesCount });
       notify(lang === 'bn' ? 'লাইক আপডেট করা যায়নি।' : 'Could not update like.', 'error');
@@ -317,7 +329,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             onOpen(video);
           }
         }}
-        className="relative w-full aspect-video rounded-none sm:rounded-xl overflow-hidden bg-black cursor-pointer"
+        className="relative w-full aspect-video rounded-none overflow-hidden bg-black cursor-pointer"
       >
         {/* Subtle blurred ambient backdrop prevents harsh black sidebars for portrait/square videos */}
         {hasImageThumb && (
@@ -418,11 +430,11 @@ export const VideoCard: React.FC<VideoCardProps> = ({
       </div>
 
       {/* Exact YouTube Mobile Feed Metadata & Quick Action Row */}
-      <div className="px-3.5 sm:px-0 pt-2.5 pb-5 sm:pb-2 space-y-2">
+      <div className="px-3.5 pt-2.5 pb-5 space-y-2">
         <button
           type="button"
           onClick={() => onOpen(video)}
-          className="text-left w-full text-[15.5px] sm:text-[15px] font-semibold leading-snug text-neutral-950 dark:text-neutral-100 line-clamp-2 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
+          className="text-left w-full text-[15.5px] font-semibold leading-snug text-neutral-950 dark:text-neutral-100 line-clamp-2 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
         >
           {video.title}
         </button>
@@ -526,7 +538,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
               {menuOpen && (
                 <>
                   <div className="fixed inset-0 z-30" onClick={() => setMenuOpen(false)} />
-                  <div className="absolute right-0 bottom-9 sm:bottom-auto sm:top-9 z-40 w-44 rounded-xl bg-white dark:bg-[#1a1a1a] border border-neutral-200 dark:border-neutral-800 shadow-xl py-1 text-xs font-medium overflow-hidden">
+                  <div className="absolute right-0 bottom-9 z-40 w-44 rounded-xl bg-white dark:bg-[#1a1a1a] border border-neutral-200 dark:border-neutral-800 shadow-xl py-1 text-xs font-medium overflow-hidden">
                     <button
                       type="button"
                       onClick={(e) => {

@@ -23,8 +23,10 @@ import {
   TvMinimalPlay,
   UserCircle2,
   Video,
+  X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useUploadManager } from '../context/UploadContext';
 import { formatRelativeTime } from '../lib/format';
 import { AuthModal } from './AuthModal';
 import { BrandLogo } from './BrandLogo';
@@ -63,9 +65,10 @@ export const AppShell: React.FC<AppShellProps> = ({
     browserNotifEnabled,
     requestBrowserNotifications,
   } = useApp();
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const { activeJobsCount } = useUploadManager();
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [searchInput, setSearchInput] = useState('');
-  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
 
   useEffect(() => {
@@ -74,6 +77,11 @@ export const AppShell: React.FC<AppShellProps> = ({
       const qParam = sp.get('q') || '';
       if (qParam) setSearchInput(qParam);
     }
+  }, [currentPath]);
+
+  useEffect(() => {
+    setDrawerOpen(false);
+    setNotifOpen(false);
   }, [currentPath]);
 
   const isWatchPage = currentPath.startsWith('/watch/');
@@ -93,7 +101,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     { path: '/library', label: tr('navLibrary'), icon: Library },
     { path: '/library?tab=history', label: tr('navHistory'), icon: History },
     { path: '/library?tab=saved', label: tr('navSaved'), icon: Bookmark },
-    ...(user ? [{ path: '/studio', label: tr('navStudio'), icon: LayoutDashboard }] : []),
+    ...(user ? [{ path: '/studio', label: tr('navStudio'), icon: LayoutDashboard, badge: activeJobsCount }] : []),
     ...(user ? [{ path: `/channel/${encodeURIComponent(user.uid)}`, label: tr('navChannel'), icon: Video }] : []),
     ...(isAdmin ? [{ path: '/admin', label: tr('navAdmin'), icon: ShieldCheck }] : []),
   ];
@@ -108,17 +116,17 @@ export const AppShell: React.FC<AppShellProps> = ({
     <div className="min-h-screen bg-white dark:bg-[#0F0F0F] text-neutral-950 dark:text-neutral-100 flex flex-col">
       <AuthModal />
 
-      {/* Clean Sticky Top Bar */}
+      {/* Unified Mobile-Rule Sticky Top Bar (identical across mobile, tablet & desktop) */}
       <header
-        className={`sticky top-0 z-40 h-14 px-3.5 sm:px-4 bg-white dark:bg-[#0F0F0F] md:border-b md:border-neutral-200/70 md:dark:border-neutral-800/70 items-center justify-between gap-3 ${
-          isChannelPage || isShortsPage ? 'hidden md:flex' : 'flex'
+        className={`sticky top-0 z-40 h-14 px-3.5 bg-white dark:bg-[#0F0F0F] border-b border-neutral-200/60 dark:border-neutral-800/60 items-center justify-between gap-3 ${
+          isChannelPage || isShortsPage ? 'hidden' : 'flex'
         }`}
       >
-        {mobileSearchOpen ? (
-          <div className="flex items-center gap-2 w-full sm:hidden">
+        {searchOpen ? (
+          <div className="flex items-center gap-2 w-full max-w-2xl mx-auto">
             <button
               type="button"
-              onClick={() => setMobileSearchOpen(false)}
+              onClick={() => setSearchOpen(false)}
               className="w-10 h-10 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-center shrink-0 text-base font-semibold cursor-pointer"
               aria-label={tr('close')}
             >
@@ -131,42 +139,39 @@ export const AppShell: React.FC<AppShellProps> = ({
               onChange={setSearchInput}
               onSubmitQuery={onSearchSubmit}
               onNavigate={onNavigate}
-              onCloseMobile={() => setMobileSearchOpen(false)}
+              onCloseMobile={() => setSearchOpen(false)}
             />
           </div>
         ) : (
-          <>
-            {/* Left: Menu (desktop) + BrandLogo */}
-            <div className="flex items-center gap-2 shrink-0">
+          <div className="w-full max-w-4xl mx-auto flex items-center justify-between gap-2">
+            {/* Left: Slide-over Menu + BrandLogo */}
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setSidebarOpen((v) => !v)}
-                className="hidden md:flex w-10 h-10 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 items-center justify-center cursor-pointer transition-colors"
+                onClick={() => setDrawerOpen(true)}
+                className="relative w-10 h-10 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-center cursor-pointer transition-colors"
                 aria-label={tr('menu')}
               >
                 <Menu className="w-5 h-5" />
+                {activeJobsCount > 0 && (
+                  <span
+                    className="absolute top-2 right-2 w-2 h-2 rounded-full bg-rose-600 ring-2 ring-white dark:ring-[#0F0F0F]"
+                    aria-hidden="true"
+                  />
+                )}
               </button>
               <button
                 type="button"
                 onClick={() => onNavigate('/')}
                 className="flex items-center cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded-lg"
-                aria-label="ClipSave Home"
+                aria-label="TWING BOX Home"
               >
                 <BrandLogo size={26} />
               </button>
             </div>
 
-            {/* Center: Desktop Smart Search Bar with Auto-Filter, Tag & Location Suggestions */}
-            <SearchBar
-              variant="desktop"
-              value={searchInput}
-              onChange={setSearchInput}
-              onSubmitQuery={onSearchSubmit}
-              onNavigate={onNavigate}
-            />
-
-            {/* Right: Ultra-clean mobile Search + Notifications; full controls on desktop */}
-            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            {/* Right: Clean Mobile-Rule Bell + Search Icon */}
+            <div className="flex items-center gap-1 shrink-0">
               {user && (
                 <div className="relative">
                   <button
@@ -253,88 +258,167 @@ export const AppShell: React.FC<AppShellProps> = ({
                 </div>
               )}
 
-              {/* Mobile Search Icon (crisp & prominent like reference) */}
               <button
                 type="button"
-                onClick={() => setMobileSearchOpen(true)}
-                className="sm:hidden w-10 h-10 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-center text-neutral-950 dark:text-white cursor-pointer"
+                onClick={() => setSearchOpen(true)}
+                className="w-10 h-10 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-center text-neutral-950 dark:text-white cursor-pointer"
                 aria-label={tr('searchBtn')}
               >
-                <Search className="w-6 h-6 stroke-[2]" />
+                <Search className="w-[22px] h-[22px] stroke-[2]" />
               </button>
-
-              {/* Desktop-only Header Controls */}
-              <button
-                type="button"
-                onClick={() => onNavigate('/upload')}
-                className="hidden sm:inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-              >
-                <PlusSquare className="w-4 h-4 text-rose-600 dark:text-rose-500" />
-                <span>{tr('upload')}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setLang(lang === 'bn' ? 'en' : 'bn')}
-                className="hidden sm:inline-flex items-center gap-1 h-9 px-2.5 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 text-xs font-semibold text-neutral-700 dark:text-neutral-300 cursor-pointer transition-colors"
-                title={tr('languageLabel')}
-              >
-                <Globe className="w-4 h-4" />
-                <span>{lang === 'bn' ? 'EN' : 'বাং'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-                className="hidden sm:flex w-9 h-9 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 items-center justify-center text-neutral-700 dark:text-neutral-300 cursor-pointer transition-colors"
-                aria-label={theme === 'dark' ? tr('lightMode') : tr('darkMode')}
-              >
-                {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-              </button>
-
-              {user ? (
-                <button
-                  type="button"
-                  onClick={() => onNavigate(`/channel/${encodeURIComponent(user.uid)}`)}
-                  className="hidden sm:block w-8 h-8 rounded-full overflow-hidden ring-2 ring-transparent hover:ring-rose-500/40 transition-all shrink-0 cursor-pointer"
-                  aria-label={tr('navChannel')}
-                >
-                  {avatarSrc ? (
-                    <img
-                      src={avatarSrc}
-                      alt={myChannel?.name || user.displayName || 'Profile'}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <div className="w-full h-full bg-rose-600 text-white text-xs font-bold flex items-center justify-center">
-                      {(myChannel?.name || user.displayName || 'U').charAt(0).toUpperCase()}
-                    </div>
-                  )}
-                </button>
-              ) : superAdminSession ? (
-                <button
-                  type="button"
-                  onClick={() => onNavigate('/admin')}
-                  className="hidden sm:inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-neutral-900 dark:bg-white text-white dark:text-neutral-950 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <ShieldCheck className="w-4 h-4 text-rose-500" />
-                  <span>{tr('navAdmin')}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={openAuthModal}
-                  className="hidden sm:inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border border-neutral-300 dark:border-neutral-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-                >
-                  <UserCircle2 className="w-4 h-4" />
-                  <span>{tr('signIn')}</span>
-                </button>
-              )}
             </div>
-          </>
+          </div>
         )}
       </header>
+
+      {/* Unified Slide-Over Navigation Drawer (same across all devices) */}
+      {drawerOpen && (
+        <div className="fixed inset-0 z-50 flex">
+          <div
+            className="fixed inset-0 bg-black/50 backdrop-blur-[1px]"
+            onClick={() => setDrawerOpen(false)}
+          />
+          <aside className="relative z-10 w-[280px] max-w-[82vw] h-full bg-white dark:bg-[#0F0F0F] border-r border-neutral-200 dark:border-neutral-800 shadow-2xl flex flex-col overflow-hidden">
+            <div className="h-14 px-3.5 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  onNavigate('/');
+                }}
+                className="flex items-center cursor-pointer"
+              >
+                <BrandLogo size={25} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(false)}
+                className="w-9 h-9 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-center cursor-pointer"
+                aria-label={tr('close')}
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-2.5 py-3 space-y-3">
+              <nav className="space-y-1">
+                {navItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = item.path === '/' ? currentPath === '/' : currentPath.startsWith(item.path);
+                  return (
+                    <button
+                      key={item.path}
+                      type="button"
+                      onClick={() => {
+                        setDrawerOpen(false);
+                        onNavigate(item.path);
+                      }}
+                      className={`w-full flex items-center gap-4 px-3 py-2.5 rounded-xl text-sm transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-neutral-100 dark:bg-neutral-800 font-semibold text-neutral-900 dark:text-white'
+                          : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100/80 dark:hover:bg-neutral-800/60'
+                      }`}
+                    >
+                      <Icon className={`w-5 h-5 shrink-0 ${active ? 'text-rose-600 dark:text-rose-500' : ''}`} />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+
+              <div className="border-t border-neutral-200 dark:border-neutral-800" />
+
+              <nav className="space-y-1">
+                {secondaryItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = currentPath === item.path.split('?')[0] && item.path.indexOf('?') === -1;
+                  const badge = 'badge' in item ? Number(item.badge || 0) : 0;
+                  return (
+                    <button
+                      key={item.path}
+                      type="button"
+                      onClick={() => {
+                        setDrawerOpen(false);
+                        onNavigate(item.path);
+                      }}
+                      className={`w-full flex items-center gap-4 px-3 py-2.5 rounded-xl text-sm transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-neutral-100 dark:bg-neutral-800 font-semibold text-neutral-900 dark:text-white'
+                          : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100/80 dark:hover:bg-neutral-800/60'
+                      }`}
+                    >
+                      <Icon className={`w-5 h-5 shrink-0 ${active ? 'text-rose-600 dark:text-rose-500' : ''}`} />
+                      <span className="truncate flex-1 text-left">{item.label}</span>
+                      {badge > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold tabular-nums">
+                          {badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </nav>
+
+              <div className="border-t border-neutral-200 dark:border-neutral-800" />
+
+              <div className="space-y-1">
+                <button
+                  type="button"
+                  onClick={() => setLang(lang === 'bn' ? 'en' : 'bn')}
+                  className="w-full flex items-center gap-4 px-3 py-2.5 rounded-xl text-sm text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100/80 dark:hover:bg-neutral-800/60 cursor-pointer"
+                >
+                  <Globe className="w-5 h-5 shrink-0" />
+                  <span className="flex-1 text-left">{tr('languageLabel')}</span>
+                  <span className="text-xs font-semibold text-neutral-500">
+                    {lang === 'bn' ? 'বাংলা → EN' : 'EN → বাং'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+                  className="w-full flex items-center gap-4 px-3 py-2.5 rounded-xl text-sm text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100/80 dark:hover:bg-neutral-800/60 cursor-pointer"
+                >
+                  {theme === 'dark' ? <Sun className="w-5 h-5 shrink-0" /> : <Moon className="w-5 h-5 shrink-0" />}
+                  <span className="flex-1 text-left">
+                    {theme === 'dark' ? tr('lightMode') : tr('darkMode')}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {!user && (
+              <div className="p-3 border-t border-neutral-200 dark:border-neutral-800 shrink-0">
+                {superAdminSession ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrawerOpen(false);
+                      onNavigate('/admin');
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-2 h-10 rounded-full bg-neutral-900 dark:bg-white text-white dark:text-neutral-950 text-sm font-bold cursor-pointer"
+                  >
+                    <ShieldCheck className="w-4 h-4 text-rose-500" />
+                    <span>{tr('navAdmin')}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrawerOpen(false);
+                      openAuthModal();
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-2 h-10 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold cursor-pointer"
+                  >
+                    <UserCircle2 className="w-4 h-4" />
+                    <span>{tr('signIn')}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </aside>
+        </div>
+      )}
 
       {/* Email Verification Reminder Banner */}
       {user && !user.emailVerified && !showsVerificationGate && (
@@ -360,90 +444,29 @@ export const AppShell: React.FC<AppShellProps> = ({
         </div>
       )}
 
-      {/* Main Layout */}
-      <div className="flex flex-1 min-h-0">
-        {!isWatchPage && (
-          <aside
-            className={`hidden md:flex flex-col shrink-0 border-r border-neutral-200/70 dark:border-neutral-800/70 bg-white dark:bg-[#0F0F0F] sticky top-14 h-[calc(100vh-3.5rem)] overflow-y-auto no-scrollbar transition-all duration-150 ${
-              sidebarOpen ? 'w-56 px-2.5 py-3' : 'w-[72px] px-1.5 py-3'
-            }`}
-          >
-            <nav className="space-y-1">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const active = item.path === '/' ? currentPath === '/' : currentPath.startsWith(item.path);
-                return (
-                  <button
-                    key={item.path}
-                    type="button"
-                    onClick={() => onNavigate(item.path)}
-                    className={`w-full flex items-center rounded-xl transition-colors cursor-pointer ${
-                      sidebarOpen ? 'gap-4 px-3 py-2.5 text-sm' : 'flex-col gap-1 py-3 px-1 text-[10px]'
-                    } ${
-                      active
-                        ? 'bg-neutral-100 dark:bg-neutral-800 font-semibold text-neutral-900 dark:text-white'
-                        : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100/80 dark:hover:bg-neutral-800/60'
-                    }`}
-                  >
-                    <Icon className={`w-5 h-5 shrink-0 ${active ? 'text-rose-600 dark:text-rose-500' : ''}`} />
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                );
-              })}
-            </nav>
+      {/* Main Content (unified bottom padding for bottom nav across all devices) */}
+      <main
+        className={`flex-1 min-w-0 ${
+          isWatchPage || isShortsPage
+            ? ''
+            : isAdmin
+              ? 'pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))]'
+              : 'pb-[calc(5rem+env(safe-area-inset-bottom,0px))]'
+        }`}
+      >
+        {children}
+      </main>
 
-            {sidebarOpen && (
-              <>
-                <div className="my-3 border-t border-neutral-200 dark:border-neutral-800" />
-                <nav className="space-y-1">
-                  {secondaryItems.map((item) => {
-                    const Icon = item.icon;
-                    const active = currentPath === item.path.split('?')[0] && item.path.indexOf('?') === -1;
-                    return (
-                      <button
-                        key={item.path}
-                        type="button"
-                        onClick={() => onNavigate(item.path)}
-                        className={`w-full flex items-center gap-4 px-3 py-2.5 rounded-xl text-sm transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-neutral-100 dark:bg-neutral-800 font-semibold text-neutral-900 dark:text-white'
-                            : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100/80 dark:hover:bg-neutral-800/60'
-                        }`}
-                      >
-                        <Icon className={`w-5 h-5 shrink-0 ${active ? 'text-rose-600 dark:text-rose-500' : ''}`} />
-                        <span className="truncate">{item.label}</span>
-                      </button>
-                    );
-                  })}
-                </nav>
-              </>
-            )}
-          </aside>
-        )}
-
-        <main
-          className={`flex-1 min-w-0 ${
-            isWatchPage || isShortsPage
-              ? ''
-              : isAdmin
-                ? 'pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] md:pb-8'
-                : 'pb-[calc(5rem+env(safe-area-inset-bottom,0px))] md:pb-8'
+      {/* Unified 4-Icon Bottom Bar (visible on ALL devices — mobile, tablet & desktop) */}
+      {!isWatchPage && (
+        <div
+          className={`fixed bottom-0 left-0 right-0 z-40 border-t transition-colors ${
+            isShortsPage
+              ? 'bg-[#0F0F0F] border-neutral-800/80 text-white'
+              : 'bg-white dark:bg-[#0F0F0F] border-neutral-200/80 dark:border-neutral-800'
           }`}
         >
-          {children}
-        </main>
-      </div>
-
-      {/* Ultra-Clean 4-Icon Mobile Bottom Bar (dark translucent/solid style on Shorts) */}
-      {!isWatchPage && (
-        <div className="md:hidden fixed bottom-0 left-0 right-0 z-40">
-          <nav
-            className={`h-14 pb-safe border-t grid grid-cols-4 items-center transition-colors ${
-              isShortsPage
-                ? 'bg-[#0F0F0F] border-neutral-800/80 text-white'
-                : 'bg-white dark:bg-[#0F0F0F] border-neutral-200/80 dark:border-neutral-800'
-            }`}
-          >
+          <nav className="max-w-3xl mx-auto h-14 pb-safe grid grid-cols-4 items-center">
             <button
               type="button"
               onClick={() => onNavigate('/')}

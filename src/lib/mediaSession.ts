@@ -51,9 +51,9 @@ export function attachMediaSession(
           : undefined;
 
     ms.metadata = new MediaMetadata({
-      title: meta.title || 'ClipSave Video',
-      artist: meta.artist || 'ClipSave',
-      album: 'ClipSave',
+      title: meta.title || 'TWING BOX Video',
+      artist: meta.artist || 'TWING BOX',
+      album: 'TWING BOX',
       artwork: absoluteArt ? [{ src: absoluteArt, sizes: '512x512', type: 'image/jpeg' }] : [],
     });
   } catch {

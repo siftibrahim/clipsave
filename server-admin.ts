@@ -600,11 +600,11 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
 
   const defaultState = (): PlatformState => ({
     website: {
-      siteName: 'ClipSave',
+      siteName: 'TWING BOX',
       logoUrl: '',
       faviconUrl: '',
       description: 'Upload, stream, subscribe, comment, and share videos with built-in storage.',
-      seoTitle: 'ClipSave – Video Upload & Streaming Platform',
+      seoTitle: 'TWING BOX – Video Upload & Streaming Platform',
       seoDescription: 'Upload, stream, subscribe, comment, and share videos with built-in storage.',
       homepageLayout: 'grid',
       defaultTheme: 'light',

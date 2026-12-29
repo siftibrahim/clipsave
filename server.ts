@@ -717,7 +717,7 @@ function sanitizeDownloadFilename(raw: string, ext: string): string {
     .replace(/\s+/g, '_')
     .replace(/^\.+/, '')
     .slice(0, 80);
-  const base = cleaned || 'clipsave_video';
+  const base = cleaned || 'twingbox_video';
   return base.toLowerCase().endsWith(`.${ext}`) ? base : `${base}.${ext}`;
 }
 
@@ -750,7 +750,7 @@ async function startServer() {
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
-      service: 'clipsave-platform',
+      service: 'twingbox-platform',
       projectId: FIREBASE_PROJECT_ID || null,
       infrastructure: {
         storageMode: R2_CONFIGURED ? 'r2-configured' : 'local-disk',
@@ -966,7 +966,7 @@ async function startServer() {
       const key = `verify:${user.uid}:${normalizedPhone}`;
       const otpCode = String(crypto.randomInt(100000, 1000000));
       try {
-        const smsRes = await sendBulkSmsBd(normalizedPhone, `Your ClipSave OTP is ${otpCode}`);
+        const smsRes = await sendBulkSmsBd(normalizedPhone, `Your TWING BOX OTP is ${otpCode}`);
         if (smsRes.ok) {
           const now = Date.now();
           otpStore.set(key, {
@@ -1032,7 +1032,7 @@ async function startServer() {
 
       const otpCode = String(crypto.randomInt(100000, 1000000));
       try {
-        const smsRes = await sendBulkSmsBd(asPhone, `Your ClipSave OTP is ${otpCode}`);
+        const smsRes = await sendBulkSmsBd(asPhone, `Your TWING BOX OTP is ${otpCode}`);
         if (!smsRes.ok) {
           res.status(502).json({ error: smsRes.error || 'Failed to send SMS OTP.' });
           return;
@@ -1182,7 +1182,7 @@ async function startServer() {
 
     const otpCode = String(crypto.randomInt(100000, 1000000));
     try {
-      const smsRes = await sendBulkSmsBd(boundPhone, `Your ClipSave OTP is ${otpCode}`);
+      const smsRes = await sendBulkSmsBd(boundPhone, `Your TWING BOX OTP is ${otpCode}`);
       if (!smsRes.ok) {
         res.status(502).json({ error: smsRes.error || 'Failed to send login OTP.' });
         return;
@@ -1260,7 +1260,7 @@ async function startServer() {
     }
     const otpCode = String(crypto.randomInt(100000, 1000000));
     try {
-      const smsRes = await sendBulkSmsBd(normalizedPhone, `Your ClipSave OTP is ${otpCode}`);
+      const smsRes = await sendBulkSmsBd(normalizedPhone, `Your TWING BOX OTP is ${otpCode}`);
       if (!smsRes.ok) {
         res.status(502).json({ error: smsRes.error || 'Failed to send login OTP.' });
         return;
@@ -1301,7 +1301,7 @@ async function startServer() {
     }
     const otpCode = String(crypto.randomInt(100000, 1000000));
     try {
-      const smsRes = await sendBulkSmsBd(challenge.phone, `Your ClipSave OTP is ${otpCode}`);
+      const smsRes = await sendBulkSmsBd(challenge.phone, `Your TWING BOX OTP is ${otpCode}`);
       if (!smsRes.ok) {
         res.status(502).json({ error: smsRes.error || 'Failed to resend OTP.' });
         return;
@@ -1457,8 +1457,8 @@ async function startServer() {
     const otpCode = String(crypto.randomInt(100000, 1000000));
     const message =
       purpose === 'super_admin_login'
-        ? `Your ClipSave OTP is ${otpCode}`
-        : `Your ClipSave OTP is ${otpCode}`;
+        ? `Your TWING BOX OTP is ${otpCode}`
+        : `Your TWING BOX OTP is ${otpCode}`;
 
     let smsMessageId: string | undefined;
     try {
@@ -2702,13 +2702,13 @@ async function startServer() {
         const fields = await fetchPublicDocFields('videos', targetVideoId);
         const vis = fields?.visibility?.stringValue || '';
         if (fields && (vis === 'public' || vis === 'unlisted')) {
-          const vTitle = fields.title?.stringValue || 'ClipSave Video';
-          const vChannel = fields.channelName?.stringValue || 'ClipSave';
-          const vDesc = (fields.description?.stringValue || `Watch ${vTitle} by ${vChannel} on ClipSave.`).replace(/\s+/g, ' ').trim();
+          const vTitle = fields.title?.stringValue || 'TWING BOX Video';
+          const vChannel = fields.channelName?.stringValue || 'TWING BOX';
+          const vDesc = (fields.description?.stringValue || `Watch ${vTitle} by ${vChannel} on TWING BOX.`).replace(/\s+/g, ' ').trim();
           const vThumb = toAbsImageUrl(fields.thumbnailUrl?.stringValue || '', origin);
           res.type('html').send(
             injectMetaTags(cachedIndexHtml, {
-              title: `${vTitle} – ${vChannel} | ClipSave`,
+              title: `${vTitle} – ${vChannel} | TWING BOX`,
               description: vDesc,
               image: vThumb,
               url: pageUrl,
@@ -2722,12 +2722,12 @@ async function startServer() {
         if (/^[a-zA-Z0-9_-]{1,128}$/.test(chUid)) {
           const fields = await fetchPublicDocFields('channels', chUid);
           if (fields && fields.verified?.booleanValue === true) {
-            const cName = fields.name?.stringValue || 'ClipSave Channel';
-            const cDesc = (fields.description?.stringValue || `Watch videos from ${cName} on ClipSave.`).replace(/\s+/g, ' ').trim();
+            const cName = fields.name?.stringValue || 'TWING BOX Channel';
+            const cDesc = (fields.description?.stringValue || `Watch videos from ${cName} on TWING BOX.`).replace(/\s+/g, ' ').trim();
             const cAvatar = toAbsImageUrl(fields.bannerUrl?.stringValue || fields.avatarUrl?.stringValue || '', origin);
             res.type('html').send(
               injectMetaTags(cachedIndexHtml, {
-                title: `${cName} – ClipSave`,
+                title: `${cName} – TWING BOX`,
                 description: cDesc,
                 image: cAvatar,
                 url: pageUrl,
@@ -2770,7 +2770,7 @@ async function startServer() {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(
-      `ClipSave server listening on http://localhost:${PORT} (storage: ${
+      `TWING BOX server listening on http://localhost:${PORT} (storage: ${
         R2_CONFIGURED ? `cloudflare-r2:${r2Storage.getBucketName()}` : UPLOAD_ROOT
       }, live-ws: /ws/live)`
     );

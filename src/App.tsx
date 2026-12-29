@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Wrench } from 'lucide-react';
 import { AnnouncementVideoModal } from './components/AnnouncementVideoModal';
 import { AppShell } from './components/AppShell';
-import { BackgroundUploadBanner } from './components/BackgroundUploadBanner';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MiniPlayer } from './components/MiniPlayer';
 import { AppProvider, useApp } from './context/AppContext';
@@ -28,7 +27,7 @@ function parseLocation() {
   };
 }
 
-function ClipSaveRouter() {
+function TwingBoxRouter() {
   const {
     settings,
     isAdmin,
@@ -102,8 +101,8 @@ function ClipSaveRouter() {
         navigate(detail);
       }
     };
-    window.addEventListener('clipsave:navigate', onCustomNav);
-    return () => window.removeEventListener('clipsave:navigate', onCustomNav);
+    window.addEventListener('twingbox:navigate', onCustomNav);
+    return () => window.removeEventListener('twingbox:navigate', onCustomNav);
   }, [navigate]);
 
   const isPublicProtectedRoute =
@@ -270,7 +269,6 @@ function ClipSaveRouter() {
       onSearchSubmit={handleSearchSubmit}
     >
       {content}
-      <BackgroundUploadBanner currentPath={loc.pathname} onNavigate={navigate} />
       <AnnouncementVideoModal currentPath={loc.pathname} onNavigate={navigate} />
       {miniPlayer && (
         <MiniPlayer
@@ -294,7 +292,7 @@ export default function App() {
     <ErrorBoundary>
       <AppProvider>
         <UploadProvider>
-          <ClipSaveRouter />
+          <TwingBoxRouter />
         </UploadProvider>
       </AppProvider>
     </ErrorBoundary>

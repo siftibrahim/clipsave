@@ -217,8 +217,8 @@ interface AppContextValue {
 }
 
 const DEFAULT_SETTINGS: SiteSettingsItem = {
-  siteName: 'ClipSave',
-  seoTitle: 'ClipSave – Video Upload & Streaming Platform',
+  siteName: 'TWING BOX',
+  seoTitle: 'TWING BOX – Video Upload & Streaming Platform',
   seoDescription: 'Upload, stream, subscribe, comment, and share videos with built-in storage.',
   defaultLanguage: 'en',
   maintenanceMode: false,
@@ -561,8 +561,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const d = snap.data() as Record<string, unknown>;
           setSettings((prev) => ({
             ...prev,
-            siteName: String(d.siteName || 'ClipSave'),
-            seoTitle: String(d.seoTitle || DEFAULT_SETTINGS.seoTitle),
+            siteName: String(d.siteName || 'TWING BOX').replace(/ClipSave/gi, 'TWING BOX'),
+            seoTitle: String(d.seoTitle || DEFAULT_SETTINGS.seoTitle).replace(/ClipSave/gi, 'TWING BOX'),
             seoDescription: String(d.seoDescription || DEFAULT_SETTINGS.seoDescription),
             maintenanceMode: Boolean(d.maintenanceMode),
             platformCommissionPct: Number(d.platformCommissionPct ?? 15),
@@ -862,14 +862,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ) {
           const latest = freshUnread[0];
           try {
-            const notif = new Notification('ClipSave', {
+            const notif = new Notification('TWING BOX', {
               body: latest.title,
               icon: '/icon.svg',
               tag: latest.notifId,
             });
             notif.onclick = () => {
               window.focus();
-              window.dispatchEvent(new CustomEvent('clipsave:navigate', { detail: latest.link || '/' }));
+              window.dispatchEvent(new CustomEvent('twingbox:navigate', { detail: latest.link || '/' }));
               notif.close();
             };
           } catch {

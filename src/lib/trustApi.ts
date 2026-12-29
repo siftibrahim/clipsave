@@ -118,7 +118,7 @@ export const DEFAULT_MONETIZATION_POLICY: MonetizationPolicy = {
   updatedAt: '',
 };
 
-const VIEWER_ID_KEY = 'clipsave_anon_viewer_id';
+const VIEWER_ID_KEY = 'twingbox_anon_viewer_id';
 
 function getAnonViewerId(): string {
   try {

@@ -1662,15 +1662,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         code === 'auth/operation-not-supported-in-this-environment' ||
         rawMsg.includes('popup-blocked')
       ) {
-        try {
-          await signInWithRedirect(auth, googleProvider);
-          return;
-        } catch (redirErr) {
-          const msg =
-            redirErr instanceof Error ? redirErr.message : 'Could not start Google redirect sign-in.';
-          notify(msg, 'error');
-          throw new Error(msg);
+        const authDomain = String(auth.config?.authDomain || '').toLowerCase();
+        const sameOriginAuth = Boolean(host && authDomain && host.toLowerCase() === authDomain);
+        if (sameOriginAuth) {
+          try {
+            await signInWithRedirect(auth, googleProvider);
+            return;
+          } catch (redirErr) {
+            const msg =
+              redirErr instanceof Error ? redirErr.message : 'Could not start Google redirect sign-in.';
+            notify(msg, 'error');
+            throw new Error(msg);
+          }
         }
+        const msg =
+          lang === 'bn'
+            ? 'ব্রাউজার Google পপ-আপ ব্লক করেছে। Chrome-এর Settings → Site settings → Pop-ups and redirects → Allow করে আবার চেষ্টা করুন, অথবা ইমেইল/ফোন OTP দিয়ে লগইন করুন।'
+            : 'Your browser blocked the Google sign-in popup. Allow pop-ups in browser settings and try again, or sign in with Email / Phone OTP.';
+        notify(msg, 'error');
+        throw new Error(msg);
       }
 
       if (code === 'auth/unauthorized-domain' || rawMsg.includes('unauthorized-domain')) {

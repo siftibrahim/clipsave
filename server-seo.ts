@@ -21,10 +21,26 @@ type FirestoreDoc = {
   updateTime?: string;
 };
 
-interface SitemapCache {
+interface SitemapShardEntry {
   xml: string;
+  lastmod: string;
+  count: number;
+}
+
+interface OriginSitemapSnapshot {
+  indexXml: string;
+  staticXml: string;
+  videos: SitemapShardEntry[];
+  channels: SitemapShardEntry[];
+  playlists: SitemapShardEntry[];
+  live: SitemapShardEntry[];
   expiresAt: number;
 }
+
+const SHARD_SIZE = 1000;
+const QUERY_BATCH_SIZE = 500;
+const MAX_DOCS_PER_COLLECTION = 25000;
+const SITEMAP_TTL_MS = 10 * 60 * 1000;
 
 function escapeXml(input: string): string {
   return String(input || '')
@@ -124,6 +140,43 @@ function formatIsoDuration(sec: number): string | undefined {
   return `PT${h > 0 ? `${h}H` : ''}${m > 0 ? `${m}M` : ''}${rem > 0 || (h === 0 && m === 0) ? `${rem}S` : ''}`;
 }
 
+function maxIso(a: string, b: string): string {
+  if (!a) return b;
+  if (!b) return a;
+  return Date.parse(b) > Date.parse(a) ? b : a;
+}
+
+function wrapUrlset(entries: string[], extraNamespaces = ''): string {
+  const ns = extraNamespaces ? `\n        ${extraNamespaces}` : '';
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"${ns}>\n${entries.join('\n')}\n</urlset>\n`;
+}
+
+function chunkArray<T>(items: T[], size: number): T[][] {
+  if (items.length === 0) return [];
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    out.push(items.slice(i, i + size));
+  }
+  return out;
+}
+
+function buildUrlEntry(entry: {
+  loc: string;
+  lastmod?: string;
+  changefreq?: string;
+  priority?: string;
+  extraXml?: string;
+}): string {
+  const parts = [
+    `<loc>${escapeXml(entry.loc)}</loc>`,
+    entry.lastmod ? `<lastmod>${escapeXml(entry.lastmod)}</lastmod>` : '',
+    entry.changefreq ? `<changefreq>${escapeXml(entry.changefreq)}</changefreq>` : '',
+    entry.priority ? `<priority>${escapeXml(entry.priority)}</priority>` : '',
+    entry.extraXml || '',
+  ].filter(Boolean);
+  return `  <url>\n    ${parts.join('\n    ')}\n  </url>`;
+}
+
 export function resolveSiteOrigin(req: Request): string {
   const envUrl = String(process.env.SITE_URL || process.env.APP_URL || '').trim();
   const host = String(req.headers['x-forwarded-host'] || req.get('host') || '')
@@ -213,8 +266,8 @@ export function injectPageSeo(html: string, meta: PageSeoMeta): string {
 
 export function createSeoSubsystem(options: SeoSubsystemOptions) {
   const { firebaseProjectId, firebaseDatabaseId, siteName = 'TWING BOX' } = options;
-  const sitemapCaches = new Map<string, SitemapCache>();
-  const SITEMAP_TTL_MS = 10 * 60 * 1000;
+  const snapshots = new Map<string, OriginSitemapSnapshot>();
+  const inflight = new Map<string, Promise<OriginSitemapSnapshot>>();
 
   async function fetchPublicDocFields(
     col: 'videos' | 'channels' | 'playlists' | 'liveStreams',
@@ -233,18 +286,26 @@ export function createSeoSubsystem(options: SeoSubsystemOptions) {
     }
   }
 
-  async function runPublicQuery(
+  /**
+   * Cursor-paginated Firestore REST query ordered by __name__ (no composite index needed).
+   * Automatically fetches all public documents up to MAX_DOCS_PER_COLLECTION.
+   */
+  async function fetchAllPublicDocs(
     collectionId: string,
     fieldPath: string,
     op: 'EQUAL' | 'IN',
-    value: { stringValue?: string; booleanValue?: boolean; arrayValue?: { values: { stringValue: string }[] } },
-    limit: number
+    value: { stringValue?: string; booleanValue?: boolean; arrayValue?: { values: { stringValue: string }[] } }
   ): Promise<FirestoreDoc[]> {
     if (!firebaseProjectId) return [];
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseProjectId)}/databases/${encodeURIComponent(firebaseDatabaseId)}/documents:runQuery`;
+    const all: FirestoreDoc[] = [];
+    let lastDocName = '';
+
     try {
-      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseProjectId)}/databases/${encodeURIComponent(firebaseDatabaseId)}/documents:runQuery`;
-      const body = {
-        structuredQuery: {
+      while (all.length < MAX_DOCS_PER_COLLECTION) {
+        const remaining = MAX_DOCS_PER_COLLECTION - all.length;
+        const limit = Math.min(QUERY_BATCH_SIZE, remaining);
+        const structuredQuery: Record<string, unknown> = {
           from: [{ collectionId }],
           where: {
             fieldFilter: {
@@ -253,70 +314,67 @@ export function createSeoSubsystem(options: SeoSubsystemOptions) {
               value,
             },
           },
+          orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
           limit,
-        },
-      };
-      const resp = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!resp.ok) return [];
-      const rows = (await resp.json()) as Array<{ document?: FirestoreDoc }>;
-      if (!Array.isArray(rows)) return [];
-      return rows.map((r) => r.document).filter((d): d is FirestoreDoc => Boolean(d && d.fields));
+        };
+        if (lastDocName) {
+          structuredQuery.startAt = {
+            values: [{ referenceValue: lastDocName }],
+            before: false,
+          };
+        }
+
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ structuredQuery }),
+          signal: AbortSignal.timeout(6000),
+        });
+        if (!resp.ok) break;
+        const rows = (await resp.json()) as Array<{ document?: FirestoreDoc }>;
+        if (!Array.isArray(rows)) break;
+        const batch = rows.map((r) => r.document).filter((d): d is FirestoreDoc => Boolean(d && d.fields && d.name));
+        if (batch.length === 0) break;
+
+        all.push(...batch);
+        const nextCursor = batch[batch.length - 1].name || '';
+        if (!nextCursor || nextCursor === lastDocName || batch.length < limit) break;
+        lastDocName = nextCursor;
+      }
     } catch {
-      return [];
+      // Return whatever batches succeeded so sitemaps never fail hard
     }
+
+    return all;
   }
 
-  async function buildSitemapXml(origin: string): Promise<string> {
-    const cached = sitemapCaches.get(origin);
-    if (cached && cached.expiresAt > Date.now()) {
-      return cached.xml;
-    }
-
+  async function buildSnapshot(origin: string): Promise<OriginSitemapSnapshot> {
     const nowIso = new Date().toISOString();
-    const urls: string[] = [];
 
-    const pushUrl = (entry: {
-      loc: string;
-      lastmod?: string;
-      changefreq?: string;
-      priority?: string;
-      extraXml?: string;
-    }) => {
-      const parts = [
-        `<loc>${escapeXml(entry.loc)}</loc>`,
-        entry.lastmod ? `<lastmod>${escapeXml(entry.lastmod)}</lastmod>` : '',
-        entry.changefreq ? `<changefreq>${escapeXml(entry.changefreq)}</changefreq>` : '',
-        entry.priority ? `<priority>${escapeXml(entry.priority)}</priority>` : '',
-        entry.extraXml || '',
-      ].filter(Boolean);
-      urls.push(`  <url>\n    ${parts.join('\n    ')}\n  </url>`);
-    };
+    // Static core pages shard
+    const staticEntries = [
+      buildUrlEntry({ loc: `${origin}/`, lastmod: nowIso, changefreq: 'hourly', priority: '1.0' }),
+      buildUrlEntry({ loc: `${origin}/shorts`, lastmod: nowIso, changefreq: 'hourly', priority: '0.9' }),
+      buildUrlEntry({ loc: `${origin}/live`, lastmod: nowIso, changefreq: 'hourly', priority: '0.8' }),
+      buildUrlEntry({ loc: `${origin}/playlists`, lastmod: nowIso, changefreq: 'daily', priority: '0.7' }),
+    ];
+    const staticXml = wrapUrlset(staticEntries);
 
-    // Static core pages
-    pushUrl({ loc: `${origin}/`, lastmod: nowIso, changefreq: 'hourly', priority: '1.0' });
-    pushUrl({ loc: `${origin}/shorts`, lastmod: nowIso, changefreq: 'hourly', priority: '0.9' });
-    pushUrl({ loc: `${origin}/live`, lastmod: nowIso, changefreq: 'hourly', priority: '0.8' });
-    pushUrl({ loc: `${origin}/playlists`, lastmod: nowIso, changefreq: 'daily', priority: '0.7' });
-
-    // Parallel Firestore public queries (all honor firestore.rules public list constraints)
+    // Parallel cursor-paginated queries across all public collections
     const [videoDocs, channelDocs, playlistDocs, liveDocs] = await Promise.all([
-      runPublicQuery('videos', 'visibility', 'EQUAL', { stringValue: 'public' }, 500),
-      runPublicQuery('channels', 'verified', 'EQUAL', { booleanValue: true }, 300),
-      runPublicQuery('playlists', 'visibility', 'EQUAL', { stringValue: 'public' }, 200),
-      runPublicQuery(
+      fetchAllPublicDocs('videos', 'visibility', 'EQUAL', { stringValue: 'public' }),
+      fetchAllPublicDocs('channels', 'verified', 'EQUAL', { booleanValue: true }),
+      fetchAllPublicDocs('playlists', 'visibility', 'EQUAL', { stringValue: 'public' }),
+      fetchAllPublicDocs(
         'liveStreams',
         'status',
         'IN',
-        { arrayValue: { values: [{ stringValue: 'live' }, { stringValue: 'scheduled' }] } },
-        100
+        { arrayValue: { values: [{ stringValue: 'live' }, { stringValue: 'scheduled' }] } }
       ),
     ]);
 
+    // 1. Videos & Shorts shards (strictly excludes YouTube embeds & soft-deleted items)
+    const videoItems: Array<{ xml: string; lastmod: string }> = [];
     for (const doc of videoDocs) {
       const id = docIdFromName(doc.name);
       const f = doc.fields;
@@ -366,15 +424,29 @@ export function createSeoSubsystem(options: SeoSubsystemOptions) {
         ...tags.map((t) => `<video:tag>${escapeXml(cleanText(t, 40))}</video:tag>`),
       ].filter(Boolean);
 
-      pushUrl({
-        loc,
+      videoItems.push({
         lastmod,
-        changefreq: 'weekly',
-        priority: isShort ? '0.8' : '0.9',
-        extraXml: `<video:video>\n      ${vParts.join('\n      ')}\n    </video:video>`,
+        xml: buildUrlEntry({
+          loc,
+          lastmod,
+          changefreq: 'weekly',
+          priority: isShort ? '0.8' : '0.9',
+          extraXml: `<video:video>\n      ${vParts.join('\n      ')}\n    </video:video>`,
+        }),
       });
     }
 
+    const videoShards: SitemapShardEntry[] = chunkArray(videoItems, SHARD_SIZE).map((chunk) => ({
+      count: chunk.length,
+      lastmod: chunk.reduce((acc, it) => maxIso(acc, it.lastmod), ''),
+      xml: wrapUrlset(
+        chunk.map((c) => c.xml),
+        'xmlns:video="http://www.google.com/schemas/sitemap-video/1.1"'
+      ),
+    }));
+
+    // 2. Verified Channels shards
+    const channelItems: Array<{ xml: string; lastmod: string }> = [];
     for (const doc of channelDocs) {
       const uid = docIdFromName(doc.name);
       const f = doc.fields;
@@ -386,45 +458,133 @@ export function createSeoSubsystem(options: SeoSubsystemOptions) {
       const extraXml = img
         ? `<image:image><image:loc>${escapeXml(img)}</image:loc><image:title>${escapeXml(name)}</image:title></image:image>`
         : '';
-      pushUrl({
-        loc: `${origin}/channel/${encodeURIComponent(uid)}`,
+      channelItems.push({
         lastmod,
-        changefreq: 'daily',
-        priority: '0.8',
-        extraXml,
+        xml: buildUrlEntry({
+          loc: `${origin}/channel/${encodeURIComponent(uid)}`,
+          lastmod,
+          changefreq: 'daily',
+          priority: '0.8',
+          extraXml,
+        }),
       });
     }
 
+    const channelShards: SitemapShardEntry[] = chunkArray(channelItems, SHARD_SIZE).map((chunk) => ({
+      count: chunk.length,
+      lastmod: chunk.reduce((acc, it) => maxIso(acc, it.lastmod), ''),
+      xml: wrapUrlset(
+        chunk.map((c) => c.xml),
+        'xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"'
+      ),
+    }));
+
+    // 3. Public Playlists shards
+    const playlistItems: Array<{ xml: string; lastmod: string }> = [];
     for (const doc of playlistDocs) {
       const id = docIdFromName(doc.name);
       const f = doc.fields;
       if (!id || !f) continue;
       const lastmod = readDateIso(f, 'updatedAt', doc.updateTime);
-      pushUrl({
-        loc: `${origin}/playlist/${encodeURIComponent(id)}`,
+      playlistItems.push({
         lastmod,
-        changefreq: 'weekly',
-        priority: '0.6',
+        xml: buildUrlEntry({
+          loc: `${origin}/playlist/${encodeURIComponent(id)}`,
+          lastmod,
+          changefreq: 'weekly',
+          priority: '0.6',
+        }),
       });
     }
 
+    const playlistShards: SitemapShardEntry[] = chunkArray(playlistItems, SHARD_SIZE).map((chunk) => ({
+      count: chunk.length,
+      lastmod: chunk.reduce((acc, it) => maxIso(acc, it.lastmod), ''),
+      xml: wrapUrlset(chunk.map((c) => c.xml)),
+    }));
+
+    // 4. Live Streams shards
+    const liveItems: Array<{ xml: string; lastmod: string }> = [];
     for (const doc of liveDocs) {
       const id = docIdFromName(doc.name);
       const f = doc.fields;
       if (!id || !f) continue;
       const lastmod = readDateIso(f, 'updatedAt', doc.updateTime);
-      pushUrl({
-        loc: `${origin}/live/${encodeURIComponent(id)}`,
+      liveItems.push({
         lastmod,
-        changefreq: 'always',
-        priority: '0.8',
+        xml: buildUrlEntry({
+          loc: `${origin}/live/${encodeURIComponent(id)}`,
+          lastmod,
+          changefreq: 'always',
+          priority: '0.8',
+        }),
       });
     }
 
-    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"\n        xmlns:video="http://www.google.com/schemas/sitemap-video/1.1"\n        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n${urls.join('\n')}\n</urlset>\n`;
+    const liveShards: SitemapShardEntry[] = chunkArray(liveItems, SHARD_SIZE).map((chunk) => ({
+      count: chunk.length,
+      lastmod: chunk.reduce((acc, it) => maxIso(acc, it.lastmod), ''),
+      xml: wrapUrlset(chunk.map((c) => c.xml)),
+    }));
 
-    sitemapCaches.set(origin, { xml, expiresAt: Date.now() + SITEMAP_TTL_MS });
-    return xml;
+    // Build Master <sitemapindex> listing static + every active shard
+    const indexEntries: string[] = [
+      `  <sitemap>\n    <loc>${escapeXml(`${origin}/sitemap-static.xml`)}</loc>\n    <lastmod>${escapeXml(nowIso)}</lastmod>\n  </sitemap>`,
+    ];
+
+    videoShards.forEach((s, i) => {
+      indexEntries.push(
+        `  <sitemap>\n    <loc>${escapeXml(`${origin}/sitemap-videos-${i + 1}.xml`)}</loc>\n    <lastmod>${escapeXml(s.lastmod || nowIso)}</lastmod>\n  </sitemap>`
+      );
+    });
+    channelShards.forEach((s, i) => {
+      indexEntries.push(
+        `  <sitemap>\n    <loc>${escapeXml(`${origin}/sitemap-channels-${i + 1}.xml`)}</loc>\n    <lastmod>${escapeXml(s.lastmod || nowIso)}</lastmod>\n  </sitemap>`
+      );
+    });
+    playlistShards.forEach((s, i) => {
+      indexEntries.push(
+        `  <sitemap>\n    <loc>${escapeXml(`${origin}/sitemap-playlists-${i + 1}.xml`)}</loc>\n    <lastmod>${escapeXml(s.lastmod || nowIso)}</lastmod>\n  </sitemap>`
+      );
+    });
+    liveShards.forEach((s, i) => {
+      indexEntries.push(
+        `  <sitemap>\n    <loc>${escapeXml(`${origin}/sitemap-live-${i + 1}.xml`)}</loc>\n    <lastmod>${escapeXml(s.lastmod || nowIso)}</lastmod>\n  </sitemap>`
+      );
+    });
+
+    const indexXml = `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${indexEntries.join('\n')}\n</sitemapindex>\n`;
+
+    return {
+      indexXml,
+      staticXml,
+      videos: videoShards,
+      channels: channelShards,
+      playlists: playlistShards,
+      live: liveShards,
+      expiresAt: Date.now() + SITEMAP_TTL_MS,
+    };
+  }
+
+  async function getSnapshot(origin: string): Promise<OriginSitemapSnapshot> {
+    const cached = snapshots.get(origin);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached;
+    }
+    const existingPromise = inflight.get(origin);
+    if (existingPromise) {
+      return existingPromise;
+    }
+    const promise = buildSnapshot(origin)
+      .then((snap) => {
+        snapshots.set(origin, snap);
+        return snap;
+      })
+      .finally(() => {
+        inflight.delete(origin);
+      });
+    inflight.set(origin, promise);
+    return promise;
   }
 
   function registerRoutes(app: Express): void {
@@ -455,19 +615,69 @@ export function createSeoSubsystem(options: SeoSubsystemOptions) {
       res.send(body);
     });
 
+    // Master Multi-Sitemap Index (single URL to submit in Google Search Console)
     app.get('/sitemap.xml', async (req, res) => {
       const origin = resolveSiteOrigin(req);
       try {
-        const xml = await buildSitemapXml(origin);
+        const snap = await getSnapshot(origin);
         res.setHeader('Content-Type', 'application/xml; charset=utf-8');
         res.setHeader('Cache-Control', 'public, max-age=600, s-maxage=1800');
-        res.send(xml);
+        res.send(snap.indexXml);
       } catch {
-        const fallback = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>${escapeXml(`${origin}/`)}</loc><changefreq>hourly</changefreq><priority>1.0</priority></url>\n</urlset>\n`;
+        const fallback = `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <sitemap><loc>${escapeXml(`${origin}/sitemap-static.xml`)}</loc></sitemap>\n</sitemapindex>\n`;
         res.setHeader('Content-Type', 'application/xml; charset=utf-8');
         res.send(fallback);
       }
     });
+
+    // Static core pages shard
+    app.get('/sitemap-static.xml', async (req, res) => {
+      const origin = resolveSiteOrigin(req);
+      const snap = await getSnapshot(origin);
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=600, s-maxage=1800');
+      res.send(snap.staticXml);
+    });
+
+    // Dynamic paginated shards: videos, channels, playlists, live
+    const registerShardRoute = (
+      type: 'videos' | 'channels' | 'playlists' | 'live',
+      extraNamespaces = ''
+    ) => {
+      app.get(new RegExp(`^/sitemap-${type}-(\\d+)\\.xml$`), async (req, res) => {
+        const pageNum = Number(req.params[0]);
+        if (!Number.isInteger(pageNum) || pageNum < 1 || pageNum > 100) {
+          res.status(404).type('text/plain').send('Sitemap shard not found');
+          return;
+        }
+        const origin = resolveSiteOrigin(req);
+        try {
+          const snap = await getSnapshot(origin);
+          const list = snap[type];
+          const shard = list[pageNum - 1];
+          if (!shard) {
+            if (pageNum === 1 && list.length === 0) {
+              res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+              res.setHeader('Cache-Control', 'public, max-age=600, s-maxage=1800');
+              res.send(wrapUrlset([], extraNamespaces));
+              return;
+            }
+            res.status(404).type('text/plain').send('Sitemap shard not found');
+            return;
+          }
+          res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+          res.setHeader('Cache-Control', 'public, max-age=600, s-maxage=1800');
+          res.send(shard.xml);
+        } catch {
+          res.status(503).type('text/plain').send('Sitemap temporarily unavailable');
+        }
+      });
+    };
+
+    registerShardRoute('videos', 'xmlns:video="http://www.google.com/schemas/sitemap-video/1.1"');
+    registerShardRoute('channels', 'xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"');
+    registerShardRoute('playlists');
+    registerShardRoute('live');
   }
 
   async function renderSsrHtml(req: Request, baseHtml: string): Promise<string> {
@@ -520,16 +730,6 @@ export function createSeoSubsystem(options: SeoSubsystemOptions) {
         const f = doc.fields;
         const vis = readString(f, 'visibility');
         if (vis === 'public' || vis === 'unlisted') {
-          const vTitle = cleanText(readString(f, 'title') || `${siteName} Video`, 120);
-          const vChannel = cleanText(readString(f, 'channelName') || siteName, 80);
-          const vOwner = readString(f, 'ownerUid');
-          const vDesc = cleanText(
-            readString(f, 'description') || `Watch "${vTitle}" by ${vChannel} on ${siteName}.`,
-            240
-          );
-          const vThumb = toAbsUrl(readString(f, 'thumbnailUrl'), origin) || defaultImage;
-          const vUrl = toAbsUrl(readString(f, 'videoUrl'), origin);
-          const vMime = readString(f, 'mimeType') || 'video/mp4';
           const extYtId = readString(f, 'externalVideoId');
           const isYt =
             readString(f, 'sourceType') === 'youtube' ||
@@ -544,6 +744,17 @@ export function createSeoSubsystem(options: SeoSubsystemOptions) {
               image: defaultImage,
             });
           }
+
+          const vTitle = cleanText(readString(f, 'title') || `${siteName} Video`, 120);
+          const vChannel = cleanText(readString(f, 'channelName') || siteName, 80);
+          const vOwner = readString(f, 'ownerUid');
+          const vDesc = cleanText(
+            readString(f, 'description') || `Watch "${vTitle}" by ${vChannel} on ${siteName}.`,
+            240
+          );
+          const vThumb = toAbsUrl(readString(f, 'thumbnailUrl'), origin) || defaultImage;
+          const vUrl = toAbsUrl(readString(f, 'videoUrl'), origin);
+          const vMime = readString(f, 'mimeType') || 'video/mp4';
           const isShort = Boolean(shortId) || readBool(f, 'isShort');
           const canonical = isShort
             ? `${origin}/shorts?id=${encodeURIComponent(targetVideoId)}`
@@ -797,6 +1008,5 @@ export function createSeoSubsystem(options: SeoSubsystemOptions) {
   return {
     registerRoutes,
     renderSsrHtml,
-    buildSitemapXml,
   };
 }

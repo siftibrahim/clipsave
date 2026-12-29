@@ -207,12 +207,14 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     } else {
       setLoading(true);
     }
+    setChannel(null);
     setDescExpanded(false);
     setReaction(getVideoReaction(videoId));
     setReplyTo(null);
     watchAccumRef.current = 0;
     viewCountedRef.current = false;
     viewVisitIdRef.current += 1;
+    window.scrollTo({ top: 0, behavior: 'auto' });
 
     // Real-time Firestore listener so views, likes, dislikes & comments update live like YouTube
     let metaFetched = false;
@@ -798,7 +800,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
       )}
 
       {isTheater && (
-        <div className="w-full bg-black">
+        <div className="sticky top-14 z-30 w-full bg-black">
           {video.ageRestricted && ageConfirmedForId !== video.videoId ? (
             <div className="aspect-video max-h-[75vh] w-full flex flex-col items-center justify-center bg-neutral-950 text-white p-6 text-center gap-3">
               <ShieldAlert className="w-11 h-11 text-amber-400" />
@@ -830,6 +832,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
             </div>
           ) : (
             <VideoPlayer
+              key={video.videoId}
               src={video.videoUrl}
               poster={video.thumbnailUrl}
               title={video.title}
@@ -868,69 +871,72 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
       <div className="max-w-[1480px] mx-auto px-0 md:px-6 py-0 md:py-5 grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 space-y-4">
           {!isTheater && (
-            video.ageRestricted && ageConfirmedForId !== video.videoId ? (
-              <div className="aspect-video md:rounded-2xl w-full flex flex-col items-center justify-center bg-neutral-950 text-white p-6 text-center gap-3">
-                <ShieldAlert className="w-11 h-11 text-amber-400" />
-                <h2 className="text-lg font-bold">
-                  {lang === 'bn' ? '১৮+ / সংবেদনশীল দৃশ্য সতর্কতা' : '18+ / Content Advisory'}
-                </h2>
-                <p className="text-xs sm:text-sm text-neutral-300 max-w-md leading-relaxed">
-                  {video.contentWarning ||
-                    (lang === 'bn'
-                      ? 'এই নাটক/সিনেমা/ভিডিওতে কিছুটা তীব্র, ভয়ের বা সংবেদনশীল দৃশ্য থাকতে পারে।'
-                      : 'This drama, movie, or video may contain intense, scary, or mature scenes.')}
-                </p>
-                <div className="flex flex-wrap gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setAgeConfirmedForId(video.videoId)}
-                    className="h-10 px-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs sm:text-sm font-semibold cursor-pointer"
-                  >
-                    {lang === 'bn' ? 'আমি বুঝেছি, ভিডিওটি দেখুন (১৮+)' : 'I understand, watch video (18+)'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('/')}
-                    className="h-10 px-5 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs sm:text-sm font-semibold cursor-pointer"
-                  >
-                    {lang === 'bn' ? 'ফিরে যান' : 'Go back'}
-                  </button>
+            <div className="sticky top-14 z-30 lg:static bg-black">
+              {video.ageRestricted && ageConfirmedForId !== video.videoId ? (
+                <div className="aspect-video md:rounded-2xl w-full flex flex-col items-center justify-center bg-neutral-950 text-white p-6 text-center gap-3">
+                  <ShieldAlert className="w-11 h-11 text-amber-400" />
+                  <h2 className="text-lg font-bold">
+                    {lang === 'bn' ? '১৮+ / সংবেদনশীল দৃশ্য সতর্কতা' : '18+ / Content Advisory'}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-neutral-300 max-w-md leading-relaxed">
+                    {video.contentWarning ||
+                      (lang === 'bn'
+                        ? 'এই নাটক/সিনেমা/ভিডিওতে কিছুটা তীব্র, ভয়ের বা সংবেদনশীল দৃশ্য থাকতে পারে।'
+                        : 'This drama, movie, or video may contain intense, scary, or mature scenes.')}
+                  </p>
+                  <div className="flex flex-wrap gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setAgeConfirmedForId(video.videoId)}
+                      className="h-10 px-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs sm:text-sm font-semibold cursor-pointer"
+                    >
+                      {lang === 'bn' ? 'আমি বুঝেছি, ভিডিওটি দেখুন (১৮+)' : 'I understand, watch video (18+)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('/')}
+                      className="h-10 px-5 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs sm:text-sm font-semibold cursor-pointer"
+                    >
+                      {lang === 'bn' ? 'ফিরে যান' : 'Go back'}
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <VideoPlayer
-                src={video.videoUrl}
-                poster={video.thumbnailUrl}
-                title={video.title}
-                channelName={video.channelName}
-                subtitleUrl={video.subtitleUrl}
-                startAtSec={resumeSec}
-                isTheater={false}
-                lang={lang}
-                canReupload={isOwner || isAdmin}
-                filterPreset={video.filterPreset}
-                overlayText={video.overlayText}
-                chapters={chapters}
-                seekRequest={seekRequest}
-                onReupload={() => onNavigate('/upload')}
-                onToggleTheater={() => setIsTheater(true)}
-                onMinimize={(sec) => {
-                  activeWatchRef.current = null;
-                  openMiniPlayer(video, sec);
-                  onNavigate('/');
-                }}
-                onPlaybackState={({ playing, currentTime }) => {
-                  activeWatchRef.current = playing ? { video, currentTime, playing: true } : null;
-                }}
-                onProgress={(sec) => void recordWatch(video, sec)}
-                onWatchTimeDelta={handleWatchDelta}
-                onEnded={() => {
-                  markAnnouncementSeen(video.videoId);
-                  trackViralEvent(video.videoId, 'complete');
-                  if (autoplay && upNext.length > 0) onNavigate(`/watch/${encodeURIComponent(upNext[0].videoId)}`);
-                }}
-              />
-            )
+              ) : (
+                <VideoPlayer
+                  key={video.videoId}
+                  src={video.videoUrl}
+                  poster={video.thumbnailUrl}
+                  title={video.title}
+                  channelName={video.channelName}
+                  subtitleUrl={video.subtitleUrl}
+                  startAtSec={resumeSec}
+                  isTheater={false}
+                  lang={lang}
+                  canReupload={isOwner || isAdmin}
+                  filterPreset={video.filterPreset}
+                  overlayText={video.overlayText}
+                  chapters={chapters}
+                  seekRequest={seekRequest}
+                  onReupload={() => onNavigate('/upload')}
+                  onToggleTheater={() => setIsTheater(true)}
+                  onMinimize={(sec) => {
+                    activeWatchRef.current = null;
+                    openMiniPlayer(video, sec);
+                    onNavigate('/');
+                  }}
+                  onPlaybackState={({ playing, currentTime }) => {
+                    activeWatchRef.current = playing ? { video, currentTime, playing: true } : null;
+                  }}
+                  onProgress={(sec) => void recordWatch(video, sec)}
+                  onWatchTimeDelta={handleWatchDelta}
+                  onEnded={() => {
+                    markAnnouncementSeen(video.videoId);
+                    trackViralEvent(video.videoId, 'complete');
+                    if (autoplay && upNext.length > 0) onNavigate(`/watch/${encodeURIComponent(upNext[0].videoId)}`);
+                  }}
+                />
+              )}
+            </div>
           )}
 
           <div className="px-3 md:px-0 space-y-4">

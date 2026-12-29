@@ -230,10 +230,16 @@ export const VideoCard: React.FC<VideoCardProps> = ({
 
   if (variant === 'row') {
     return (
-      <article className="group flex gap-2.5 p-1 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800/60 transition-colors">
+      <article
+        onClick={() => onOpen(video)}
+        className="group flex gap-2.5 p-1 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800/60 active:bg-neutral-200/70 dark:active:bg-neutral-800 transition-colors cursor-pointer"
+      >
         <button
           type="button"
-          onClick={() => onOpen(video)}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpen(video);
+          }}
           className="relative w-40 aspect-video rounded-xl overflow-hidden bg-black shrink-0 cursor-pointer"
         >
           {hasImageThumb ? (
@@ -271,7 +277,10 @@ export const VideoCard: React.FC<VideoCardProps> = ({
           <div>
             <button
               type="button"
-              onClick={() => onOpen(video)}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpen(video);
+              }}
               className="text-left text-[13.5px] font-semibold leading-snug text-neutral-950 dark:text-neutral-100 line-clamp-2 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
             >
               {video.title}

@@ -141,6 +141,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     lastTickTimeRef.current = null;
     pendingWatchDeltaRef.current = 0;
     durationRef.current = 0;
+
+    // Immediately attempt playback when opening or switching videos (like YouTube)
+    const v = videoRef.current;
+    if (!v || !src) return;
+    v.load();
+    const playPromise = v.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {
+        // Fallback: muted autoplay if mobile browser blocks unmuted autoplay on navigation
+        if (!v.isConnected) return;
+        v.muted = true;
+        setMuted(true);
+        void v.play().catch(() => {});
+      });
+    }
   }, [src]);
 
   useEffect(() => {
@@ -386,9 +401,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         ref={videoRef}
         src={src}
         poster={poster || undefined}
+        autoPlay
         playsInline
         crossOrigin={subtitleUrl ? 'anonymous' : undefined}
-        preload="metadata"
+        preload="auto"
         onClick={handleVideoSurfaceClick}
         onPlay={() => {
           setPlaying(true);

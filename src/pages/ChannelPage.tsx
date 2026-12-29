@@ -548,7 +548,36 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
   };
 
   if (loading) {
-    return <div className="p-10 text-center text-sm text-neutral-500">{tr('loading')}</div>;
+    return (
+      <div className="max-w-5xl mx-auto pb-8 bg-white dark:bg-[#0F0F0F] animate-pulse">
+        <div className="h-14 px-4 flex items-center justify-between">
+          <div className="w-8 h-8 rounded-full bg-neutral-200 dark:bg-neutral-800" />
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-full bg-neutral-200 dark:bg-neutral-800" />
+            <div className="w-8 h-8 rounded-full bg-neutral-200 dark:bg-neutral-800" />
+          </div>
+        </div>
+        <div className="px-4 sm:px-6 pt-1">
+          <div className="h-28 sm:h-44 md:h-52 rounded-xl sm:rounded-2xl bg-neutral-200 dark:bg-neutral-800" />
+        </div>
+        <div className="px-4 sm:px-6 pt-4 flex items-center gap-4">
+          <div className="w-[72px] h-[72px] sm:w-24 sm:h-24 rounded-full bg-neutral-200 dark:bg-neutral-800 shrink-0" />
+          <div className="flex-1 space-y-2.5">
+            <div className="h-5 w-44 rounded-lg bg-neutral-200 dark:bg-neutral-800" />
+            <div className="h-3.5 w-32 rounded-lg bg-neutral-200 dark:bg-neutral-800" />
+            <div className="h-3 w-52 rounded-lg bg-neutral-200 dark:bg-neutral-800" />
+          </div>
+        </div>
+        <div className="px-4 sm:px-6 pt-5 flex gap-3">
+          <div className="h-9 w-28 rounded-full bg-neutral-200 dark:bg-neutral-800" />
+          <div className="h-9 w-24 rounded-full bg-neutral-200 dark:bg-neutral-800" />
+        </div>
+        <div className="px-4 sm:px-6 pt-6 space-y-4">
+          <div className="aspect-video rounded-xl bg-neutral-200 dark:bg-neutral-800" />
+          <div className="aspect-video rounded-xl bg-neutral-200 dark:bg-neutral-800" />
+        </div>
+      </div>
+    );
   }
 
   if (privateBlocked) {

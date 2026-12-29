@@ -412,11 +412,7 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
         if (kind === 'like') likesNext += 1;
         else dislikesNext += 1;
 
-        if (rSnap.exists()) {
-          tx.update(rRef, { reaction: kind, likedAt: serverTimestamp() });
-        } else {
-          tx.set(rRef, { uid: user.uid, reaction: kind, likedAt: serverTimestamp() });
-        }
+        tx.set(rRef, { uid: user.uid, reaction: kind, likedAt: serverTimestamp() });
         tx.update(vRef, { likesCount: likesNext, dislikesCount: dislikesNext, updatedAt: serverTimestamp() });
         return { reaction: kind, likesCount: likesNext, dislikesCount: dislikesNext };
       });
@@ -426,13 +422,22 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
       setLikeDeltaMap((p) => ({ ...p, [video.videoId]: 0 }));
       patchVideoCounts(video.videoId, { likesCount: txRes.likesCount, dislikesCount: txRes.dislikesCount });
     } catch (err) {
-      console.warn('Shorts reaction update failed:', err);
+      const code = typeof err === 'object' && err && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+      console.warn('Shorts reaction update failed:', code || err);
       setReactionMap((p) => ({ ...p, [video.videoId]: prev }));
       setLocalVideoReaction(video.videoId, prev);
       if (optimisticDelta !== 0) {
         setLikeDeltaMap((p) => ({ ...p, [video.videoId]: (p[video.videoId] || 0) - optimisticDelta }));
       }
-      notify(isBn ? 'লাইক আপডেট করা যায়নি, আবার চেষ্টা করুন।' : 'Could not update reaction. Please try again.', 'error');
+      const msg =
+        code === 'permission-denied'
+          ? isBn
+            ? 'লাইক পারমিশন পাওয়া যায়নি। আবার লগইন করে চেষ্টা করুন।'
+            : 'Permission denied updating reaction. Please sign in again.'
+          : isBn
+            ? 'লাইক আপডেট করা যায়নি, আবার চেষ্টা করুন।'
+            : 'Could not update reaction. Please try again.';
+      notify(msg, 'error');
     } finally {
       shortReactBusyRef.current = false;
     }

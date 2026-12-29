@@ -545,11 +545,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
         if (kind === 'like') likesNext += 1;
         else dislikesNext += 1;
 
-        if (rSnap.exists()) {
-          tx.update(rRef, { reaction: kind, likedAt: serverTimestamp() });
-        } else {
-          tx.set(rRef, { uid: user.uid, reaction: kind, likedAt: serverTimestamp() });
-        }
+        tx.set(rRef, { uid: user.uid, reaction: kind, likedAt: serverTimestamp() });
         tx.update(vRef, {
           likesCount: likesNext,
           dislikesCount: dislikesNext,
@@ -573,13 +569,22 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
         });
       }
     } catch (err) {
-      console.warn('Reaction update failed:', err);
+      const code = typeof err === 'object' && err && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+      console.warn('Reaction update failed:', code || err);
       // Revert cleanly if Firestore rejects
       setReaction(prevReaction);
       setLocalVideoReaction(video.videoId, prevReaction);
       setVideo((prev) => (prev ? { ...prev, likesCount: prevLikes, dislikesCount: prevDislikes } : prev));
       patchVideoCounts(video.videoId, { likesCount: prevLikes, dislikesCount: prevDislikes });
-      notify(lang === 'bn' ? 'লাইক আপডেট করা যায়নি, আবার চেষ্টা করুন।' : 'Could not update reaction. Please try again.', 'error');
+      const msg =
+        code === 'permission-denied'
+          ? lang === 'bn'
+            ? 'লাইক পারমিশন পাওয়া যায়নি। আবার লগইন করে চেষ্টা করুন।'
+            : 'Permission denied updating reaction. Please sign in again.'
+          : lang === 'bn'
+            ? 'লাইক আপডেট করা যায়নি, আবার চেষ্টা করুন।'
+            : 'Could not update reaction. Please try again.';
+      notify(msg, 'error');
     } finally {
       reactBusyRef.current = false;
     }
@@ -706,7 +711,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
           return { likesCount: next };
         }
         const next = curLikes + 1;
-        tx.set(lRef, { uid: user.uid, createdAt: serverTimestamp() });
+        tx.set(lRef, { uid: user.uid, likedAt: serverTimestamp() });
         tx.update(cRef, { likesCount: next, updatedAt: serverTimestamp() });
         return { likesCount: next };
       });

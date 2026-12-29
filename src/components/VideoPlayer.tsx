@@ -1,22 +1,29 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   Captions,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  FastForward,
+  Gauge,
   Loader2,
   Maximize2,
   Minimize2,
-  Pause,
   PanelBottomClose,
+  Pause,
   PictureInPicture2,
   Play,
   RectangleHorizontal,
   RotateCcw,
   RotateCw,
   Settings,
+  SlidersHorizontal,
   Upload,
   Volume2,
   VolumeX,
-  Check,
+  X,
 } from 'lucide-react';
 import { getActiveChapter, type VideoChapter } from '../lib/chapters';
 import { formatDuration } from '../lib/format';
@@ -144,8 +151,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const autoRetryTimerRef = useRef<number | null>(null);
   const autoRetryCountRef = useRef<number>(0);
+  const stallTimerRef = useRef<number | null>(null);
   const pendingResumeTimeRef = useRef<number | null>(null);
   const pendingShouldPlayRef = useRef<boolean>(true);
+  const lastVolumeRef = useRef<number>(1);
+  const settingsBtnRef = useRef<HTMLButtonElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [buffering, setBuffering] = useState(false);
   const [mediaError, setMediaError] = useState<'missing' | 'decode' | 'network' | null>(null);
@@ -162,6 +172,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [seekStep, setSeekStep] = useState<5 | 10>(() => loadSavedSeekStep());
   const [skipBadge, setSkipBadge] = useState<{ side: 'left' | 'right'; label: string } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsView, setSettingsView] = useState<'main' | 'speed' | 'quality' | 'skip'>('main');
+  const [popoverPos, setPopoverPos] = useState<{ right: number; bottom: number } | null>(null);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
   const [activeSrc, setActiveSrc] = useState(src);
   const [selectedQuality, setSelectedQuality] = useState<string>('auto');
   const [detectedHeight, setDetectedHeight] = useState<number>(0);
@@ -170,12 +185,49 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const hasMultipleRealSources = realSources.length >= 2;
   const detectedQualityLabel = formatQualityLabel(detectedHeight);
 
+  useEffect(() => {
+    const onResize = () => setIsMobileViewport(window.innerWidth < 640);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false);
+    setSettingsView('main');
+  }, []);
+
+  const toggleSettings = useCallback(() => {
+    setSettingsOpen((prev) => {
+      if (prev) {
+        setSettingsView('main');
+        return false;
+      }
+      setSettingsView('main');
+      const rect = settingsBtnRef.current?.getBoundingClientRect();
+      if (rect && typeof window !== 'undefined') {
+        const right = Math.max(12, window.innerWidth - rect.right);
+        const bottom = Math.max(16, window.innerHeight - rect.top + 10);
+        setPopoverPos({ right, bottom });
+      }
+      return true;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeSettings();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [closeSettings, settingsOpen]);
+
   // Sync activeSrc when the video's primary src prop changes
   useEffect(() => {
     setActiveSrc(src);
     setSelectedQuality('auto');
     setDetectedHeight(0);
-    setSettingsOpen(false);
+    closeSettings();
     autoRetryCountRef.current = 0;
     pendingResumeTimeRef.current = null;
     pendingShouldPlayRef.current = true;
@@ -183,7 +235,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       window.clearTimeout(autoRetryTimerRef.current);
       autoRetryTimerRef.current = null;
     }
-  }, [src]);
+    if (stallTimerRef.current) {
+      window.clearTimeout(stallTimerRef.current);
+      stallTimerRef.current = null;
+    }
+  }, [closeSettings, src]);
 
   const handleSelectQuality = (nextLabel: string, nextSrc: string) => {
     const v = videoRef.current;
@@ -192,7 +248,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       pendingShouldPlayRef.current = !v.paused;
     }
     setSelectedQuality(nextLabel);
-    setSettingsOpen(false);
+    closeSettings();
     if (nextSrc !== activeSrc) {
       setBuffering(true);
       setActiveSrc(nextSrc);
@@ -321,8 +377,31 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (skipTimerRef.current) window.clearTimeout(skipTimerRef.current);
       if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current);
       if (autoRetryTimerRef.current) window.clearTimeout(autoRetryTimerRef.current);
+      if (stallTimerRef.current) window.clearTimeout(stallTimerRef.current);
     };
   }, []);
+
+  // Auto-diagnose if a video stalls at 0:00 indefinitely (e.g. missing/unreachable media file on live server)
+  useEffect(() => {
+    if (stallTimerRef.current) {
+      window.clearTimeout(stallTimerRef.current);
+      stallTimerRef.current = null;
+    }
+    if (buffering && !mediaError && activeSrc) {
+      stallTimerRef.current = window.setTimeout(() => {
+        const v = videoRef.current;
+        if (v && v.readyState < 2 && v.currentTime === 0) {
+          void diagnoseMediaFailure(v);
+        }
+      }, 18000);
+    }
+    return () => {
+      if (stallTimerRef.current) {
+        window.clearTimeout(stallTimerRef.current);
+        stallTimerRef.current = null;
+      }
+    };
+  }, [activeSrc, buffering, diagnoseMediaFailure, mediaError]);
 
   useEffect(() => {
     return attachMediaSession(videoRef.current, {
@@ -370,8 +449,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     [bumpControls]
   );
 
-  const cycleSeekStep = () => {
-    const next: 5 | 10 = seekStep === 10 ? 5 : 10;
+  const updateSeekStep = useCallback((next: 5 | 10) => {
     setSeekStep(next);
     try {
       localStorage.setItem(SEEK_STEP_KEY, String(next));
@@ -379,15 +457,45 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       // ignore
     }
     bumpControls();
-  };
+  }, [bumpControls]);
+
+  const applyVolume = useCallback((rawVal: number) => {
+    const val = Math.min(1, Math.max(0, Number.isFinite(rawVal) ? rawVal : 1));
+    setVolume(val);
+    if (val > 0) lastVolumeRef.current = val;
+    const v = videoRef.current;
+    if (v) {
+      try {
+        v.volume = val;
+      } catch {
+        // iOS Safari keeps volume hardware-controlled
+      }
+      v.muted = val === 0;
+    }
+    setMuted(val === 0);
+    bumpControls();
+  }, [bumpControls]);
 
   const toggleMute = useCallback(() => {
     const v = videoRef.current;
     if (!v) return;
-    v.muted = !v.muted;
-    setMuted(v.muted);
+    if (v.muted || volume === 0) {
+      const restore = lastVolumeRef.current > 0 ? lastVolumeRef.current : 1;
+      v.muted = false;
+      try {
+        v.volume = restore;
+      } catch {
+        // ignore read-only volume
+      }
+      setVolume(restore);
+      setMuted(false);
+    } else {
+      lastVolumeRef.current = volume > 0 ? volume : 1;
+      v.muted = true;
+      setMuted(true);
+    }
     bumpControls();
-  }, [bumpControls]);
+  }, [bumpControls, volume]);
 
   const toggleFullscreen = useCallback(async () => {
     const el = containerRef.current;
@@ -482,6 +590,294 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const progressPct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
   const activeChapter = getActiveChapter(chapters, currentTime);
+  const displayVolumePct = Math.round((muted ? 0 : volume) * 100);
+  const speedDisplayLabel = speed === 1 ? (lang === 'bn' ? 'স্বাভাবিক' : 'Normal') : `${speed}x`;
+  const qualityDisplayLabel =
+    selectedQuality === 'auto'
+      ? detectedQualityLabel
+        ? `${lang === 'bn' ? 'অটো' : 'Auto'} (${detectedQualityLabel})`
+        : lang === 'bn'
+          ? 'অটো'
+          : 'Auto'
+      : selectedQuality;
+
+  const renderSettingsContent = (isSheet: boolean) => {
+    const rowCls = `w-full px-3.5 ${isSheet ? 'py-3 text-[14px]' : 'py-2.5 text-[12.5px]'} rounded-lg hover:bg-white/10 active:bg-white/15 flex items-center justify-between gap-3 transition-colors cursor-pointer`;
+
+    if (settingsView === 'speed') {
+      return (
+        <div>
+          <button
+            type="button"
+            onClick={() => setSettingsView('main')}
+            className="w-full px-3 py-2.5 mb-1 border-b border-white/10 flex items-center gap-2 text-white font-semibold text-[13px] hover:bg-white/10 rounded-t-lg cursor-pointer"
+          >
+            <ChevronLeft className="w-4 h-4 shrink-0" />
+            <span>{lang === 'bn' ? 'প্লেব্যাক স্পিড' : 'Playback speed'}</span>
+          </button>
+          <div className="space-y-0.5 py-1">
+            {SPEEDS.map((sp) => (
+              <button
+                key={sp}
+                type="button"
+                onClick={() => {
+                  setSpeed(sp);
+                  if (videoRef.current) videoRef.current.playbackRate = sp;
+                  closeSettings();
+                }}
+                className={rowCls}
+              >
+                <span className="flex items-center gap-2.5">
+                  <span className="w-4 flex items-center justify-center">
+                    {speed === sp && <Check className="w-4 h-4 text-rose-500" />}
+                  </span>
+                  <span className={speed === sp ? 'font-semibold text-white' : 'text-white/85'}>
+                    {sp === 1 ? (lang === 'bn' ? 'স্বাভাবিক (1x)' : 'Normal') : `${sp}x`}
+                  </span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    if (settingsView === 'quality') {
+      return (
+        <div>
+          <button
+            type="button"
+            onClick={() => setSettingsView('main')}
+            className="w-full px-3 py-2.5 mb-1 border-b border-white/10 flex items-center gap-2 text-white font-semibold text-[13px] hover:bg-white/10 rounded-t-lg cursor-pointer"
+          >
+            <ChevronLeft className="w-4 h-4 shrink-0" />
+            <span>{lang === 'bn' ? 'কোয়ালিটি' : 'Quality'}</span>
+          </button>
+          <div className="space-y-0.5 py-1">
+            <button
+              type="button"
+              onClick={() => handleSelectQuality('auto', src)}
+              className={rowCls}
+            >
+              <span className="flex items-center gap-2.5">
+                <span className="w-4 flex items-center justify-center">
+                  {selectedQuality === 'auto' && <Check className="w-4 h-4 text-rose-500" />}
+                </span>
+                <span className={selectedQuality === 'auto' ? 'font-semibold text-white' : 'text-white/85'}>
+                  {lang === 'bn' ? 'অটো' : 'Auto'}
+                  {detectedQualityLabel ? ` (${detectedQualityLabel})` : ''}
+                </span>
+              </span>
+            </button>
+            {hasMultipleRealSources ? (
+              realSources.map((item) => (
+                <button
+                  key={`${item.label}-${item.src}`}
+                  type="button"
+                  onClick={() => handleSelectQuality(item.label, item.src)}
+                  className={rowCls}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <span className="w-4 flex items-center justify-center">
+                      {selectedQuality === item.label && <Check className="w-4 h-4 text-rose-500" />}
+                    </span>
+                    <span className={selectedQuality === item.label ? 'font-semibold text-white' : 'text-white/85'}>
+                      {item.label}
+                    </span>
+                  </span>
+                </button>
+              ))
+            ) : (
+              <p className="px-3.5 py-2 text-[11px] text-white/55 leading-relaxed">
+                {lang === 'bn'
+                  ? 'এই ভিডিওটি মূল রেজুলেশনে স্ট্রিম হচ্ছে।'
+                  : 'This video streams at its original uploaded resolution.'}
+              </p>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    if (settingsView === 'skip') {
+      return (
+        <div>
+          <button
+            type="button"
+            onClick={() => setSettingsView('main')}
+            className="w-full px-3 py-2.5 mb-1 border-b border-white/10 flex items-center gap-2 text-white font-semibold text-[13px] hover:bg-white/10 rounded-t-lg cursor-pointer"
+          >
+            <ChevronLeft className="w-4 h-4 shrink-0" />
+            <span>{lang === 'bn' ? 'ডাবল ট্যাপ স্কিপ' : 'Double-tap skip'}</span>
+          </button>
+          <div className="space-y-0.5 py-1">
+            {([5, 10] as const).map((stepVal) => (
+              <button
+                key={stepVal}
+                type="button"
+                onClick={() => {
+                  updateSeekStep(stepVal);
+                  closeSettings();
+                }}
+                className={rowCls}
+              >
+                <span className="flex items-center gap-2.5">
+                  <span className="w-4 flex items-center justify-center">
+                    {seekStep === stepVal && <Check className="w-4 h-4 text-rose-500" />}
+                  </span>
+                  <span className={seekStep === stepVal ? 'font-semibold text-white' : 'text-white/85'}>
+                    {lang === 'bn' ? `${stepVal} সেকেন্ড` : `${stepVal} seconds`}
+                  </span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-0.5">
+        {isSheet && (
+          <div className="flex items-center justify-between px-3.5 pb-2 mb-1 border-b border-white/10">
+            <span className="text-[14px] font-bold text-white">
+              {lang === 'bn' ? 'প্লেয়ার সেটিংস' : 'Player settings'}
+            </span>
+            <button
+              type="button"
+              onClick={closeSettings}
+              className="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center text-white/80 cursor-pointer"
+              aria-label="Close settings"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Volume control slider inside Settings (always accessible on mobile & desktop) */}
+        <div className={`px-3.5 ${isSheet ? 'py-3' : 'py-2'} border-b border-white/10 mb-1`}>
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <span className={`inline-flex items-center gap-2.5 font-medium text-white ${isSheet ? 'text-[14px]' : 'text-[12.5px]'}`}>
+              {muted || volume === 0 ? (
+                <VolumeX className="w-4 h-4 text-white/80 shrink-0" />
+              ) : (
+                <Volume2 className="w-4 h-4 text-white/80 shrink-0" />
+              )}
+              {lang === 'bn' ? 'সাউন্ড ভলিউম' : 'Volume'}
+            </span>
+            <span className="font-mono text-[11px] font-semibold text-white/75 tabular-nums">
+              {displayVolumePct}%
+            </span>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={toggleMute}
+              className="w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white shrink-0 cursor-pointer"
+              aria-label={muted ? 'Unmute' : 'Mute'}
+            >
+              {muted || volume === 0 ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={muted ? 0 : volume}
+              onChange={(e) => applyVolume(Number(e.target.value))}
+              className="w-full h-1.5 accent-rose-500 cursor-pointer"
+              aria-label={lang === 'bn' ? 'সাউন্ড ভলিউম' : 'Volume'}
+            />
+          </div>
+        </div>
+
+        {onToggleAutoplay && (
+          <button
+            type="button"
+            onClick={() => onToggleAutoplay()}
+            className={rowCls}
+          >
+            <span className="inline-flex items-center gap-2.5 text-white/95">
+              <Play className="w-4 h-4 text-white/75 shrink-0" />
+              <span>{lang === 'bn' ? 'অটো প্লে' : 'Autoplay'}</span>
+            </span>
+            <span
+              className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                autoplay ? 'bg-rose-600' : 'bg-white/25'
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                  autoplay ? 'translate-x-4.5' : 'translate-x-1'
+                }`}
+              />
+            </span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setSettingsView('quality')}
+          className={rowCls}
+        >
+          <span className="inline-flex items-center gap-2.5 text-white/95">
+            <SlidersHorizontal className="w-4 h-4 text-white/75 shrink-0" />
+            <span>{lang === 'bn' ? 'কোয়ালিটি' : 'Quality'}</span>
+          </span>
+          <span className="inline-flex items-center gap-1 text-white/70 text-[12px]">
+            <span>{qualityDisplayLabel}</span>
+            <ChevronRight className="w-4 h-4 shrink-0" />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSettingsView('speed')}
+          className={rowCls}
+        >
+          <span className="inline-flex items-center gap-2.5 text-white/95">
+            <Gauge className="w-4 h-4 text-white/75 shrink-0" />
+            <span>{lang === 'bn' ? 'প্লেব্যাক স্পিড' : 'Playback speed'}</span>
+          </span>
+          <span className="inline-flex items-center gap-1 text-white/70 text-[12px]">
+            <span>{speedDisplayLabel}</span>
+            <ChevronRight className="w-4 h-4 shrink-0" />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSettingsView('skip')}
+          className={rowCls}
+        >
+          <span className="inline-flex items-center gap-2.5 text-white/95">
+            <FastForward className="w-4 h-4 text-white/75 shrink-0" />
+            <span>{lang === 'bn' ? 'ডাবল ট্যাপ স্কিপ' : 'Double-tap skip'}</span>
+          </span>
+          <span className="inline-flex items-center gap-1 text-white/70 text-[12px]">
+            <span>{seekStep}s</span>
+            <ChevronRight className="w-4 h-4 shrink-0" />
+          </span>
+        </button>
+
+        {isSheet && (
+          <button
+            type="button"
+            onClick={() => {
+              closeSettings();
+              void togglePiP();
+            }}
+            className={rowCls}
+          >
+            <span className="inline-flex items-center gap-2.5 text-white/95">
+              <PictureInPicture2 className="w-4 h-4 text-white/75 shrink-0" />
+              <span>{lang === 'bn' ? 'পিকচার ইন পিকচার (PiP)' : 'Picture-in-Picture'}</span>
+            </span>
+          </button>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div
@@ -517,6 +913,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         }}
         onSeeking={() => {
           lastTickTimeRef.current = null;
+        }}
+        onVolumeChange={(e) => {
+          const v = e.currentTarget;
+          setMuted(v.muted);
+          if (Number.isFinite(v.volume)) {
+            setVolume(v.volume);
+            if (v.volume > 0) lastVolumeRef.current = v.volume;
+          }
         }}
         onWaiting={() => {
           setBuffering(true);
@@ -780,9 +1184,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           )}
         </div>
 
-        {/* Same controls visible across ALL devices (mobile, tablet, desktop) */}
+        {/* Clean YouTube-style control bar: spacious on mobile, full controls on desktop */}
         <div className="flex items-center justify-between gap-1 text-white">
-          <div className="flex items-center gap-0.5 sm:gap-1 min-w-0">
+          <div className="flex items-center gap-1 min-w-0">
             <button
               type="button"
               onClick={togglePlay}
@@ -794,7 +1198,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             <button
               type="button"
               onClick={() => seekBy(-seekStep)}
-              className="h-8 px-1.5 rounded-full hover:bg-white/15 flex items-center gap-0.5 text-[10.5px] font-mono font-bold shrink-0 cursor-pointer"
+              className="hidden sm:flex h-8 px-1.5 rounded-full hover:bg-white/15 items-center gap-0.5 text-[10.5px] font-mono font-bold shrink-0 cursor-pointer"
               aria-label={`Rewind ${seekStep} seconds`}
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -803,48 +1207,34 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             <button
               type="button"
               onClick={() => seekBy(seekStep)}
-              className="h-8 px-1.5 rounded-full hover:bg-white/15 flex items-center gap-0.5 text-[10.5px] font-mono font-bold shrink-0 cursor-pointer"
+              className="hidden sm:flex h-8 px-1.5 rounded-full hover:bg-white/15 items-center gap-0.5 text-[10.5px] font-mono font-bold shrink-0 cursor-pointer"
               aria-label={`Forward ${seekStep} seconds`}
             >
               <span>{seekStep}</span>
               <RotateCw className="w-3.5 h-3.5" />
             </button>
-            <button
-              type="button"
-              onClick={cycleSeekStep}
-              className="h-6 px-1.5 rounded bg-white/15 hover:bg-white/25 text-[9.5px] font-mono font-bold shrink-0 cursor-pointer"
-              title="Switch 5s / 10s skip"
-              aria-label="Toggle skip interval"
-            >
-              {seekStep}s
-            </button>
-            <button
-              type="button"
-              onClick={toggleMute}
-              className="w-8 h-8 rounded-full hover:bg-white/15 flex items-center justify-center shrink-0 cursor-pointer"
-              aria-label={muted ? 'Unmute' : 'Mute'}
-            >
-              {muted || volume === 0 ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-            </button>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={muted ? 0 : volume}
-              onChange={(e) => {
-                const val = Number(e.target.value);
-                setVolume(val);
-                if (videoRef.current) {
-                  videoRef.current.volume = val;
-                  videoRef.current.muted = val === 0;
-                }
-                setMuted(val === 0);
-              }}
-              className="hidden sm:block w-14 accent-rose-500 cursor-pointer"
-              aria-label="Volume"
-            />
-            <span className="font-mono text-[10.5px] sm:text-xs tabular-nums text-white/90 pl-0.5 whitespace-nowrap">
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={toggleMute}
+                className="w-8 h-8 rounded-full hover:bg-white/15 flex items-center justify-center shrink-0 cursor-pointer"
+                aria-label={muted ? 'Unmute' : 'Mute'}
+              >
+                {muted || volume === 0 ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={muted ? 0 : volume}
+                onChange={(e) => applyVolume(Number(e.target.value))}
+                onPointerDown={(e) => e.stopPropagation()}
+                className="w-16 sm:w-20 h-1.5 accent-rose-500 cursor-pointer touch-none"
+                aria-label="Volume"
+              />
+            </div>
+            <span className="font-mono text-[11px] sm:text-xs tabular-nums text-white/90 pl-1 whitespace-nowrap">
               {formatDuration(currentTime)}/{formatDuration(duration)}
             </span>
             {activeChapter && (
@@ -859,7 +1249,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               <button
                 type="button"
                 onClick={() => setCaptionsOn((prev) => !prev)}
-                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center cursor-pointer ${
+                className={`w-8 h-8 rounded-full flex items-center justify-center cursor-pointer ${
                   captionsOn ? 'bg-white/25 text-rose-400' : 'hover:bg-white/15 text-white/80'
                 }`}
                 title="Captions (C)"
@@ -868,107 +1258,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 <Captions className="w-4 h-4" />
               </button>
             )}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setSettingsOpen((prev) => !prev)}
-                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center cursor-pointer ${
-                  settingsOpen ? 'bg-white/25 text-white' : 'hover:bg-white/15 text-white/90'
-                }`}
-                title={lang === 'bn' ? 'সেটিংস' : 'Settings'}
-                aria-label="Player settings"
-              >
-                <Settings className="w-4 h-4" />
-              </button>
-              {settingsOpen && (
-                <div
-                  onClick={(e) => e.stopPropagation()}
-                  className="absolute right-0 bottom-10 z-30 w-56 rounded-xl bg-neutral-950/95 border border-white/15 backdrop-blur-md shadow-2xl p-2 text-xs text-white space-y-2"
-                >
-                  {onToggleAutoplay && (
-                    <button
-                      type="button"
-                      onClick={() => onToggleAutoplay()}
-                      className="w-full px-2.5 py-2 rounded-lg hover:bg-white/10 flex items-center justify-between cursor-pointer"
-                    >
-                      <span>{lang === 'bn' ? 'অটো প্লে' : 'Autoplay'}</span>
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                          autoplay ? 'bg-rose-600 text-white' : 'bg-white/15 text-white/75'
-                        }`}
-                      >
-                        {autoplay ? (lang === 'bn' ? 'চালু' : 'ON') : lang === 'bn' ? 'বন্ধ' : 'OFF'}
-                      </span>
-                    </button>
-                  )}
-
-                  <div className="border-t border-white/10 pt-1.5">
-                    <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wide text-white/60">
-                      {lang === 'bn' ? 'প্লেব্যাক স্পিড' : 'Playback speed'}
-                    </p>
-                    <div className="grid grid-cols-3 gap-1 px-1">
-                      {SPEEDS.map((sp) => (
-                        <button
-                          key={sp}
-                          type="button"
-                          onClick={() => {
-                            setSpeed(sp);
-                            if (videoRef.current) videoRef.current.playbackRate = sp;
-                            setSettingsOpen(false);
-                          }}
-                          className={`py-1 rounded-md font-mono text-[11px] font-semibold cursor-pointer ${
-                            speed === sp ? 'bg-rose-600 text-white' : 'bg-white/10 hover:bg-white/20 text-white/90'
-                          }`}
-                        >
-                          {sp}x
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="border-t border-white/10 pt-1.5">
-                    <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wide text-white/60">
-                      {lang === 'bn' ? 'কোয়ালিটি' : 'Quality'}
-                    </p>
-                    {hasMultipleRealSources ? (
-                      <div className="space-y-0.5">
-                        <button
-                          type="button"
-                          onClick={() => handleSelectQuality('auto', src)}
-                          className="w-full px-2.5 py-1.5 rounded-lg hover:bg-white/10 flex items-center justify-between cursor-pointer"
-                        >
-                          <span>
-                            {lang === 'bn' ? 'অটো' : 'Auto'}
-                            {detectedQualityLabel ? ` (${detectedQualityLabel})` : ''}
-                          </span>
-                          {selectedQuality === 'auto' && <Check className="w-3.5 h-3.5 text-rose-400" />}
-                        </button>
-                        {realSources.map((item) => (
-                          <button
-                            key={`${item.label}-${item.src}`}
-                            type="button"
-                            onClick={() => handleSelectQuality(item.label, item.src)}
-                            className="w-full px-2.5 py-1.5 rounded-lg hover:bg-white/10 flex items-center justify-between cursor-pointer"
-                          >
-                            <span>{item.label}</span>
-                            {selectedQuality === item.label && <Check className="w-3.5 h-3.5 text-rose-400" />}
-                          </button>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="px-2.5 py-1.5 rounded-lg bg-white/5 flex items-center justify-between text-white/85">
-                        <span>
-                          {lang === 'bn' ? 'অটো (মূল রেজুলেশন)' : 'Auto (Original)'}
-                        </span>
-                        <span className="font-mono font-semibold text-white">
-                          {detectedQualityLabel || '—'}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
+            <button
+              ref={settingsBtnRef}
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleSettings();
+              }}
+              className={`w-8 h-8 rounded-full flex items-center justify-center cursor-pointer transition-transform ${
+                settingsOpen ? 'bg-white/25 text-white rotate-45' : 'hover:bg-white/15 text-white/90'
+              }`}
+              title={lang === 'bn' ? 'সেটিংস' : 'Settings'}
+              aria-label="Player settings"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={cycleSpeed}
@@ -994,7 +1298,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               <button
                 type="button"
                 onClick={() => onMinimize(videoRef.current?.currentTime || currentTime)}
-                className="w-7 h-7 sm:w-8 sm:h-8 rounded-full hover:bg-white/15 flex items-center justify-center cursor-pointer"
+                className="w-8 h-8 rounded-full hover:bg-white/15 flex items-center justify-center cursor-pointer"
                 title={lang === 'bn' ? 'মিনি প্লেয়ার' : 'Mini player'}
                 aria-label="Mini player"
               >
@@ -1004,7 +1308,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             <button
               type="button"
               onClick={() => void togglePiP()}
-              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full hover:bg-white/15 flex items-center justify-center cursor-pointer"
+              className="hidden sm:flex w-8 h-8 rounded-full hover:bg-white/15 items-center justify-center cursor-pointer"
               title="Picture in Picture"
               aria-label="Picture in Picture"
             >
@@ -1013,7 +1317,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             <button
               type="button"
               onClick={() => void toggleFullscreen()}
-              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full hover:bg-white/15 flex items-center justify-center cursor-pointer"
+              className="w-8 h-8 rounded-full hover:bg-white/15 flex items-center justify-center cursor-pointer"
               title="Fullscreen (F)"
               aria-label="Fullscreen"
             >
@@ -1022,6 +1326,41 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Portal-rendered YouTube-style Settings Menu (bottom sheet on mobile, anchored popover on desktop — never clipped!) */}
+      {settingsOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          isMobileViewport ? (
+            <div className="fixed inset-0 z-[90] flex flex-col justify-end">
+              <div
+                className="absolute inset-0 bg-black/60 backdrop-blur-[1px]"
+                onClick={closeSettings}
+              />
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="relative w-full max-h-[80vh] overflow-y-auto rounded-t-2xl bg-[#1a1a1a] border-t border-white/15 shadow-2xl px-2 pt-2.5 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-white"
+              >
+                <div className="w-10 h-1 rounded-full bg-white/30 mx-auto mb-2.5" />
+                {renderSettingsContent(true)}
+              </div>
+            </div>
+          ) : (
+            <div className="fixed inset-0 z-[90]" onClick={closeSettings}>
+              <div
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  right: popoverPos?.right ?? 16,
+                  bottom: popoverPos?.bottom ?? 56,
+                }}
+                className="fixed w-72 max-h-[min(420px,calc(100vh-32px))] overflow-y-auto rounded-xl bg-[#181818]/95 border border-white/15 backdrop-blur-md shadow-2xl p-1.5 text-white"
+              >
+                {renderSettingsContent(false)}
+              </div>
+            </div>
+          ),
+          document.body
+        )}
     </div>
   );
 };

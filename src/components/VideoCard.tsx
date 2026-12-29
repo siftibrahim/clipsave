@@ -161,11 +161,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
 
         const likesNext = curLikes + 1;
         const dislikesNext = prevSrv === 'dislike' ? Math.max(0, curDislikes - 1) : curDislikes;
-        if (rSnap.exists()) {
-          tx.update(rRef, { reaction: 'like', likedAt: serverTimestamp() });
-        } else {
-          tx.set(rRef, { uid: user.uid, reaction: 'like', likedAt: serverTimestamp() });
-        }
+        tx.set(rRef, { uid: user.uid, reaction: 'like', likedAt: serverTimestamp() });
         const patch: Record<string, unknown> = { likesCount: likesNext, updatedAt: serverTimestamp() };
         if (prevSrv === 'dislike') patch.dislikesCount = dislikesNext;
         tx.update(vRef, patch);

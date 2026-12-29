@@ -13,6 +13,7 @@ import { createTrustSubsystem } from './server-trust.ts';
 import { createR2Storage } from './server-r2.ts';
 import { createSeoSubsystem } from './server-seo.ts';
 import { attachLiveStreamingServer } from './server-live.ts';
+import { createVideoOptimizer } from './server-video-optimize.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -184,6 +185,18 @@ function saveManifestAtomic(): void {
   fs.renameSync(tmpPath, MANIFEST_PATH);
   scheduleR2ManifestSync();
 }
+
+const videoOptimizer = createVideoOptimizer({
+  r2Storage,
+  mediaVideoDir: MEDIA_DIRS.video,
+  getEntry: (fileId) => manifest[fileId],
+  onPrimaryOptimized: (fileId, newSizeBytes) => {
+    const entry = manifest[fileId];
+    if (!entry) return;
+    entry.sizeBytes = newSizeBytes;
+    saveManifestAtomic();
+  },
+});
 
 async function hydrateManifestFromR2(): Promise<void> {
   if (!R2_CONFIGURED) return;
@@ -2296,6 +2309,9 @@ async function startServer() {
     manifest[fileId] = entry;
     saveManifestAtomic();
     pendingR2Uploads.delete(fileId);
+    if (entry.kind === 'video') {
+      videoOptimizer.enqueue(entry.fileId);
+    }
 
     res.status(201).json({
       fileId: entry.fileId,
@@ -2523,6 +2539,9 @@ async function startServer() {
       manifest[fileId] = entry;
       saveManifestAtomic();
       pendingR2MultipartUploads.delete(fileId);
+      if (entry.kind === 'video') {
+        videoOptimizer.enqueue(entry.fileId);
+      }
 
       res.status(201).json({
         fileId: entry.fileId,
@@ -2729,6 +2748,9 @@ async function startServer() {
             };
             manifest[fileId] = entry;
             saveManifestAtomic();
+            if (kindParam === 'video') {
+              videoOptimizer.enqueue(fileId);
+            }
 
             res.status(201).json({
               fileId,
@@ -2783,6 +2805,150 @@ async function startServer() {
         }
       });
     });
+  });
+
+  // Adaptive multi-quality renditions & smart compression status for a video
+  app.get('/api/media/video/:fileId/qualities', rateLimit(120), async (req, res) => {
+    const fileId = String(req.params.fileId || '');
+    if (!isSafeFileId(fileId)) {
+      res.status(400).json({ error: 'Invalid video identifier.' });
+      return;
+    }
+
+    // Self-heal manifest entry from R2 if Render restarted
+    if (!manifest[fileId] && R2_CONFIGURED) {
+      const found = await r2Storage.findObjectByFileId('video', fileId);
+      if (found) {
+        manifest[fileId] = {
+          fileId,
+          kind: 'video',
+          ext: found.ext,
+          mimeType: found.contentType,
+          sizeBytes: found.sizeBytes,
+          originalName: `${fileId}.${found.ext}`,
+          ownerUid: 'recovered',
+          createdAt: found.lastModified || new Date().toISOString(),
+          storage: 'r2',
+          objectKey: found.objectKey,
+          publicUrl: r2Storage.getPublicUrl(found.objectKey) || undefined,
+        };
+        saveManifestAtomic();
+      }
+    }
+
+    const meta = await videoOptimizer.getQualities(fileId, true);
+    if (!meta) {
+      res.status(404).json({ error: 'Video not found.' });
+      return;
+    }
+
+    res.setHeader('Cache-Control', meta.status === 'ready' ? 'public, max-age=300' : 'no-store');
+    res.json({
+      fileId: meta.fileId,
+      status: meta.status,
+      originalSizeBytes: meta.originalSizeBytes,
+      optimizedSizeBytes: meta.optimizedSizeBytes,
+      savedPct: meta.savedPct,
+      sourceWidth: meta.sourceWidth,
+      sourceHeight: meta.sourceHeight,
+      sources: meta.renditions.map((r) => ({
+        label: r.label,
+        height: r.height,
+        src:
+          (r.objectKey && R2_CONFIGURED ? r2Storage.getPublicUrl(r.objectKey) : null) ||
+          r.src ||
+          `/api/media/video/${encodeURIComponent(fileId)}/q/${r.height}`,
+        sizeBytes: r.sizeBytes,
+      })),
+    });
+  });
+
+  app.post('/api/media/video/:fileId/optimize', rateLimit(20), async (req, res) => {
+    const fileId = String(req.params.fileId || '');
+    if (!isSafeFileId(fileId)) {
+      res.status(400).json({ error: 'Invalid video identifier.' });
+      return;
+    }
+    const sa = verifySuperAdminToken(req.headers.authorization);
+    let user: VerifiedUser | null = null;
+    if (!sa) {
+      try {
+        user = await verifyFirebaseIdToken(req.headers.authorization);
+      } catch {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+    }
+    const entry = manifest[fileId];
+    if (!entry || entry.kind !== 'video') {
+      res.status(404).json({ error: 'Video not found.' });
+      return;
+    }
+    if (!sa && user && entry.ownerUid !== user.uid && !user.isAdmin) {
+      res.status(403).json({ error: 'Forbidden.' });
+      return;
+    }
+    const started = videoOptimizer.enqueue(fileId);
+    res.json({ ok: true, queued: started });
+  });
+
+  app.get('/api/media/video/:fileId/q/:height', async (req, res) => {
+    const fileId = String(req.params.fileId || '');
+    const height = Number(req.params.height || 0);
+    if (!isSafeFileId(fileId) || ![240, 360, 480, 720, 1080].includes(height)) {
+      res.status(400).json({ error: 'Invalid rendition identifier.' });
+      return;
+    }
+    const target = await videoOptimizer.getRenditionObject(fileId, height);
+    if (!target) {
+      res.status(404).json({ error: 'Quality rendition not ready yet.' });
+      return;
+    }
+    if (target.publicUrl && /^https?:\/\//i.test(target.publicUrl)) {
+      res.redirect(302, target.publicUrl);
+      return;
+    }
+    if (target.objectKey && R2_CONFIGURED) {
+      void r2Storage
+        .createPresignedReadUrl({ objectKey: target.objectKey, expiresInSec: 3600 })
+        .then((signedUrl) => res.redirect(302, signedUrl))
+        .catch(() => {
+          if (!res.headersSent) res.status(502).json({ error: 'Could not stream rendition from R2.' });
+        });
+      return;
+    }
+    if (target.localPath && fs.existsSync(target.localPath)) {
+      const stat = fs.statSync(target.localPath);
+      const total = stat.size;
+      res.setHeader('Content-Type', 'video/mp4');
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      const range = req.headers.range;
+      if (range) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+        if (!match) {
+          res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+          return;
+        }
+        const start = match[1] ? Number(match[1]) : 0;
+        const end = match[2]
+          ? Math.min(total - 1, Number(match[2]))
+          : Math.min(total - 1, start + 4 * 1024 * 1024 - 1);
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= total) {
+          res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+          return;
+        }
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+        res.setHeader('Content-Length', String(end - start + 1));
+        fs.createReadStream(target.localPath, { start, end }).pipe(res);
+        return;
+      }
+      res.setHeader('Content-Length', String(total));
+      fs.createReadStream(target.localPath).pipe(res);
+      return;
+    }
+    res.status(404).json({ error: 'Rendition file missing.' });
   });
 
   // Stream video/image/subtitle with full HTTP 206 Range support & optional attachment download

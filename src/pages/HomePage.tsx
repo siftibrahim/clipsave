@@ -253,7 +253,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
 
   // YouTube-style inline feed autoplay: always play the single playable card closest to the viewport focus band
   useEffect(() => {
-    if (videosLoading || displayedVideos.length === 0) {
+    if (videosLoading || (displayedVideos.length === 0 && continueWatching.length === 0)) {
       setActivePreviewId(null);
       return;
     }
@@ -270,9 +270,9 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       const vh = window.innerHeight || 720;
       const isMobile = window.innerWidth < 768;
       // Safe visible vertical zone excluding sticky header/chips and mobile bottom bar
-      const topBound = isMobile ? 120 : 88;
+      const topBound = isMobile ? 108 : 84;
       const bottomBound = vh - (isMobile ? 64 : 24);
-      const focusY = topBound + (bottomBound - topBound) * 0.42;
+      const focusY = topBound + (bottomBound - topBound) * 0.38;
 
       let bestId: string | null = null;
       let bestScore = Number.POSITIVE_INFINITY;
@@ -280,21 +280,21 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       cards.forEach((card) => {
         const id = card.dataset.previewId;
         if (!id) return;
-        const rect = card.getBoundingClientRect();
+        const media = card.querySelector<HTMLElement>('[role="button"]') || card;
+        const rect = media.getBoundingClientRect();
         if (rect.height <= 0 || rect.width <= 0) return;
 
-        // Measure the visible portion inside the safe band
+        // Measure the visible portion of the video frame inside the safe band
         const visibleTop = Math.max(rect.top, topBound);
         const visibleBottom = Math.min(rect.bottom, bottomBound);
         const visibleHeight = Math.max(0, visibleBottom - visibleTop);
         const visibleRatio = visibleHeight / rect.height;
 
-        if (visibleRatio < 0.45) return;
+        if (visibleRatio < 0.35) return;
 
         const cardCenterY = rect.top + rect.height / 2;
         const distanceToFocus = Math.abs(cardCenterY - focusY);
-        // Favor cards closest to the focus line, gently rewarding fuller visibility
-        const score = distanceToFocus - visibleRatio * 40;
+        const score = distanceToFocus - visibleRatio * 55;
         if (score < bestScore) {
           bestScore = score;
           bestId = id;
@@ -304,7 +304,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       setActivePreviewId(bestId);
     };
 
-    const schedulePick = (delay = 110) => {
+    const schedulePick = (delay = 90) => {
       if (debounceTimer) window.clearTimeout(debounceTimer);
       debounceTimer = window.setTimeout(pickBest, delay);
     };
@@ -312,12 +312,12 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
     const handleScroll = () => {
       // Scrolling always transfers focus back to whichever card is now in front
       hoverPreviewIdRef.current = null;
-      schedulePick(100);
+      schedulePick(80);
     };
 
     const observer =
       typeof IntersectionObserver !== 'undefined'
-        ? new IntersectionObserver(() => schedulePick(110), {
+        ? new IntersectionObserver(() => schedulePick(90), {
             threshold: [0, 0.25, 0.5, 0.75, 1],
           })
         : null;
@@ -330,15 +330,17 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
 
     window.addEventListener('scroll', handleScroll, { passive: true, capture: true });
     window.addEventListener('resize', handleScroll, { passive: true });
-    schedulePick(160);
+    window.addEventListener('touchend', handleScroll, { passive: true });
+    schedulePick(120);
 
     return () => {
       if (debounceTimer) window.clearTimeout(debounceTimer);
       observer?.disconnect();
       window.removeEventListener('scroll', handleScroll, { capture: true });
       window.removeEventListener('resize', handleScroll);
+      window.removeEventListener('touchend', handleScroll);
     };
-  }, [videosLoading, displayedVideos, embedsEnabled, selectedTab, sortBy]);
+  }, [videosLoading, displayedVideos, continueWatching, embedsEnabled, selectedTab, sortBy]);
 
   const handleHoverStart = useCallback((videoId: string) => {
     hoverPreviewIdRef.current = videoId;
@@ -565,6 +567,11 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                   video={video}
                   verified={isChannelVerified(video.ownerUid)}
                   progressPct={pct}
+                  autoplayPreview={activePreviewId === video.videoId}
+                  previewMuted={previewMuted}
+                  onTogglePreviewMute={() => setPreviewMuted((m) => !m)}
+                  onHoverStart={handleHoverStart}
+                  onHoverEnd={handleHoverEnd}
                   onOpen={handleOpenVideo}
                   onOpenChannel={handleOpenChannel}
                 />

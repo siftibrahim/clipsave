@@ -35,7 +35,7 @@ import {
 import { ReportModal } from '../components/ReportModal';
 import { SaveToPlaylistModal } from '../components/SaveToPlaylistModal';
 import { VideoCard } from '../components/VideoCard';
-import { VideoPlayer } from '../components/VideoPlayer';
+import { VideoPlayer, type VideoQualitySource } from '../components/VideoPlayer';
 import { mapChannelDoc, mapVideoDoc, tsToMs, useApp } from '../context/AppContext';
 import { formatChapterTime, parseTimestampSec, parseVideoChapters } from '../lib/chapters';
 import {
@@ -145,6 +145,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   const [ageConfirmedForId, setAgeConfirmedForId] = useState<string>('');
   const [seekRequest, setSeekRequest] = useState<{ sec: number; nonce: number } | null>(null);
   const [liveRelated, setLiveRelated] = useState<VideoRecord[]>([]);
+  const [qualitySources, setQualitySources] = useState<VideoQualitySource[]>([]);
   const isLiveApiVideo = isLiveYouTubeVideoId(videoId);
 
   useEffect(() => {
@@ -156,6 +157,40 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
       applyVideoSeo(video, Boolean(video.isShort));
     }
   }, [video]);
+
+  // Fetch real adaptive multi-quality renditions for native uploaded videos
+  useEffect(() => {
+    setQualitySources([]);
+    const fileId = video?.videoFileId;
+    if (!video || !fileId || isYouTubeEmbedVideo(video) || isLiveYouTubeVideoId(video.videoId)) {
+      return;
+    }
+    let cancelled = false;
+    let pollTimer: number | null = null;
+    let attempts = 0;
+
+    const loadQualities = () => {
+      fetch(`/api/media/video/${encodeURIComponent(fileId)}/qualities`, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { status?: string; sources?: VideoQualitySource[] } | null) => {
+          if (cancelled || !data) return;
+          if (Array.isArray(data.sources) && data.sources.length >= 2) {
+            setQualitySources(data.sources);
+          }
+          if (data.status === 'processing' && attempts < 6) {
+            attempts += 1;
+            pollTimer = window.setTimeout(loadQualities, 15_000);
+          }
+        })
+        .catch(() => {});
+    };
+
+    loadQualities();
+    return () => {
+      cancelled = true;
+      if (pollTimer) window.clearTimeout(pollTimer);
+    };
+  }, [video?.videoId, video?.videoFileId]);
 
   const mergeComments = () => {
     const map = new Map<string, VideoComment>();
@@ -1062,6 +1097,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
             <VideoPlayer
               key={video.videoId}
               src={video.videoUrl}
+              sources={qualitySources}
               poster={video.thumbnailUrl}
               title={video.title}
               channelName={liveChannelName}
@@ -1147,6 +1183,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                 <VideoPlayer
                   key={video.videoId}
                   src={video.videoUrl}
+                  sources={qualitySources}
                   poster={video.thumbnailUrl}
                   title={video.title}
                   channelName={liveChannelName}

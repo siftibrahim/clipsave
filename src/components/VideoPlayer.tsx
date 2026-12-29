@@ -34,6 +34,44 @@ export interface VideoQualitySource {
   label: string;
   height: number;
   src: string;
+  sizeBytes?: number;
+}
+
+function formatMbHint(bytes?: number): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
+  const mb = bytes / (1024 * 1024);
+  return mb >= 10 ? `${Math.round(mb)} MB` : `${mb.toFixed(1)} MB`;
+}
+
+function pickAdaptiveSource(sortedAsc: VideoQualitySource[]): VideoQualitySource | null {
+  if (sortedAsc.length === 0) return null;
+  if (sortedAsc.length === 1) return sortedAsc[0];
+
+  const nav = typeof navigator !== 'undefined' ? (navigator as Navigator & {
+    connection?: { effectiveType?: string; downlink?: number; saveData?: boolean };
+  }) : null;
+  const conn = nav?.connection;
+  const saveData = Boolean(conn?.saveData);
+  const eff = String(conn?.effectiveType || '').toLowerCase();
+  const downlink = Number(conn?.downlink || 0);
+  const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+
+  let targetMaxHeight = isMobile ? 480 : 720;
+  if (saveData || eff === 'slow-2g' || eff === '2g' || (downlink > 0 && downlink < 0.7)) {
+    targetMaxHeight = 240;
+  } else if (eff === '3g' || (downlink > 0 && downlink < 1.5)) {
+    targetMaxHeight = 360;
+  } else if (downlink > 0 && downlink < 3.0) {
+    targetMaxHeight = 480;
+  } else if (eff === '4g' && !isMobile && (downlink === 0 || downlink >= 6.0)) {
+    targetMaxHeight = 1080;
+  } else if (eff === '4g') {
+    targetMaxHeight = isMobile ? 720 : 720;
+  }
+
+  // Pick the highest available rendition <= targetMaxHeight, or the lowest if all are higher
+  const candidates = sortedAsc.filter((s) => s.height <= targetMaxHeight);
+  return candidates.length > 0 ? candidates[candidates.length - 1] : sortedAsc[0];
 }
 
 interface VideoPlayerProps {
@@ -179,11 +217,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   );
   const [activeSrc, setActiveSrc] = useState(src);
   const [selectedQuality, setSelectedQuality] = useState<string>('auto');
+  const [autoQualityLabel, setAutoQualityLabel] = useState<string>('');
   const [detectedHeight, setDetectedHeight] = useState<number>(0);
 
-  const realSources = (sources || []).filter((s) => s.src && s.height > 0);
+  const realSources = [...(sources || [])]
+    .filter((s) => s.src && s.height > 0)
+    .sort((a, b) => a.height - b.height);
   const hasMultipleRealSources = realSources.length >= 2;
-  const detectedQualityLabel = formatQualityLabel(detectedHeight);
+  const detectedQualityLabel = autoQualityLabel || formatQualityLabel(detectedHeight);
 
   useEffect(() => {
     const onResize = () => setIsMobileViewport(window.innerWidth < 640);
@@ -226,6 +267,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   useEffect(() => {
     setActiveSrc(src);
     setSelectedQuality('auto');
+    setAutoQualityLabel('');
     setDetectedHeight(0);
     closeSettings();
     autoRetryCountRef.current = 0;
@@ -241,18 +283,58 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   }, [closeSettings, src]);
 
-  const handleSelectQuality = (nextLabel: string, nextSrc: string) => {
+  const switchSourceSmoothly = useCallback((nextSrc: string) => {
+    if (!nextSrc || nextSrc === activeSrc) return;
     const v = videoRef.current;
     if (v && Number.isFinite(v.currentTime) && v.currentTime > 0) {
       pendingResumeTimeRef.current = v.currentTime;
       pendingShouldPlayRef.current = !v.paused;
     }
+    setBuffering(true);
+    setActiveSrc(nextSrc);
+  }, [activeSrc]);
+
+  const applyAdaptiveAutoQuality = useCallback(() => {
+    if (selectedQuality !== 'auto' || realSources.length < 2) return;
+    const picked = pickAdaptiveSource(realSources);
+    if (!picked) return;
+    setAutoQualityLabel(picked.label);
+    if (picked.src !== activeSrc) {
+      switchSourceSmoothly(picked.src);
+    }
+  }, [activeSrc, realSources, selectedQuality, switchSourceSmoothly]);
+
+  // Apply adaptive Auto quality whenever real renditions arrive or network speed changes
+  const realSourcesKey = realSources.map((s) => `${s.height}:${s.src}`).join('|');
+  useEffect(() => {
+    if (selectedQuality !== 'auto' || realSources.length < 2) return;
+    applyAdaptiveAutoQuality();
+
+    const nav = typeof navigator !== 'undefined' ? (navigator as Navigator & {
+      connection?: { addEventListener?: (t: string, cb: () => void) => void; removeEventListener?: (t: string, cb: () => void) => void };
+    }) : null;
+    const conn = nav?.connection;
+    if (!conn?.addEventListener) return;
+    const onConnChange = () => applyAdaptiveAutoQuality();
+    conn.addEventListener('change', onConnChange);
+    return () => {
+      conn.removeEventListener?.('change', onConnChange);
+    };
+  }, [applyAdaptiveAutoQuality, realSources.length, realSourcesKey, selectedQuality]);
+
+  const handleSelectQuality = (nextLabel: string, nextSrc: string) => {
     setSelectedQuality(nextLabel);
     closeSettings();
-    if (nextSrc !== activeSrc) {
-      setBuffering(true);
-      setActiveSrc(nextSrc);
+    if (nextLabel === 'auto' && realSources.length >= 2) {
+      const picked = pickAdaptiveSource(realSources);
+      if (picked) {
+        setAutoQualityLabel(picked.label);
+        switchSourceSmoothly(picked.src);
+        return;
+      }
     }
+    setAutoQualityLabel('');
+    switchSourceSmoothly(nextSrc);
   };
 
   useEffect(() => {
@@ -670,28 +752,34 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               </span>
             </button>
             {hasMultipleRealSources ? (
-              realSources.map((item) => (
-                <button
-                  key={`${item.label}-${item.src}`}
-                  type="button"
-                  onClick={() => handleSelectQuality(item.label, item.src)}
-                  className={rowCls}
-                >
-                  <span className="flex items-center gap-2.5">
-                    <span className="w-4 flex items-center justify-center">
-                      {selectedQuality === item.label && <Check className="w-4 h-4 text-rose-500" />}
+              [...realSources].reverse().map((item) => {
+                const sizeHint = formatMbHint(item.sizeBytes);
+                return (
+                  <button
+                    key={`${item.label}-${item.src}`}
+                    type="button"
+                    onClick={() => handleSelectQuality(item.label, item.src)}
+                    className={rowCls}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <span className="w-4 flex items-center justify-center">
+                        {selectedQuality === item.label && <Check className="w-4 h-4 text-rose-500" />}
+                      </span>
+                      <span className={selectedQuality === item.label ? 'font-semibold text-white' : 'text-white/85'}>
+                        {item.label}
+                      </span>
                     </span>
-                    <span className={selectedQuality === item.label ? 'font-semibold text-white' : 'text-white/85'}>
-                      {item.label}
-                    </span>
-                  </span>
-                </button>
-              ))
+                    {sizeHint && (
+                      <span className="text-[11px] text-white/50 tabular-nums">{sizeHint}</span>
+                    )}
+                  </button>
+                );
+              })
             ) : (
               <p className="px-3.5 py-2 text-[11px] text-white/55 leading-relaxed">
                 {lang === 'bn'
-                  ? 'এই ভিডিওটি মূল রেজুলেশনে স্ট্রিম হচ্ছে।'
-                  : 'This video streams at its original uploaded resolution.'}
+                  ? 'এই ভিডিওটি মূল রেজুলেশনে স্ট্রিম হচ্ছে। অটো-কোয়ালিটি তৈরি হলে এখানে ২৪০p–১০৮০p দেখাবে।'
+                  : 'This video streams at its original resolution. Adaptive qualities (240p–1080p) appear automatically once ready.'}
               </p>
             )}
           </div>
@@ -925,11 +1013,34 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         onWaiting={() => {
           setBuffering(true);
           lastTickTimeRef.current = null;
+          // Auto mode stall protection: step down one rendition if slow internet stalls playback
+          if (selectedQuality === 'auto' && realSources.length >= 2) {
+            if (stallTimerRef.current) window.clearTimeout(stallTimerRef.current);
+            stallTimerRef.current = window.setTimeout(() => {
+              const idx = realSources.findIndex((s) => s.src === activeSrc);
+              if (idx > 0) {
+                const lower = realSources[idx - 1];
+                setAutoQualityLabel(lower.label);
+                switchSourceSmoothly(lower.src);
+              }
+            }, 3500);
+          }
+        }}
+        onPlaying={() => {
+          setBuffering(false);
+          if (stallTimerRef.current) {
+            window.clearTimeout(stallTimerRef.current);
+            stallTimerRef.current = null;
+          }
         }}
         onCanPlay={(e) => {
           setBuffering(false);
           setMediaError(null);
           autoRetryCountRef.current = 0;
+          if (stallTimerRef.current) {
+            window.clearTimeout(stallTimerRef.current);
+            stallTimerRef.current = null;
+          }
           if (e.currentTarget.videoHeight > 0) {
             setDetectedHeight(e.currentTarget.videoHeight);
           }

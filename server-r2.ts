@@ -13,6 +13,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import fs from 'node:fs';
+import { pipeline } from 'node:stream/promises';
 
 export type R2MediaKind = 'video' | 'thumbnail' | 'avatar' | 'banner' | 'subtitle' | 'postImage';
 
@@ -277,6 +278,32 @@ export function createR2Storage() {
         CacheControl: 'public, max-age=31536000, immutable',
       })
     );
+  };
+
+  const downloadObjectToFile = async (params: {
+    objectKey: string;
+    destPath: string;
+  }): Promise<boolean> => {
+    if (!client || !params.objectKey) return false;
+    try {
+      const out = await client.send(
+        new GetObjectCommand({
+          Bucket: bucketName,
+          Key: params.objectKey,
+        })
+      );
+      if (!out.Body) return false;
+      const writable = fs.createWriteStream(params.destPath);
+      await pipeline(out.Body as NodeJS.ReadableStream, writable);
+      return true;
+    } catch {
+      try {
+        if (fs.existsSync(params.destPath)) fs.unlinkSync(params.destPath);
+      } catch {
+        // ignore cleanup error
+      }
+      return false;
+    }
   };
 
   const deleteObject = async (objectKey: string): Promise<void> => {
@@ -549,6 +576,7 @@ export function createR2Storage() {
     putJsonObject,
     listAllMediaObjects,
     putObjectFromFile,
+    downloadObjectToFile,
     deleteObject,
   };
 }

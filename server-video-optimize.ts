@@ -1,0 +1,558 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+
+export interface VideoRendition {
+  label: string;
+  height: number;
+  src: string;
+  sizeBytes: number;
+  objectKey?: string;
+  localPath?: string;
+}
+
+export interface VideoQualityManifest {
+  fileId: string;
+  status: 'ready' | 'processing' | 'failed' | 'unavailable';
+  originalSizeBytes: number;
+  optimizedSizeBytes: number;
+  savedPct: number;
+  sourceWidth: number;
+  sourceHeight: number;
+  sourceShortEdge: number;
+  updatedAt: string;
+  renditions: VideoRendition[];
+  error?: string;
+}
+
+interface ProbeResult {
+  width: number;
+  height: number;
+  durationSec: number;
+  videoCodec: string;
+  hasAudio: boolean;
+}
+
+interface R2Like {
+  isConfigured: () => boolean;
+  getPublicUrl: (objectKey: string) => string | null;
+  putObjectFromFile: (params: { objectKey: string; filePath: string; mimeType: string }) => Promise<void>;
+  downloadObjectToFile: (params: { objectKey: string; destPath: string }) => Promise<boolean>;
+  getJsonObject: <T = unknown>(objectKey: string) => Promise<T | null>;
+  putJsonObject: (objectKey: string, data: unknown) => Promise<void>;
+}
+
+interface OptimizeManifestEntry {
+  fileId: string;
+  kind: string;
+  ext: string;
+  mimeType: string;
+  sizeBytes: number;
+  storage?: 'local' | 'r2';
+  objectKey?: string;
+  publicUrl?: string;
+}
+
+const QUALITY_TIERS: { height: number; crf: number; maxrate: string; bufsize: string; audioBitrate: string }[] = [
+  { height: 240, crf: 30, maxrate: '400k', bufsize: '800k', audioBitrate: '64k' },
+  { height: 360, crf: 29, maxrate: '750k', bufsize: '1500k', audioBitrate: '80k' },
+  { height: 480, crf: 28, maxrate: '1300k', bufsize: '2600k', audioBitrate: '96k' },
+  { height: 720, crf: 27, maxrate: '2500k', bufsize: '5000k', audioBitrate: '128k' },
+  { height: 1080, crf: 26, maxrate: '4500k', bufsize: '9000k', audioBitrate: '128k' },
+];
+
+const MAX_SOURCE_BYTES = 450 * 1024 * 1024; // 450 MB cap for background transcode safety
+const META_PREFIX = '_meta/qualities/';
+
+function detectBinary(envKey: string, fallbackNames: string[]): string | null {
+  const fromEnv = String(process.env[envKey] || '').trim();
+  if (fromEnv && fs.existsSync(fromEnv)) return fromEnv;
+  for (const candidate of fallbackNames) {
+    if (candidate.startsWith('/') && fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return fallbackNames[fallbackNames.length - 1] || null;
+}
+
+async function checkBinaryWorks(bin: string | null): Promise<boolean> {
+  if (!bin) return false;
+  try {
+    await execFileAsync(bin, ['-version'], { timeout: 5000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function createVideoOptimizer(opts: {
+  r2Storage: R2Like;
+  mediaVideoDir: string;
+  getEntry: (fileId: string) => OptimizeManifestEntry | undefined;
+  onPrimaryOptimized?: (fileId: string, newSizeBytes: number) => void;
+}) {
+  const { r2Storage, mediaVideoDir, getEntry, onPrimaryOptimized } = opts;
+
+  const ffmpegBin = detectBinary('FFMPEG_PATH', ['/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg', 'ffmpeg']);
+  const ffprobeBin = detectBinary('FFPROBE_PATH', ['/usr/bin/ffprobe', '/usr/local/bin/ffprobe', 'ffprobe']);
+
+  let binariesReadyPromise: Promise<boolean> | null = null;
+  const ensureBinaries = (): Promise<boolean> => {
+    if (!binariesReadyPromise) {
+      binariesReadyPromise = Promise.all([checkBinaryWorks(ffmpegBin), checkBinaryWorks(ffprobeBin)]).then(
+        ([ok1, ok2]) => {
+          const ok = ok1 && ok2;
+          if (!ok) {
+            console.warn('[video-optimize] ffmpeg/ffprobe not available in this runtime; skipping background transcoding.');
+          }
+          return ok;
+        }
+      );
+    }
+    return binariesReadyPromise;
+  };
+
+  const memoryCache = new Map<string, VideoQualityManifest>();
+  const queuedIds = new Set<string>();
+  const queue: string[] = [];
+  let running = false;
+
+  const metaObjectKey = (fileId: string) => `${META_PREFIX}${fileId}.json`;
+  const localMetaPath = (fileId: string) => path.resolve(mediaVideoDir, `${fileId}.qualities.json`);
+  const localRenditionPath = (fileId: string, height: number) => path.resolve(mediaVideoDir, `${fileId}_q${height}.mp4`);
+  const r2RenditionKey = (fileId: string, height: number) => `videos/${fileId}/q_${height}.mp4`;
+
+  const saveMeta = async (meta: VideoQualityManifest): Promise<void> => {
+    memoryCache.set(meta.fileId, meta);
+    if (r2Storage.isConfigured()) {
+      await r2Storage.putJsonObject(metaObjectKey(meta.fileId), meta).catch(() => {});
+    } else {
+      try {
+        fs.mkdirSync(mediaVideoDir, { recursive: true });
+        fs.writeFileSync(localMetaPath(meta.fileId), JSON.stringify(meta));
+      } catch {
+        // ignore local write failure
+      }
+    }
+  };
+
+  const loadMeta = async (fileId: string): Promise<VideoQualityManifest | null> => {
+    const cached = memoryCache.get(fileId);
+    if (cached) return cached;
+
+    if (r2Storage.isConfigured()) {
+      const remote = await r2Storage.getJsonObject<VideoQualityManifest>(metaObjectKey(fileId));
+      if (remote && remote.fileId === fileId) {
+        memoryCache.set(fileId, remote);
+        return remote;
+      }
+    } else {
+      const lp = localMetaPath(fileId);
+      if (fs.existsSync(lp)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(lp, 'utf8')) as VideoQualityManifest;
+          if (parsed && parsed.fileId === fileId) {
+            memoryCache.set(fileId, parsed);
+            return parsed;
+          }
+        } catch {
+          // ignore corrupted metadata
+        }
+      }
+    }
+    return null;
+  };
+
+  const probeVideo = async (filePath: string): Promise<ProbeResult | null> => {
+    if (!ffprobeBin) return null;
+    try {
+      const { stdout } = await execFileAsync(
+        ffprobeBin,
+        ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', filePath],
+        { timeout: 25_000, maxBuffer: 4 * 1024 * 1024 }
+      );
+      const parsed = JSON.parse(stdout) as {
+        streams?: { codec_type?: string; codec_name?: string; width?: number; height?: number }[];
+        format?: { duration?: string };
+      };
+      const vStream = (parsed.streams || []).find((s) => s.codec_type === 'video');
+      if (!vStream) return null;
+      const aStream = (parsed.streams || []).find((s) => s.codec_type === 'audio');
+      return {
+        width: Number(vStream.width || 0),
+        height: Number(vStream.height || 0),
+        durationSec: Number(parsed.format?.duration || 0) || 0,
+        videoCodec: String(vStream.codec_name || '').toLowerCase(),
+        hasAudio: Boolean(aStream),
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const buildScaleFilter = (width: number, height: number, targetShortEdge: number): string => {
+    // Keep exact aspect ratio for both landscape (16:9) and portrait (9:16) videos with even pixel dimensions
+    if (width >= height) {
+      return `scale=-2:${targetShortEdge}`;
+    }
+    return `scale=${targetShortEdge}:-2`;
+  };
+
+  const runFfmpeg = async (args: string[], timeoutMs = 600_000): Promise<void> => {
+    if (!ffmpegBin) throw new Error('ffmpeg unavailable');
+    await execFileAsync(ffmpegBin, ['-y', '-hide_banner', '-loglevel', 'error', ...args], {
+      timeout: timeoutMs,
+      maxBuffer: 2 * 1024 * 1024,
+    });
+  };
+
+  const processFile = async (fileId: string): Promise<void> => {
+    const okBins = await ensureBinaries();
+    const entry = getEntry(fileId);
+    if (!entry || entry.kind !== 'video') return;
+
+    if (!okBins) {
+      memoryCache.set(fileId, {
+        fileId,
+        status: 'unavailable',
+        originalSizeBytes: entry.sizeBytes,
+        optimizedSizeBytes: entry.sizeBytes,
+        savedPct: 0,
+        sourceWidth: 0,
+        sourceHeight: 0,
+        sourceShortEdge: 0,
+        updatedAt: new Date().toISOString(),
+        renditions: [],
+      });
+      return;
+    }
+
+    if (entry.sizeBytes > MAX_SOURCE_BYTES) {
+      return;
+    }
+
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), `twingbox-opt-${fileId.slice(0, 12)}-`));
+    const inputPath = path.join(workDir, `input.${entry.ext || 'mp4'}`);
+
+    try {
+      const processingMeta: VideoQualityManifest = {
+        fileId,
+        status: 'processing',
+        originalSizeBytes: entry.sizeBytes,
+        optimizedSizeBytes: entry.sizeBytes,
+        savedPct: 0,
+        sourceWidth: 0,
+        sourceHeight: 0,
+        sourceShortEdge: 0,
+        updatedAt: new Date().toISOString(),
+        renditions: [],
+      };
+      memoryCache.set(fileId, processingMeta);
+
+      // 1. Acquire source video
+      if (entry.storage === 'r2' && entry.objectKey) {
+        const downloaded = await r2Storage.downloadObjectToFile({
+          objectKey: entry.objectKey,
+          destPath: inputPath,
+        });
+        if (!downloaded || !fs.existsSync(inputPath)) {
+          throw new Error('Could not download source video from R2.');
+        }
+      } else {
+        const localSrc = path.resolve(mediaVideoDir, `${entry.fileId}.${entry.ext}`);
+        if (!fs.existsSync(localSrc)) {
+          throw new Error('Local source video missing.');
+        }
+        fs.copyFileSync(localSrc, inputPath);
+      }
+
+      const originalSize = fs.statSync(inputPath).size;
+      const probe = await probeVideo(inputPath);
+      if (!probe || probe.width <= 0 || probe.height <= 0) {
+        throw new Error('Could not probe video stream.');
+      }
+
+      const shortEdge = Math.min(probe.width, probe.height);
+      const isPortrait = probe.height > probe.width;
+
+      // 2. Smart compression for primary file (keeps crisp quality, shrinks MB for faster loads)
+      let optimizedSize = originalSize;
+      const primaryCap = Math.min(shortEdge, 1080);
+      const optimizedPath = path.join(workDir, 'primary_opt.mp4');
+      const primaryAudioArgs = probe.hasAudio ? ['-c:a', 'aac', '-b:a', '128k', '-ac', '2'] : ['-an'];
+
+      await runFfmpeg([
+        '-i',
+        inputPath,
+        '-vf',
+        buildScaleFilter(probe.width, probe.height, primaryCap),
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        '26',
+        '-pix_fmt',
+        'yuv420p',
+        '-movflags',
+        '+faststart',
+        ...primaryAudioArgs,
+        optimizedPath,
+      ]);
+
+      const optStat = fs.existsSync(optimizedPath) ? fs.statSync(optimizedPath).size : 0;
+      const needsFormatUpgrade = entry.ext.toLowerCase() !== 'mp4' || probe.videoCodec !== 'h264';
+      let primaryPathForRenditions = inputPath;
+
+      if (optStat > 0 && (optStat < originalSize * 0.92 || (needsFormatUpgrade && optStat <= originalSize))) {
+        if (entry.storage === 'r2' && entry.objectKey) {
+          await r2Storage.putObjectFromFile({
+            objectKey: entry.objectKey,
+            filePath: optimizedPath,
+            mimeType: 'video/mp4',
+          });
+        } else {
+          const localDest = path.resolve(mediaVideoDir, `${entry.fileId}.${entry.ext}`);
+          fs.copyFileSync(optimizedPath, localDest);
+        }
+        optimizedSize = optStat;
+        primaryPathForRenditions = optimizedPath;
+        onPrimaryOptimized?.(fileId, optimizedSize);
+      }
+
+      // 3. Build real multi-quality renditions (never upscale beyond source short edge)
+      const targetTiers = QUALITY_TIERS.filter((tier) => tier.height <= shortEdge);
+      // Always ensure at least one low-data tier (240p or 360p) when source allows
+      const renditions: VideoRendition[] = [];
+
+      for (const tier of targetTiers) {
+        // Avoid duplicating primary quality if already virtually identical height and size
+        const outPath = path.join(workDir, `q_${tier.height}.mp4`);
+        const audioArgs = probe.hasAudio ? ['-c:a', 'aac', '-b:a', tier.audioBitrate, '-ac', '2'] : ['-an'];
+
+        await runFfmpeg([
+          '-i',
+          primaryPathForRenditions,
+          '-vf',
+          buildScaleFilter(probe.width, probe.height, tier.height),
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-crf',
+          String(tier.crf),
+          '-maxrate',
+          tier.maxrate,
+          '-bufsize',
+          tier.bufsize,
+          '-pix_fmt',
+          'yuv420p',
+          '-movflags',
+          '+faststart',
+          ...audioArgs,
+          outPath,
+        ]);
+
+        if (!fs.existsSync(outPath)) continue;
+        const sizeBytes = fs.statSync(outPath).size;
+        if (sizeBytes <= 0) continue;
+
+        // Skip redundant rendition if it ended up heavier than the optimized primary file
+        if (tier.height >= shortEdge - 40 && sizeBytes >= optimizedSize * 0.98) {
+          continue;
+        }
+
+        const label = `${tier.height}p`;
+        let publicSrc = `/api/media/video/${encodeURIComponent(fileId)}/q/${tier.height}`;
+        let objKey: string | undefined;
+        let locPath: string | undefined;
+
+        if (entry.storage === 'r2') {
+          objKey = r2RenditionKey(fileId, tier.height);
+          await r2Storage.putObjectFromFile({
+            objectKey: objKey,
+            filePath: outPath,
+            mimeType: 'video/mp4',
+          });
+          const pub = r2Storage.getPublicUrl(objKey);
+          if (pub) publicSrc = pub;
+        } else {
+          fs.mkdirSync(mediaVideoDir, { recursive: true });
+          locPath = localRenditionPath(fileId, tier.height);
+          fs.copyFileSync(outPath, locPath);
+        }
+
+        renditions.push({
+          label,
+          height: tier.height,
+          src: publicSrc,
+          sizeBytes,
+          objectKey: objKey,
+          localPath: locPath,
+        });
+      }
+
+      // Always include the optimized primary resolution as the top selectable option if distinct
+      const topIncluded = renditions.some((r) => Math.abs(r.height - shortEdge) <= 40);
+      if (!topIncluded && shortEdge > 0) {
+        const primaryUrl =
+          (entry.storage === 'r2' && entry.objectKey ? r2Storage.getPublicUrl(entry.objectKey) : null) ||
+          `/api/media/video/${encodeURIComponent(fileId)}`;
+        renditions.push({
+          label: `${Math.min(shortEdge, isPortrait ? probe.width : probe.height)}p`,
+          height: shortEdge,
+          src: primaryUrl,
+          sizeBytes: optimizedSize,
+        });
+      }
+
+      renditions.sort((a, b) => a.height - b.height);
+      const savedPct = originalSize > 0 ? Math.max(0, Math.round(((originalSize - optimizedSize) / originalSize) * 100)) : 0;
+
+      const finalMeta: VideoQualityManifest = {
+        fileId,
+        status: 'ready',
+        originalSizeBytes: originalSize,
+        optimizedSizeBytes: optimizedSize,
+        savedPct,
+        sourceWidth: probe.width,
+        sourceHeight: probe.height,
+        sourceShortEdge: shortEdge,
+        updatedAt: new Date().toISOString(),
+        renditions,
+      };
+      await saveMeta(finalMeta);
+      console.log(
+        `[video-optimize] ${fileId} ready: ${Math.round(originalSize / 1024)}KB -> ${Math.round(
+          optimizedSize / 1024
+        )}KB (-${savedPct}%), renditions=[${renditions.map((r) => r.label).join(',')}]`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || 'Optimization failed');
+      console.warn(`[video-optimize] ${fileId} failed:`, msg);
+      const failMeta: VideoQualityManifest = {
+        fileId,
+        status: 'failed',
+        originalSizeBytes: entry.sizeBytes,
+        optimizedSizeBytes: entry.sizeBytes,
+        savedPct: 0,
+        sourceWidth: 0,
+        sourceHeight: 0,
+        sourceShortEdge: 0,
+        updatedAt: new Date().toISOString(),
+        renditions: [],
+        error: msg.slice(0, 180),
+      };
+      memoryCache.set(fileId, failMeta);
+    } finally {
+      try {
+        fs.rmSync(workDir, { recursive: true, force: true });
+      } catch {
+        // ignore temp cleanup errors
+      }
+    }
+  };
+
+  const pumpQueue = async (): Promise<void> => {
+    if (running) return;
+    running = true;
+    try {
+      while (queue.length > 0) {
+        const nextId = queue.shift()!;
+        try {
+          await processFile(nextId);
+        } finally {
+          queuedIds.delete(nextId);
+        }
+      }
+    } finally {
+      running = false;
+    }
+  };
+
+  const enqueue = (fileId: string): boolean => {
+    if (!fileId || queuedIds.has(fileId)) return false;
+    const entry = getEntry(fileId);
+    if (!entry || entry.kind !== 'video') return false;
+    const existing = memoryCache.get(fileId);
+    if (existing && (existing.status === 'ready' || existing.status === 'unavailable' || existing.status === 'processing')) {
+      return false;
+    }
+    queuedIds.add(fileId);
+    queue.push(fileId);
+    void pumpQueue();
+    return true;
+  };
+
+  const getQualities = async (fileId: string, autoStartIfMissing = true): Promise<VideoQualityManifest | null> => {
+    const entry = getEntry(fileId);
+    if (!entry || entry.kind !== 'video') return null;
+
+    const existing = await loadMeta(fileId);
+    if (existing) {
+      return existing;
+    }
+
+    const okBins = await ensureBinaries();
+    if (!okBins) {
+      return {
+        fileId,
+        status: 'unavailable',
+        originalSizeBytes: entry.sizeBytes,
+        optimizedSizeBytes: entry.sizeBytes,
+        savedPct: 0,
+        sourceWidth: 0,
+        sourceHeight: 0,
+        sourceShortEdge: 0,
+        updatedAt: new Date().toISOString(),
+        renditions: [],
+      };
+    }
+
+    if (autoStartIfMissing) {
+      enqueue(fileId);
+    }
+    return {
+      fileId,
+      status: queuedIds.has(fileId) ? 'processing' : 'unavailable',
+      originalSizeBytes: entry.sizeBytes,
+      optimizedSizeBytes: entry.sizeBytes,
+      savedPct: 0,
+      sourceWidth: 0,
+      sourceHeight: 0,
+      sourceShortEdge: 0,
+      updatedAt: new Date().toISOString(),
+      renditions: [],
+    };
+  };
+
+  const getRenditionObject = async (
+    fileId: string,
+    height: number
+  ): Promise<{ objectKey?: string; localPath?: string; publicUrl?: string } | null> => {
+    const meta = await loadMeta(fileId);
+    const hit = meta?.renditions.find((r) => r.height === height);
+    if (hit) {
+      const publicUrl =
+        hit.objectKey && r2Storage.isConfigured() ? r2Storage.getPublicUrl(hit.objectKey) || undefined : undefined;
+      return { objectKey: hit.objectKey, localPath: hit.localPath, publicUrl };
+    }
+    // Direct fallback check on local disk
+    const lp = localRenditionPath(fileId, height);
+    if (fs.existsSync(lp)) {
+      return { localPath: lp };
+    }
+    return null;
+  };
+
+  return {
+    enqueue,
+    getQualities,
+    getRenditionObject,
+    isAvailable: ensureBinaries,
+  };
+}

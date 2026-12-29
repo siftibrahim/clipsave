@@ -69,6 +69,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   const [thumbErr, setThumbErr] = useState(false);
   const [ytThumbTier, setYtThumbTier] = useState<'maxres' | 'hq'>('maxres');
   const [videoThumbErr, setVideoThumbErr] = useState(false);
+  const [previewFailed, setPreviewFailed] = useState(false);
   const [previewReady, setPreviewReady] = useState(false);
   const [previewPct, setPreviewPct] = useState(0);
   const [detectedDuration, setDetectedDuration] = useState(0);
@@ -142,25 +143,39 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   const initial = (liveChannelName || 'C').trim().charAt(0).toUpperCase();
   const displayHandle = liveChannelHandle ? `@${liveChannelHandle}` : liveChannelName;
 
-  const isPreviewPlaying = autoplayPreview && previewReady;
+  const isPreviewPlaying = autoplayPreview && previewReady && !previewFailed;
 
   useEffect(() => {
     const el = previewVideoRef.current;
     if (!autoplayPreview) {
       setPreviewReady(false);
+      setPreviewFailed(false);
       setPreviewPct(0);
       if (el) {
         el.pause();
       }
       return;
     }
+    setPreviewFailed(false);
     if (!el) return;
+    // Set DOM properties + attributes explicitly for Android Chrome / iOS Safari autoplay policy
+    el.defaultMuted = true;
     el.muted = previewMuted;
+    el.playsInline = true;
+    if (previewMuted) {
+      el.setAttribute('muted', '');
+    } else {
+      el.removeAttribute('muted');
+    }
+    el.setAttribute('playsinline', '');
+    el.setAttribute('webkit-playsinline', '');
     const playPromise = el.play();
     if (playPromise && typeof playPromise.catch === 'function') {
       void playPromise.catch(() => {
         // If unmuted autoplay blocked by browser policy, retry muted immediately
+        el.defaultMuted = true;
         el.muted = true;
+        el.setAttribute('muted', '');
         void el.play().catch(() => {});
       });
     }
@@ -419,7 +434,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   return (
     <article
       data-preview-id={video.videoId}
-      data-preview-playable={canUseVideoFrame ? '1' : '0'}
+      data-preview-playable={!isEmbed && video.videoUrl ? '1' : '0'}
       onPointerEnter={(e) => {
         if (e.pointerType === 'mouse') onHoverStart?.(video.videoId);
       }}
@@ -484,7 +499,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
         )}
 
         {/* Inline YouTube-style autoplay video preview (solid black backdrop so thumbnail never bleeds around portrait videos) */}
-        {autoplayPreview && canUseVideoFrame && (
+        {autoplayPreview && !isEmbed && video.videoUrl && !previewFailed && (
           <video
             ref={previewVideoRef}
             src={video.videoUrl}
@@ -493,9 +508,20 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             loop
             playsInline
             preload="auto"
+            onLoadedData={(e) => {
+              handleMetaLoaded(e);
+              if (e.currentTarget.readyState >= 2) {
+                setPreviewReady(true);
+                void e.currentTarget.play().catch(() => {});
+              }
+            }}
             onCanPlay={(e) => {
               setPreviewReady(true);
               handleMetaLoaded(e);
+              if (e.currentTarget.paused) {
+                e.currentTarget.muted = true;
+                void e.currentTarget.play().catch(() => {});
+              }
             }}
             onPlaying={(e) => {
               setPreviewReady(true);
@@ -509,10 +535,10 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             }}
             onError={() => {
               setPreviewReady(false);
-              setVideoThumbErr(true);
+              setPreviewFailed(true);
             }}
             className={`absolute inset-0 z-[2] w-full h-full bg-black object-contain transition-opacity duration-200 ${
-              previewReady ? 'opacity-100' : 'opacity-0'
+              isPreviewPlaying ? 'opacity-100' : 'opacity-0'
             }`}
           />
         )}

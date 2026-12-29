@@ -26,6 +26,7 @@ interface StudioUploadsPanelProps {
 export const StudioUploadsPanel: React.FC<StudioUploadsPanelProps> = ({ onNavigate }) => {
   const { lang } = useApp();
   const { jobs, retryUpload, cancelUpload, dismissJob } = useUploadManager();
+  const [brokenThumbs, setBrokenThumbs] = React.useState<Record<string, boolean>>({});
   const isBn = lang === 'bn';
 
   if (jobs.length === 0) return null;
@@ -70,8 +71,17 @@ export const StudioUploadsPanel: React.FC<StudioUploadsPanelProps> = ({ onNaviga
             <div key={job.id} className="p-3.5 sm:p-4 flex items-start gap-3">
               {/* Thumbnail preview */}
               <div className="relative w-20 sm:w-24 aspect-video rounded-xl overflow-hidden bg-neutral-900 shrink-0 flex items-center justify-center">
-                {job.thumbPreviewUrl ? (
-                  <img src={job.thumbPreviewUrl} alt="" className="w-full h-full object-cover" />
+                {job.thumbPreviewUrl && !brokenThumbs[job.thumbPreviewUrl] ? (
+                  <img
+                    src={job.thumbPreviewUrl}
+                    alt=""
+                    onError={() =>
+                      setBrokenThumbs((prev) =>
+                        prev[job.thumbPreviewUrl] ? prev : { ...prev, [job.thumbPreviewUrl]: true }
+                      )
+                    }
+                    className="w-full h-full object-cover"
+                  />
                 ) : (
                   <Film className="w-5 h-5 text-white/70" />
                 )}

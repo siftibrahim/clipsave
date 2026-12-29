@@ -698,6 +698,8 @@ export async function uploadMediaFile(
 
         const meter = createSpeedMeter(file.size);
         let lastActivity = Date.now();
+        let uploadBytesSent = false;
+        xhr.timeout = 0;
         const stallTimer = window.setInterval(() => {
           if (isBrowserOffline()) {
             window.clearInterval(stallTimer);
@@ -705,12 +707,37 @@ export async function uploadMediaFile(
             reject(new Error('Paused — waiting for internet.'));
             return;
           }
-          if (Date.now() - lastActivity > STALL_TIMEOUT_MS * 1.5) {
+          // After 100% of bytes reach our server, wait up to 5 minutes for cloud finalization (Render -> R2)
+          const limitMs = uploadBytesSent ? 5 * 60_000 : STALL_TIMEOUT_MS * 1.5;
+          if (Date.now() - lastActivity > limitMs) {
             window.clearInterval(stallTimer);
             xhr.abort();
-            reject(new Error('Upload stalled on slow connection. Please retry or enable R2 CORS.'));
+            reject(
+              new Error(
+                uploadBytesSent
+                  ? 'Server took too long saving the file to cloud storage. Enable R2 CORS for direct fast uploads.'
+                  : 'Upload stalled on server connection. Enable R2 CORS for direct fast uploads.'
+              )
+            );
           }
         }, 3000);
+
+        xhr.upload.onload = () => {
+          uploadBytesSent = true;
+          lastActivity = Date.now();
+          emitSafe({
+            loaded: file.size,
+            total: file.size,
+            percent: 99,
+            speedBps: 0,
+            etaSec: 0,
+            uploadRoute: 'server-relay',
+            warning: fallbackWarning || undefined,
+            paused: false,
+            retrying: false,
+            statusNote: 'Finalizing on server…',
+          });
+        };
 
         xhr.upload.onprogress = (evt) => {
           lastActivity = Date.now();
@@ -756,7 +783,14 @@ export async function uploadMediaFile(
 
         xhr.onerror = () => {
           cleanupAbort();
-          reject(new Error('Network error during upload.'));
+          const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+          reject(
+            new Error(
+              isBrowserOffline()
+                ? 'Offline — waiting for internet.'
+                : `Server relay dropped the upload (${sizeMb} MB). Check Cloudflare R2 CORS or server upload limit.`
+            )
+          );
         };
         xhr.onabort = () => {
           cleanupAbort();

@@ -227,6 +227,13 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         } catch {
           thumbPreviewUrl = '';
         }
+        // Generate a durable inline JPEG preview so blob invalidation/retries never show a broken image icon
+        void blobToCompactJpegDataUrl(input.baseThumb.blob, 240)
+          .then((dataUrl) => {
+            if (!dataUrl) return;
+            patchJob(jobId, (j) => (j.thumbPreviewUrl === dataUrl ? j : { ...j, thumbPreviewUrl: dataUrl }));
+          })
+          .catch(() => {});
       }
 
       const initialJob: BackgroundUploadJob = {
@@ -741,11 +748,19 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           }
           const rawMsg = err instanceof Error ? err.message : '';
           const offlineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
-          const msg = offlineNow || /Network|Failed to fetch|stalled|offline/i.test(rawMsg)
+          const msg = offlineNow
             ? isBn
-              ? 'ইন্টারনেট সংযোগ দুর্বল বা বিচ্ছিন্ন — আবার চেষ্টা করুন।'
-              : 'Network connection was lost or too slow — tap Retry.'
-            : rawMsg || (isBn ? 'আপলোড ব্যর্থ হয়েছে।' : 'Upload failed.');
+              ? 'আপনার ইন্টারনেট সংযোগ বিচ্ছিন্ন — নেট এলে আবার চেষ্টা করুন।'
+              : 'Your internet connection is offline — tap Retry when back online.'
+            : /Failed to fetch/i.test(rawMsg)
+              ? isBn
+                ? 'সার্ভারের সাথে সংযোগ বিচ্ছিন্ন হয়েছে (সার্ভার রিস্টার্ট বা CORS সমস্যা) — একটু পরে আবার চেষ্টা করুন।'
+                : 'Could not reach upload server (server restarting or CORS blocked) — tap Retry.'
+              : /R2 CORS|CORS/i.test(rawMsg)
+                ? isBn
+                  ? 'সার্ভার রিলে/R2 CORS সমস্যার কারণে আপলোড আটকে গেছে — অ্যাডমিন প্যানেল থেকে R2 CORS সেট করুন।'
+                  : rawMsg
+                : rawMsg || (isBn ? 'আপলোড ব্যর্থ হয়েছে।' : 'Upload failed.');
           patchJob(jobId, (j) => ({
             ...j,
             status: 'error',

@@ -2339,14 +2339,20 @@ async function startServer() {
                 const publicUrl = r2Storage.getPublicUrl(objectKey) || undefined;
                 finishUpload({ storage: 'r2', objectKey, publicUrl }, publicUrl);
               })
-              .catch(() => {
+              .catch((r2Err: unknown) => {
+                const detail = r2Err instanceof Error ? r2Err.message : String(r2Err || '');
+                console.error('R2 relay putObjectFromFile failed:', detail);
                 try {
                   if (fs.existsSync(finalPath)) fs.unlinkSync(finalPath);
                 } catch {
                   // ignore
                 }
                 if (!res.headersSent) {
-                  res.status(502).json({ error: 'Could not upload file to Cloudflare R2.' });
+                  res.status(502).json({
+                    error: detail
+                      ? `Cloudflare R2 upload error: ${detail.slice(0, 140)}`
+                      : 'Could not upload file to Cloudflare R2.',
+                  });
                 }
               });
           } else {
@@ -2744,6 +2750,11 @@ async function startServer() {
   }
 
   const httpServer = http.createServer(app);
+  // Allow long-running video uploads & server relays without premature Node HTTP timeouts
+  httpServer.timeout = 0;
+  httpServer.requestTimeout = 0;
+  httpServer.keepAliveTimeout = 120_000;
+  httpServer.headersTimeout = 125_000;
   const liveServer = attachLiveStreamingServer(httpServer, {
     verifyToken: async (authHeader) => {
       const u = await verifyFirebaseIdToken(authHeader);

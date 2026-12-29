@@ -98,7 +98,13 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   const [loading, setLoading] = useState(!cachedVideo);
   const [descExpanded, setDescExpanded] = useState(false);
   const [isTheater, setIsTheater] = useState(false);
-  const [autoplay, setAutoplay] = useState(true);
+  const [autoplay, setAutoplay] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('twing_watch_autoplay_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [reaction, setReaction] = useState<'like' | 'dislike' | null>(null);
   const [comments, setComments] = useState<VideoComment[]>([]);
   const [commentText, setCommentText] = useState('');
@@ -1240,7 +1246,20 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
             <h2 className="text-sm font-bold">{tr('upNext')}</h2>
             <label className="inline-flex items-center gap-2 text-xs text-neutral-500 cursor-pointer">
               <span>{tr('autoPlay')}</span>
-              <input type="checkbox" checked={autoplay} onChange={(e) => setAutoplay(e.target.checked)} className="accent-rose-600" />
+              <input
+                type="checkbox"
+                checked={autoplay}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setAutoplay(next);
+                  try {
+                    localStorage.setItem('twing_watch_autoplay_v1', next ? '1' : '0');
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="accent-rose-600"
+              />
             </label>
           </div>
           <div className="space-y-2">

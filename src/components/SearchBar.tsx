@@ -51,7 +51,7 @@ export const SearchBar: React.FC<SearchBarProps> = ({
   autoFocus = false,
   onCloseMobile,
 }) => {
-  const { videos, lang, tr, isChannelVerified } = useApp();
+  const { videos, lang, tr, isChannelVerified, resolveChannelMeta } = useApp();
   const isBn = lang === 'bn';
   const [open, setOpen] = useState(false);
   const [activeIdx, setActiveIdx] = useState(-1);
@@ -89,22 +89,31 @@ export const SearchBar: React.FC<SearchBarProps> = ({
 
   const searchableChannels = useMemo<Channel[]>(() => {
     const merged = new Map<string, Channel>();
-    publicChannels.forEach((c) => merged.set(c.uid, c));
+    publicChannels.forEach((c) => {
+      const meta = resolveChannelMeta(c.uid, { name: c.name, handle: c.handle, avatarUrl: c.avatarUrl });
+      merged.set(c.uid, {
+        ...c,
+        name: meta.name || c.name,
+        handle: meta.handle || c.handle,
+        avatarUrl: meta.avatarUrl || c.avatarUrl,
+      });
+    });
     videos.forEach((v) => {
       if (!v.ownerUid || merged.has(v.ownerUid)) return;
+      const meta = resolveChannelMeta(v.ownerUid, { name: v.channelName, handle: v.channelHandle, avatarUrl: v.channelAvatar });
       merged.set(v.ownerUid, {
         uid: v.ownerUid,
-        name: v.channelName || 'Channel',
-        handle: v.channelHandle || '',
+        name: meta.name || 'Channel',
+        handle: meta.handle || '',
         description: '',
-        avatarUrl: v.channelAvatar,
+        avatarUrl: meta.avatarUrl || undefined,
         subscribersCount: 0,
         videosCount: 0,
         verified: isChannelVerified(v.ownerUid),
       });
     });
     return Array.from(merged.values());
-  }, [isChannelVerified, publicChannels, videos]);
+  }, [isChannelVerified, publicChannels, resolveChannelMeta, videos]);
 
   useEffect(() => {
     const onDocMouseDown = (e: MouseEvent) => {

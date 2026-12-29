@@ -13,7 +13,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
   onOpenVideo,
   onNavigate,
 }) => {
-  const { tr, user, subscriptions, videos, openAuthModal, isChannelVerified } = useApp();
+  const { tr, user, subscriptions, videos, openAuthModal, isChannelVerified, resolveChannelMeta } = useApp();
 
   const subbedUids = useMemo(
     () => new Set(subscriptions.map((s) => s.channelUid)),
@@ -68,27 +68,35 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
 
       {/* Subscribed Channels Avatar Strip */}
       <div className="flex items-center gap-4 overflow-x-auto no-scrollbar pb-2">
-        {subscriptions.map((sub) => (
-          <button
-            key={sub.channelUid}
-            type="button"
-            onClick={() => onNavigate(`/channel/${encodeURIComponent(sub.channelUid)}`)}
-            className="flex flex-col items-center gap-1.5 shrink-0 w-16 cursor-pointer group"
-          >
-            <div className="w-14 h-14 rounded-full overflow-hidden bg-neutral-200 dark:bg-neutral-800 ring-2 ring-transparent group-hover:ring-rose-500 transition-all">
-              {sub.channelAvatar ? (
-                <img src={sub.channelAvatar} alt={sub.channelName} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
-              ) : (
-                <div className="w-full h-full bg-rose-600 text-white text-lg font-bold flex items-center justify-center">
-                  {sub.channelName.charAt(0).toUpperCase()}
-                </div>
-              )}
-            </div>
-            <span className="text-[11px] text-neutral-700 dark:text-neutral-300 truncate w-full text-center">
-              {sub.channelName}
-            </span>
-          </button>
-        ))}
+        {subscriptions.map((sub) => {
+          const meta = resolveChannelMeta(sub.channelUid, {
+            name: sub.channelName,
+            avatarUrl: sub.channelAvatar,
+          });
+          const name = meta.name || sub.channelName;
+          const avatar = meta.avatarUrl || sub.channelAvatar || '';
+          return (
+            <button
+              key={sub.channelUid}
+              type="button"
+              onClick={() => onNavigate(`/channel/${encodeURIComponent(sub.channelUid)}`)}
+              className="flex flex-col items-center gap-1.5 shrink-0 w-16 cursor-pointer group"
+            >
+              <div className="w-14 h-14 rounded-full overflow-hidden bg-neutral-200 dark:bg-neutral-800 ring-2 ring-transparent group-hover:ring-rose-500 transition-all">
+                {avatar ? (
+                  <img src={avatar} alt={name} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                ) : (
+                  <div className="w-full h-full bg-rose-600 text-white text-lg font-bold flex items-center justify-center">
+                    {name.charAt(0).toUpperCase()}
+                  </div>
+                )}
+              </div>
+              <span className="text-[11px] text-neutral-700 dark:text-neutral-300 truncate w-full text-center">
+                {name}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       {feed.length === 0 ? (

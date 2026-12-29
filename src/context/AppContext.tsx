@@ -171,6 +171,10 @@ interface AppContextValue {
   updateSubscriptionNotifyMode: (channelUid: string, mode: NotifyMode) => Promise<void>;
   verifiedChannelUids: Set<string>;
   isChannelVerified: (uid: string) => boolean;
+  resolveChannelMeta: (
+    uid: string,
+    fallback?: { name?: string; handle?: string; avatarUrl?: string; bannerUrl?: string }
+  ) => { name: string; handle: string; avatarUrl: string; bannerUrl: string };
   superAdminUids: string[];
   seenAnnouncementIds: string[];
   markAnnouncementSeen: (videoId: string) => void;
@@ -431,9 +435,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     return new Set();
   });
+  const CHANNEL_PROFILES_CACHE_KEY = 'cs_channel_profiles_v1';
+  const [channelProfiles, setChannelProfiles] = useState<
+    Record<string, { name?: string; handle?: string; avatarUrl?: string; bannerUrl?: string }>
+  >(() => {
+    try {
+      const raw = localStorage.getItem(CHANNEL_PROFILES_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {};
+  });
   const isChannelVerified = useCallback(
     (uid: string) => Boolean(uid && (verifiedChannelUids.has(uid) || (myChannel?.uid === uid && myChannel.verified))),
     [myChannel, verifiedChannelUids]
+  );
+  const resolveChannelMeta = useCallback(
+    (
+      uid: string,
+      fallback?: { name?: string; handle?: string; avatarUrl?: string; bannerUrl?: string }
+    ) => {
+      const own = uid && myChannel?.uid === uid ? myChannel : null;
+      const live = uid ? channelProfiles[uid] : undefined;
+      return {
+        name: own?.name || live?.name || fallback?.name || 'Creator',
+        handle: own?.handle || live?.handle || fallback?.handle || '',
+        avatarUrl: own?.avatarUrl || live?.avatarUrl || fallback?.avatarUrl || '',
+        bannerUrl: own?.bannerUrl || live?.bannerUrl || fallback?.bannerUrl || '',
+      };
+    },
+    [channelProfiles, myChannel]
   );
 
   const isAdmin = useMemo(
@@ -702,18 +737,79 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     };
 
+    const mergeChannelProfileBatch = (
+      updates: Record<string, { name?: string; handle?: string; avatarUrl?: string; bannerUrl?: string }>
+    ) => {
+      const keys = Object.keys(updates);
+      if (keys.length === 0) return;
+      setChannelProfiles((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const uid of keys) {
+          const incoming = updates[uid];
+          const cur = prev[uid];
+          if (
+            !cur ||
+            (incoming.name && cur.name !== incoming.name) ||
+            (incoming.handle && cur.handle !== incoming.handle) ||
+            (incoming.avatarUrl !== undefined && incoming.avatarUrl !== '' && cur.avatarUrl !== incoming.avatarUrl) ||
+            (incoming.bannerUrl !== undefined && incoming.bannerUrl !== '' && cur.bannerUrl !== incoming.bannerUrl)
+          ) {
+            next[uid] = {
+              name: incoming.name || cur?.name,
+              handle: incoming.handle || cur?.handle,
+              avatarUrl: incoming.avatarUrl || cur?.avatarUrl,
+              bannerUrl: incoming.bannerUrl || cur?.bannerUrl,
+            };
+            changed = true;
+          }
+        }
+        if (!changed) return prev;
+        try {
+          localStorage.setItem(CHANNEL_PROFILES_CACHE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore quota errors
+        }
+        return next;
+      });
+    };
+
     const syncServerVerified = () => {
       fetch('/api/public/channels')
         .then((r) => (r.ok ? r.json() : null))
-        .then((data: { channels?: { uid?: string; verified?: boolean; ownerVerified?: boolean }[] } | null) => {
-          if (!data || !Array.isArray(data.channels)) return;
-          const next = new Set<string>();
-          data.channels.forEach((c) => {
-            if (c.uid && (c.verified === true || c.ownerVerified === true)) next.add(String(c.uid));
-          });
-          srvVerifiedRef.current = next;
-          commitVerifiedUnion();
-        })
+        .then(
+          (
+            data: {
+              channels?: {
+                uid?: string;
+                name?: string;
+                handle?: string;
+                avatarUrl?: string;
+                bannerUrl?: string;
+                verified?: boolean;
+                ownerVerified?: boolean;
+              }[];
+            } | null
+          ) => {
+            if (!data || !Array.isArray(data.channels)) return;
+            const next = new Set<string>();
+            const profileUpdates: Record<string, { name?: string; handle?: string; avatarUrl?: string; bannerUrl?: string }> = {};
+            data.channels.forEach((c) => {
+              if (!c.uid) return;
+              const uid = String(c.uid);
+              if (c.verified === true || c.ownerVerified === true) next.add(uid);
+              profileUpdates[uid] = {
+                name: c.name ? String(c.name) : undefined,
+                handle: c.handle ? String(c.handle) : undefined,
+                avatarUrl: c.avatarUrl ? String(c.avatarUrl) : undefined,
+                bannerUrl: c.bannerUrl ? String(c.bannerUrl) : undefined,
+              };
+            });
+            srvVerifiedRef.current = next;
+            commitVerifiedUnion();
+            mergeChannelProfileBatch(profileUpdates);
+          }
+        )
         .catch(() => {});
     };
 
@@ -728,16 +824,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     }
 
-    // Real-time Firestore listener keeps verified badges consistent online & after server restarts
+    // Real-time Firestore listener keeps verified badges AND channel logo/name/handle synced everywhere
     const unsubVerified = onSnapshot(
       query(collection(db, 'channels'), where('verified', '==', true), limit(200)),
       (snap) => {
         const next = new Set<string>();
+        const profileUpdates: Record<string, { name?: string; handle?: string; avatarUrl?: string; bannerUrl?: string }> = {};
         snap.docs.forEach((d) => {
-          if (d.id) next.add(d.id);
+          if (!d.id) return;
+          next.add(d.id);
+          const data = d.data() as Record<string, unknown>;
+          profileUpdates[d.id] = {
+            name: data.name ? String(data.name) : undefined,
+            handle: data.handle ? String(data.handle) : undefined,
+            avatarUrl: data.avatarUrl ? String(data.avatarUrl) : undefined,
+            bannerUrl: data.bannerUrl ? String(data.bannerUrl) : undefined,
+          };
         });
         fsVerifiedRef.current = next;
         commitVerifiedUnion();
+        mergeChannelProfileBatch(profileUpdates);
       },
       () => {
         // Keep cached/server verified badges if Firestore is temporarily offline
@@ -2089,6 +2195,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
         }
 
+        // Update live channelProfiles cache immediately so every screen updates at 0ms
+        setChannelProfiles((prev) => {
+          const updated = {
+            ...prev,
+            [user.uid]: {
+              name: next.name,
+              handle: next.handle,
+              avatarUrl: next.avatarUrl,
+              bannerUrl: next.bannerUrl,
+            },
+          };
+          try {
+            localStorage.setItem(CHANNEL_PROFILES_CACHE_KEY, JSON.stringify(updated));
+          } catch {
+            // ignore
+          }
+          return updated;
+        });
+
         // Propagate updated channel logo, name, and handle instantly in local UI state
         setVideos((prev) =>
           prev.map((v) =>
@@ -2130,15 +2255,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }).catch(() => {});
         }
 
-        // Batch-propagate updated logo/name/handle to all Firestore videos owned by this creator
+        // Batch-propagate updated logo/name/handle to all Firestore videos owned by this creator (with per-doc fallback)
         if (patch.name !== undefined || patch.handle !== undefined || patch.avatarUrl !== undefined) {
           getDocs(query(collection(db, 'videos'), where('ownerUid', '==', user.uid)))
             .then(async (snap) => {
               if (snap.empty) return;
               const docs = snap.docs;
               for (let i = 0; i < docs.length; i += 400) {
+                const chunk = docs.slice(i, i + 400);
                 const batch = writeBatch(db);
-                docs.slice(i, i + 400).forEach((d) => {
+                chunk.forEach((d) => {
                   batch.update(d.ref, {
                     channelName: next.name,
                     channelHandle: next.handle,
@@ -2146,10 +2272,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                     updatedAt: serverTimestamp(),
                   });
                 });
-                await batch.commit().catch(() => {});
+                try {
+                  await batch.commit();
+                } catch (batchErr) {
+                  console.warn('Channel video batch sync failed, retrying per document:', batchErr);
+                  await Promise.allSettled(
+                    chunk.map((d) =>
+                      updateDoc(d.ref, {
+                        channelName: next.name,
+                        channelHandle: next.handle,
+                        channelAvatar: next.avatarUrl,
+                        updatedAt: serverTimestamp(),
+                      })
+                    )
+                  );
+                }
               }
             })
-            .catch(() => {});
+            .catch((err) => console.warn('Could not sync videos with channel update:', err));
         }
 
         void syncCurrentUserToDirectory({
@@ -2661,6 +2801,78 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [lang, notify, tr, user]
   );
 
+  // Overlay live channel logo, name & handle onto every video and live stream everywhere
+  const enrichedVideos = useMemo(
+    () =>
+      videos.map((v) => {
+        const meta = resolveChannelMeta(v.ownerUid, {
+          name: v.channelName,
+          handle: v.channelHandle,
+          avatarUrl: v.channelAvatar,
+        });
+        if (
+          meta.name === v.channelName &&
+          meta.handle === (v.channelHandle || '') &&
+          meta.avatarUrl === (v.channelAvatar || '')
+        ) {
+          return v;
+        }
+        return {
+          ...v,
+          channelName: meta.name,
+          channelHandle: meta.handle || undefined,
+          channelAvatar: meta.avatarUrl || undefined,
+        };
+      }),
+    [resolveChannelMeta, videos]
+  );
+
+  const enrichedLiveStreams = useMemo(
+    () =>
+      liveStreams.map((s) => {
+        const meta = resolveChannelMeta(s.ownerUid, {
+          name: s.channelName,
+          avatarUrl: s.channelAvatar,
+        });
+        if (meta.name === s.channelName && meta.avatarUrl === (s.channelAvatar || '')) {
+          return s;
+        }
+        return {
+          ...s,
+          channelName: meta.name,
+          channelAvatar: meta.avatarUrl || undefined,
+        };
+      }),
+    [liveStreams, resolveChannelMeta]
+  );
+
+  // One-shot background self-heal: permanently fix older Firestore video docs whose logo/name/handle lag behind myChannel
+  const healedChannelSigRef = useRef<string>('');
+  useEffect(() => {
+    if (!user || !user.emailVerified || !myChannel || videos.length === 0) return;
+    const sig = `${user.uid}|${myChannel.name}|${myChannel.handle}|${myChannel.avatarUrl || ''}`;
+    if (healedChannelSigRef.current === sig) return;
+    const stale = videos.filter(
+      (v) =>
+        v.ownerUid === user.uid &&
+        (v.channelName !== myChannel.name ||
+          (v.channelHandle || '') !== (myChannel.handle || '') ||
+          (v.channelAvatar || '') !== (myChannel.avatarUrl || ''))
+    );
+    if (stale.length === 0) return;
+    healedChannelSigRef.current = sig;
+    void Promise.allSettled(
+      stale.map((v) =>
+        updateDoc(doc(db, 'videos', v.videoId), {
+          channelName: myChannel.name,
+          channelHandle: myChannel.handle,
+          channelAvatar: myChannel.avatarUrl || '',
+          updatedAt: serverTimestamp(),
+        })
+      )
+    );
+  }, [myChannel, user, videos]);
+
   return (
     <AppContext.Provider
       value={{
@@ -2702,7 +2914,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateMyChannel,
         settings,
         updateSettings,
-        videos,
+        videos: enrichedVideos,
         videosLoading,
         refreshVideos,
         patchVideoCounts,
@@ -2720,6 +2932,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateSubscriptionNotifyMode,
         verifiedChannelUids,
         isChannelVerified,
+        resolveChannelMeta,
         superAdminUids,
         seenAnnouncementIds,
         markAnnouncementSeen,
@@ -2749,7 +2962,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deletePlaylist,
         addVideoToPlaylist,
         removeVideoFromPlaylist,
-        liveStreams,
+        liveStreams: enrichedLiveStreams,
         refreshLiveStreams,
         submitReport,
         notify,

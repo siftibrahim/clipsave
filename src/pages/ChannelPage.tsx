@@ -401,9 +401,22 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
     return () => { active = false; };
   }, [channelUid, isAdmin, isChannelVerified, isOwner]);
 
-  const regularVideos = useMemo(() => channelVideos.filter((v) => !v.isShort), [channelVideos]);
-  const shortVideos = useMemo(() => channelVideos.filter((v) => v.isShort), [channelVideos]);
-  const forYouVideos = useMemo(() => channelVideos.slice(0, 12), [channelVideos]);
+  const effectiveChannelVideos = useMemo(() => {
+    if (!channel) return channelVideos;
+    return channelVideos.map((v) =>
+      v.ownerUid === channel.uid
+        ? {
+            ...v,
+            channelName: channel.name || v.channelName,
+            channelHandle: channel.handle || v.channelHandle,
+            channelAvatar: channel.avatarUrl || v.channelAvatar,
+          }
+        : v
+    );
+  }, [channel, channelVideos]);
+  const regularVideos = useMemo(() => effectiveChannelVideos.filter((v) => !v.isShort), [effectiveChannelVideos]);
+  const shortVideos = useMemo(() => effectiveChannelVideos.filter((v) => v.isShort), [effectiveChannelVideos]);
+  const forYouVideos = useMemo(() => effectiveChannelVideos.slice(0, 12), [effectiveChannelVideos]);
   const chLive = useMemo(() => liveStreams.filter((s) => s.ownerUid === channelUid), [channelUid, liveStreams]);
   const chPlaylists = useMemo(() => playlists.filter((p) => p.ownerUid === channelUid), [channelUid, playlists]);
 
@@ -1611,7 +1624,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
                 return (
                   <article key={post.postId} className="rounded-2xl border border-neutral-200 dark:border-neutral-800 p-4 space-y-3">
                     <div className="flex items-center justify-between text-xs text-neutral-500">
-                      <span className="font-semibold text-neutral-900 dark:text-white">{post.channelName}</span>
+                      <span className="font-semibold text-neutral-900 dark:text-white">{channel.name || post.channelName}</span>
                       <div className="flex items-center gap-2">
                         <span>{formatRelativeTime(post.createdAtMs, lang)}</span>
                         {(isOwner || isAdmin) && (

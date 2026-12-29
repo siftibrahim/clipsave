@@ -57,6 +57,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
     setLocalVideoReaction,
     openAuthModal,
     notify,
+    resolveChannelMeta,
   } = useApp();
   const [thumbErr, setThumbErr] = useState(false);
   const [videoThumbErr, setVideoThumbErr] = useState(false);
@@ -88,8 +89,21 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   };
   const viewsText = formatViews(video.views, lang);
   const relTime = formatRelativeTime(video.createdAtMs, lang);
-  const initial = (video.channelName || 'C').trim().charAt(0).toUpperCase();
-  const displayHandle = video.channelHandle ? `@${video.channelHandle}` : video.channelName;
+  const liveChannel = resolveChannelMeta(video.ownerUid, {
+    name: video.channelName,
+    handle: video.channelHandle,
+    avatarUrl: video.channelAvatar,
+  });
+  const liveChannelName = liveChannel.name || video.channelName;
+  const liveChannelHandle = liveChannel.handle || video.channelHandle || '';
+  const liveChannelAvatar = liveChannel.avatarUrl || video.channelAvatar || '';
+
+  useEffect(() => {
+    setAvatarErr(false);
+  }, [liveChannelAvatar]);
+
+  const initial = (liveChannelName || 'C').trim().charAt(0).toUpperCase();
+  const displayHandle = liveChannelHandle ? `@${liveChannelHandle}` : liveChannelName;
 
   useEffect(() => {
     if (!autoplayPreview) {
@@ -294,7 +308,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
               }}
               className="mt-1 inline-flex items-center gap-1 text-left text-xs text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200 truncate cursor-pointer"
             >
-              <span>{video.channelName}</span>
+              <span>{liveChannelName}</span>
               {verified && <BadgeCheck className="w-3.5 h-3.5 text-sky-500 shrink-0" />}
             </button>
             <p className="text-[11.5px] text-neutral-500 dark:text-neutral-400 truncate tabular-nums">
@@ -466,12 +480,12 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             onOpenChannel?.(video.ownerUid);
           }}
           className="w-9 h-9 rounded-full overflow-hidden bg-neutral-200 dark:bg-neutral-800 shrink-0 cursor-pointer mt-0.5"
-          aria-label={video.channelName}
+          aria-label={liveChannelName}
         >
-          {video.channelAvatar && !avatarErr ? (
+          {liveChannelAvatar && !avatarErr ? (
             <img
-              src={video.channelAvatar}
-              alt={video.channelName}
+              src={liveChannelAvatar}
+              alt={liveChannelName}
               referrerPolicy="no-referrer"
               onError={() => setAvatarErr(true)}
               className="w-full h-full object-cover"
@@ -499,7 +513,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             }}
             className="mt-1 flex items-center gap-1 text-[13px] text-neutral-600 dark:text-neutral-400 hover:text-neutral-950 dark:hover:text-white cursor-pointer max-w-full"
           >
-            <span className="truncate">{video.channelName || displayHandle}</span>
+            <span className="truncate">{liveChannelName || displayHandle}</span>
             {verified && <BadgeCheck className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400 shrink-0" />}
           </button>
           <p className="text-[13px] text-neutral-600 dark:text-neutral-400 truncate tabular-nums">
@@ -577,12 +591,12 @@ export const VideoCard: React.FC<VideoCardProps> = ({
               type="button"
               onClick={() => onOpenChannel?.(video.ownerUid)}
               className="w-9 h-9 rounded-full overflow-hidden bg-neutral-200 dark:bg-neutral-800 shrink-0 cursor-pointer"
-              aria-label={video.channelName}
+              aria-label={liveChannelName}
             >
-              {video.channelAvatar && !avatarErr ? (
+              {liveChannelAvatar && !avatarErr ? (
                 <img
-                  src={video.channelAvatar}
-                  alt={video.channelName}
+                  src={liveChannelAvatar}
+                  alt={liveChannelName}
                   referrerPolicy="no-referrer"
                   onError={() => setAvatarErr(true)}
                   className="w-full h-full object-cover"

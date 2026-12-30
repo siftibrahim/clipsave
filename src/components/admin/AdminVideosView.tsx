@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { collection, deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { ArchiveRestore, Eye, Globe, Link2, MapPin, Pencil, Play, Plus, Power, Search, Smartphone, Sparkles, Trash2, EyeOff } from 'lucide-react';
+import { collection, deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { ArchiveRestore, Database, Eye, Globe, Link2, Loader2, MapPin, Pencil, Play, Plus, Power, Search, Smartphone, Sparkles, Trash2, EyeOff } from 'lucide-react';
 import { db } from '../../lib/firebase';
 import { formatBytes, formatDuration } from '../../lib/format';
 import { deleteStoredFile } from '../../lib/storage';
@@ -106,6 +106,7 @@ export const AdminVideosView: React.FC<Props> = ({
   const [embedSaving, setEmbedSaving] = useState(false);
   const [starterBusy, setStarterBusy] = useState(false);
   const [starterProgress, setStarterProgress] = useState<{ done: number; total: number } | null>(null);
+  const [legacyBusy, setLegacyBusy] = useState(false);
   const [removeAllEmbedsOpen, setRemoveAllEmbedsOpen] = useState(false);
   const [ytApiConfigured, setYtApiConfigured] = useState<boolean | null>(null);
 
@@ -554,6 +555,243 @@ export const AdminVideosView: React.FC<Props> = ({
     }
   };
 
+  const handleImportFromLegacyFirebase = async () => {
+    if (!canEdit || legacyBusy) return;
+    if (!isFirebaseAdmin || !currentUserUid) {
+      notify(
+        lang === 'bn'
+          ? 'আগের ডাটাবেস থেকে রিস্টোর করতে আপনার Google অ্যাডমিন অ্যাকাউন্ট দিয়ে লগইন করুন।'
+          : 'Please sign in with your Firebase admin account to restore legacy data.',
+        'error'
+      );
+      return;
+    }
+
+    const legacyBase =
+      'https://firestore.googleapis.com/v1/projects/empyrean-phoenix-nlk09/databases/ai-studio-997245cc-8305-4b66-acec-9e1992a3a972/documents';
+
+    const readStr = (f: Record<string, any>, k: string, fallback = '') =>
+      typeof f?.[k]?.stringValue === 'string' ? f[k].stringValue : fallback;
+    const readBool = (f: Record<string, any>, k: string, fallback = false) =>
+      typeof f?.[k]?.booleanValue === 'boolean' ? f[k].booleanValue : fallback;
+    const readNum = (f: Record<string, any>, k: string, fallback = 0) => {
+      const raw = f?.[k]?.integerValue ?? f?.[k]?.doubleValue;
+      const n = Number(raw);
+      return Number.isFinite(n) && n >= 0 ? n : fallback;
+    };
+    const readTags = (f: Record<string, any>): string[] => {
+      const arr = f?.tags?.arrayValue?.values;
+      if (!Array.isArray(arr)) return [];
+      return arr
+        .map((item: any) => (typeof item?.stringValue === 'string' ? item.stringValue.trim().slice(0, 30) : ''))
+        .filter(Boolean)
+        .slice(0, 10);
+    };
+
+    setLegacyBusy(true);
+    let videosAdded = 0;
+    let videosSkipped = 0;
+    let videosFailed = 0;
+    let settingsRestored = false;
+
+    try {
+      const queryRes = await fetch(`${legacyBase}:runQuery`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'videos' }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'visibility' },
+                op: 'EQUAL',
+                value: { stringValue: 'public' },
+              },
+            },
+            limit: 100,
+          },
+        }),
+      });
+
+      if (!queryRes.ok) {
+        throw new Error(`Legacy database returned HTTP ${queryRes.status}`);
+      }
+
+      const queryRows = await queryRes.json();
+      const docs: Array<{ fields?: Record<string, any> }> = Array.isArray(queryRows)
+        ? queryRows.map((row: any) => row?.document).filter(Boolean)
+        : [];
+
+      const validCats = new Set<string>(CATEGORIES);
+
+      for (const legacyDoc of docs) {
+        const f = legacyDoc.fields || {};
+        const videoId = readStr(f, 'videoId');
+        const videoFileId = readStr(f, 'videoFileId');
+        if (!videoId || !/^[a-zA-Z0-9_-]{1,128}$/.test(videoId) || !/^[a-zA-Z0-9_-]{8,64}$/.test(videoFileId)) {
+          videosFailed += 1;
+          continue;
+        }
+
+        const targetRef = doc(collection(db, 'videos'), videoId);
+        const existingSnap = await getDoc(targetRef);
+        if (existingSnap.exists()) {
+          videosSkipped += 1;
+          continue;
+        }
+
+        const rawVideoUrl = readStr(f, 'videoUrl');
+        const videoUrl = rawVideoUrl.startsWith('/api/media/video/')
+          ? `https://media.twingbox.com/videos/${videoFileId}.mp4`
+          : rawVideoUrl;
+
+        const thumbnailFileId = readStr(f, 'thumbnailFileId');
+        const rawThumbUrl = readStr(f, 'thumbnailUrl');
+        const thumbnailUrl =
+          rawThumbUrl.startsWith('/api/media/thumbnail/') && thumbnailFileId
+            ? `https://media.twingbox.com/thumbnails/${thumbnailFileId}.jpg`
+            : rawThumbUrl;
+
+        const rawCat = readStr(f, 'category', 'entertainment');
+        const category = (validCats.has(rawCat) ? rawCat : 'entertainment') as VideoCategory;
+        const rawMime = readStr(f, 'mimeType', 'video/mp4');
+        const mimeType = /^video\/[a-zA-Z0-9.+-]+$/.test(rawMime) ? rawMime : 'video/mp4';
+        const rawFilter = readStr(f, 'filterPreset', 'normal').slice(0, 32);
+
+        const payload: Record<string, any> = {
+          videoId,
+          ownerUid: currentUserUid,
+          channelName: (readStr(f, 'channelName') || currentChannelName || 'TWING NEWS').slice(0, 80),
+          channelHandle: (readStr(f, 'channelHandle') || currentChannelHandle || '').slice(0, 40),
+          channelAvatar: (readStr(f, 'channelAvatar') || currentChannelAvatar || '').slice(0, 500),
+          title: (readStr(f, 'title') || 'Untitled Video').slice(0, 140),
+          description: readStr(f, 'description').slice(0, 3000),
+          category,
+          tags: readTags(f),
+          videoFileId,
+          videoUrl: videoUrl.slice(0, 500),
+          thumbnailFileId: thumbnailFileId.slice(0, 64),
+          thumbnailUrl: thumbnailUrl.slice(0, 500),
+          subtitleFileId: readStr(f, 'subtitleFileId').slice(0, 64),
+          subtitleUrl: readStr(f, 'subtitleUrl').slice(0, 500),
+          isShort: readBool(f, 'isShort', false),
+          scheduledAt: readStr(f, 'scheduledAt').slice(0, 40),
+          durationSec: Math.min(86400, readNum(f, 'durationSec', 0)),
+          fileSizeBytes: Math.min(1099511627776, readNum(f, 'fileSizeBytes', 0)),
+          mimeType,
+          visibility: 'public',
+          allowDownload: readBool(f, 'allowDownload', false),
+          views: 0,
+          likesCount: 0,
+          dislikesCount: 0,
+          commentsCount: 0,
+          filterPreset: rawFilter,
+          location: readStr(f, 'location').slice(0, 100),
+          madeForKids: readBool(f, 'madeForKids', false),
+          overlayText: readStr(f, 'overlayText').slice(0, 100),
+          sourceType: 'native',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+
+        try {
+          await setDoc(targetRef, payload);
+          videosAdded += 1;
+        } catch (err) {
+          console.error('Legacy video restore failed:', videoId, err);
+          videosFailed += 1;
+        }
+      }
+
+      // Restore settings/site only if missing in the new database
+      try {
+        const siteRef = doc(db, 'settings', 'site');
+        const siteSnap = await getDoc(siteRef);
+        if (!siteSnap.exists()) {
+          const oldSiteRes = await fetch(`${legacyBase}/settings/site`);
+          if (oldSiteRes.ok) {
+            const oldSiteJson = await oldSiteRes.json();
+            const sf = oldSiteJson?.fields || {};
+            const layout = readStr(sf, 'homepageLayout', 'grid');
+            const theme = readStr(sf, 'defaultTheme', 'light');
+            const defLang = readStr(sf, 'defaultLanguage', 'en');
+            await setDoc(siteRef, {
+              siteName: (readStr(sf, 'siteName') || 'TWING BOX').slice(0, 80),
+              seoTitle: readStr(sf, 'seoTitle', 'TWING BOX – Video Upload & Streaming Platform').slice(0, 120),
+              seoDescription: readStr(sf, 'seoDescription', 'Upload, stream, subscribe, comment, and share videos.').slice(0, 240),
+              maintenanceMode: readBool(sf, 'maintenanceMode', false),
+              platformCommissionPct: Math.min(90, Math.max(0, readNum(sf, 'platformCommissionPct', 10))),
+              logoUrl: readStr(sf, 'logoUrl').slice(0, 500),
+              faviconUrl: readStr(sf, 'faviconUrl').slice(0, 500),
+              homepageLayout: layout === 'compact' || layout === 'featured' ? layout : 'grid',
+              defaultTheme: theme === 'dark' ? 'dark' : 'light',
+              defaultLanguage: defLang === 'bn' ? 'bn' : 'en',
+              registrationEnabled: readBool(sf, 'registrationEnabled', true),
+              uploadEnabled: readBool(sf, 'uploadEnabled', true),
+              shortsEnabled: readBool(sf, 'shortsEnabled', true),
+              liveEnabled: readBool(sf, 'liveEnabled', true),
+              commentsEnabled: readBool(sf, 'commentsEnabled', true),
+              communityEnabled: readBool(sf, 'communityEnabled', true),
+              adsEnabled: readBool(sf, 'adsEnabled', false),
+              monetizationEnabled: readBool(sf, 'monetizationEnabled', true),
+              newChannelsEnabled: readBool(sf, 'newChannelsEnabled', true),
+              publicSharingEnabled: readBool(sf, 'publicSharingEnabled', true),
+              youtubeEmbedsEnabled: readBool(sf, 'youtubeEmbedsEnabled', true),
+              temporaryShutdown: readBool(sf, 'temporaryShutdown', false),
+              emergencyLockdown: readBool(sf, 'emergencyLockdown', false),
+              updatedAt: serverTimestamp(),
+            });
+            settingsRestored = true;
+          }
+        }
+      } catch (err) {
+        console.error('Legacy settings restore failed:', err);
+      }
+
+      await logClientAudit({
+        adminToken,
+        isFirebaseAdmin,
+        actorUid,
+        actorRole,
+        actorLabel,
+        action: 'data.legacy_firebase_restore',
+        targetType: 'video',
+        targetId: 'empyrean-phoenix-nlk09',
+        newValue: `added:${videosAdded},skipped:${videosSkipped},failed:${videosFailed},settings:${settingsRestored}`,
+      });
+
+      if (videosAdded > 0 || settingsRestored) {
+        notify(
+          lang === 'bn'
+            ? `রিস্টোর সম্পন্ন! নতুন ভিডিও যোগ: ${videosAdded}টি${settingsRestored ? ', সাইট সেটিংস রিস্টোর হয়েছে' : ''}${videosSkipped > 0 ? `, আগে থেকেই ছিল: ${videosSkipped}টি` : ''}${videosFailed > 0 ? `, ব্যর্থ: ${videosFailed}টি` : ''}`
+            : `Restored ${videosAdded} video(s)${settingsRestored ? ' and site settings' : ''}${videosSkipped > 0 ? ` (${videosSkipped} already existed)` : ''}${videosFailed > 0 ? ` (${videosFailed} failed)` : ''}.`,
+          'success'
+        );
+      } else if (videosSkipped > 0 && videosFailed === 0) {
+        notify(
+          lang === 'bn'
+            ? `আগের সব ${videosSkipped}টি পাবলিক ভিডিও ইতিমধ্যেই বর্তমান ডাটাবেজে আছে!`
+            : `All ${videosSkipped} public legacy videos are already in the current database.`,
+          'info'
+        );
+      } else {
+        notify(
+          lang === 'bn'
+            ? 'কোনো ভিডিও রিস্টোর করা যায়নি। আপনার অ্যাডমিন লগইন চেক করুন।'
+            : 'Could not restore legacy videos. Please check your admin sign-in.',
+          'error'
+        );
+      }
+
+      onRefresh();
+      onAuditLogged?.();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Legacy restore failed', 'error');
+    } finally {
+      setLegacyBusy(false);
+    }
+  };
+
   const handleBulkSaveEmbeds = async () => {
     if (!canEdit || bulkParsedIds.length < 2) return;
     if (!isFirebaseAdmin || !currentUserUid) {
@@ -715,6 +953,24 @@ export const AdminVideosView: React.FC<Props> = ({
                 {lang === 'bn'
                   ? `এমবেড: ${youtubeEmbedsEnabled ? 'চালু' : 'বন্ধ'} (${embedVideos.length})`
                   : `Embeds: ${youtubeEmbedsEnabled ? 'ON' : 'OFF'} (${embedVideos.length})`}
+              </button>
+            )}
+            {canEdit && isFirebaseAdmin && (
+              <button
+                type="button"
+                onClick={handleImportFromLegacyFirebase}
+                disabled={legacyBusy}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-sky-300 dark:border-sky-700 bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50 cursor-pointer disabled:opacity-60"
+                title="Import public videos and site settings from previous Firebase database"
+              >
+                {legacyBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Database className="w-3.5 h-3.5" />}
+                {lang === 'bn'
+                  ? legacyBusy
+                    ? 'রিস্টোর হচ্ছে...'
+                    : 'পুরোনো ডাটা রিস্টোর'
+                  : legacyBusy
+                    ? 'Restoring...'
+                    : 'Restore Old Data'}
               </button>
             )}
             {canEdit && (

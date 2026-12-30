@@ -3,6 +3,13 @@ import type { Channel, LiveStream, Playlist, VideoRecord } from '../types/media'
 const SITE_NAME = 'TWING BOX';
 const PAGE_JSONLD_ID = 'twingbox-page-jsonld';
 
+function getCanonicalOrigin(): string {
+  if (typeof window === 'undefined') return 'https://www.twingbox.com';
+  return /^twingbox\.com$/i.test(window.location.hostname)
+    ? 'https://www.twingbox.com'
+    : window.location.origin;
+}
+
 export interface ClientSeoOptions {
   title: string;
   description: string;
@@ -79,7 +86,7 @@ export function formatIsoDuration(sec: number): string | undefined {
 
 function toAbsoluteUrl(raw?: string): string {
   if (typeof window === 'undefined') return '';
-  const origin = window.location.origin;
+  const origin = getCanonicalOrigin();
   const clean = String(raw || '').trim();
   if (!clean) return `${origin}/pwa-512x512.png`;
   if (/^https?:\/\//i.test(clean)) return clean;
@@ -89,7 +96,7 @@ function toAbsoluteUrl(raw?: string): string {
 
 export function applyPageSeo(opts: ClientSeoOptions): void {
   if (typeof document === 'undefined' || typeof window === 'undefined') return;
-  const origin = window.location.origin;
+  const origin = getCanonicalOrigin();
   const title = cleanText(opts.title, 140) || SITE_NAME;
   const description = cleanText(opts.description, 240);
   const canonical = opts.path
@@ -121,7 +128,7 @@ export function applyPageSeo(opts: ClientSeoOptions): void {
 
 export function applyVideoSeo(video: VideoRecord, isShort = false): void {
   if (typeof window === 'undefined') return;
-  const origin = window.location.origin;
+  const origin = getCanonicalOrigin();
   const title = cleanText(video.title || `${SITE_NAME} Video`, 120);
   const channelName = cleanText(video.channelName || SITE_NAME, 80);
   const description = cleanText(
@@ -209,7 +216,7 @@ export function applyVideoSeo(video: VideoRecord, isShort = false): void {
 
 export function applyChannelSeo(channel: Channel): void {
   if (typeof window === 'undefined') return;
-  const origin = window.location.origin;
+  const origin = getCanonicalOrigin();
   const name = cleanText(channel.name || `${SITE_NAME} Channel`, 100);
   const handle = cleanText(channel.handle || '', 60);
   const description = cleanText(
@@ -294,7 +301,7 @@ export function applyLiveSeo(stream: LiveStream): void {
 
 export function applyPlaylistSeo(playlist: Playlist): void {
   if (typeof window === 'undefined') return;
-  const origin = window.location.origin;
+  const origin = getCanonicalOrigin();
   const title = cleanText(playlist.title || `${SITE_NAME} Playlist`, 120);
   const description = cleanText(
     playlist.description || `Watch the "${title}" playlist on ${SITE_NAME}.`,

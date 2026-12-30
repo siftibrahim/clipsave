@@ -186,14 +186,17 @@ export function resolveSiteOrigin(req: Request): string {
     .split(',')[0]
     .trim();
 
-  // Prefer the real incoming host when it's a custom domain (like twingbox.com), else envUrl
+  // Prefer the canonical www.twingbox.com domain whenever running on twingbox.com
   if (host && !/localhost|127\.0\.0\.1|0\.0\.0\.0/i.test(host)) {
-    return `${proto === 'http' ? 'http' : 'https'}://${host}`;
+    const cleanHost = /^twingbox\.com$/i.test(host) ? 'www.twingbox.com' : host;
+    return `${proto === 'http' ? 'http' : 'https'}://${cleanHost}`;
   }
   if (envUrl && /^https?:\/\//i.test(envUrl)) {
-    return envUrl.replace(/\/+$/, '');
+    return envUrl
+      .replace(/\/+$/, '')
+      .replace(/^https?:\/\/twingbox\.com(?=$|\/)/i, 'https://www.twingbox.com');
   }
-  return 'https://twingbox.com';
+  return 'https://www.twingbox.com';
 }
 
 interface PageSeoMeta {
@@ -266,6 +269,8 @@ export function injectPageSeo(html: string, meta: PageSeoMeta): string {
 
 export function createSeoSubsystem(options: SeoSubsystemOptions) {
   const { firebaseProjectId, firebaseDatabaseId, siteName = 'TWING BOX' } = options;
+  const dbSegment =
+    firebaseDatabaseId === '(default)' ? '(default)' : encodeURIComponent(firebaseDatabaseId);
   const snapshots = new Map<string, OriginSitemapSnapshot>();
   const inflight = new Map<string, Promise<OriginSitemapSnapshot>>();
 
@@ -275,7 +280,7 @@ export function createSeoSubsystem(options: SeoSubsystemOptions) {
   ): Promise<{ fields: Record<string, FirestoreField>; updateTime?: string } | null> {
     if (!firebaseProjectId || !/^[a-zA-Z0-9_-]{1,128}$/.test(docId)) return null;
     try {
-      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseProjectId)}/databases/${encodeURIComponent(firebaseDatabaseId)}/documents/${col}/${encodeURIComponent(docId)}`;
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseProjectId)}/databases/${dbSegment}/documents/${col}/${encodeURIComponent(docId)}`;
       const resp = await fetch(url, { signal: AbortSignal.timeout(2500) });
       if (!resp.ok) return null;
       const json = (await resp.json()) as FirestoreDoc;
@@ -297,7 +302,7 @@ export function createSeoSubsystem(options: SeoSubsystemOptions) {
     value: { stringValue?: string; booleanValue?: boolean; arrayValue?: { values: { stringValue: string }[] } }
   ): Promise<FirestoreDoc[]> {
     if (!firebaseProjectId) return [];
-    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseProjectId)}/databases/${encodeURIComponent(firebaseDatabaseId)}/documents:runQuery`;
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseProjectId)}/databases/${dbSegment}/documents:runQuery`;
     const all: FirestoreDoc[] = [];
     let lastDocName = '';
 

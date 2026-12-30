@@ -1,12 +1,12 @@
 {
-  "projectId": "empyrean-phoenix-nlk09",
-  "appId": "1:145097952490:web:417681f0af8b6c6f7a5b93",
-  "apiKey": "AIzaSyC2F9u13jwPNH_f_nvWUFL4boEAik5MqOs",
-  "authDomain": "empyrean-phoenix-nlk09.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-997245cc-8305-4b66-acec-9e1992a3a972",
-  "storageBucket": "empyrean-phoenix-nlk09.firebasestorage.app",
-  "messagingSenderId": "145097952490",
-  "measurementId": "",
-  "oAuthClientId": "145097952490-23rbek0cc2f5l8tistd81j8vmjb0ffem.apps.googleusercontent.com",
+  "projectId": "twing-ccd3e",
+  "appId": "1:970163614037:web:1a3c51e8300eb0cd923fdc",
+  "apiKey": "AIzaSyCmq2-zxIg6p-5HflNkcnrj2kfQme3jlrs",
+  "authDomain": "twing-ccd3e.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "twing-ccd3e.firebasestorage.app",
+  "messagingSenderId": "970163614037",
+  "measurementId": "G-ZY80K929DK",
+  "oAuthClientId": "",
   "recaptchaSiteKey": ""
 }

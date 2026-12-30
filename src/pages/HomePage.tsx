@@ -384,9 +384,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
     { id: 'all', label: tr('navHome') },
     { id: 'subs', label: lang === 'bn' ? 'সাবস' : 'Subs' },
     ...(activeLive.length > 0 || selectedTab === 'live' ? [{ id: 'live' as const, label: tr('navLive') }] : []),
-    ...VIDEO_CATEGORIES
-      .filter((c) => embedsEnabled || liveApiConfigured || activeCategorySet.has(c.slug) || selectedTab === c.slug)
-      .map((c) => ({ id: c.slug, label: lang === 'bn' ? c.nameBn : c.nameEn })),
+    ...VIDEO_CATEGORIES.map((c) => ({ id: c.slug, label: lang === 'bn' ? c.nameBn : c.nameEn })),
   ];
 
   return (
@@ -426,7 +424,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       {/* Main Content — 1-col mobile feed, authentic multi-column YouTube Desktop grid on md+ */}
       <div className="w-full max-w-[1800px] mx-auto px-0 md:px-6 py-1 md:py-2 space-y-6 md:space-y-8">
         {/* Compact Sort Row */}
-        {(videos.length > 0 || displayedVideos.length > 0) && selectedTab !== 'live' && (
+        {selectedTab !== 'live' && (
           <div className="flex items-center justify-between gap-2 px-3 md:px-0 overflow-x-auto no-scrollbar">
             <div className="flex items-center gap-1.5 shrink-0">
               {([

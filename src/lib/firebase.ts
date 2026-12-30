@@ -1,3 +1,4 @@
+import { getAnalytics, isSupported as isAnalyticsSupported, type Analytics } from 'firebase/analytics';
 import { initializeApp } from 'firebase/app';
 import {
   browserLocalPersistence,
@@ -13,6 +14,7 @@ import { doc, getDocFromServer, getFirestore, initializeFirestore, type Firestor
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
+const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
 
 function createFirestoreDb(): Firestore {
   try {
@@ -23,10 +25,10 @@ function createFirestoreDb(): Firestore {
         experimentalLongPollingOptions: { timeoutSeconds: 20 },
         ignoreUndefinedProperties: true,
       },
-      firebaseConfig.firestoreDatabaseId
+      databaseId
     );
   } catch {
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    return getFirestore(app, databaseId);
   }
 }
 
@@ -44,6 +46,14 @@ function createFirebaseAuth(): Auth {
 
 export const db = createFirestoreDb();
 export const auth = createFirebaseAuth();
+export let analytics: Analytics | null = null;
+if (typeof window !== 'undefined' && firebaseConfig.measurementId) {
+  void isAnalyticsSupported()
+    .then((supported) => {
+      if (supported) analytics = getAnalytics(app);
+    })
+    .catch(() => {});
+}
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -106,7 +116,7 @@ export async function testConnection(): Promise<void> {
   if (connectionTested) return;
   connectionTested = true;
 
-  if (!firebaseConfig.projectId || !firebaseConfig.firestoreDatabaseId) {
+  if (!firebaseConfig.projectId || !databaseId) {
     console.error('Please check your Firebase configuration.');
     return;
   }

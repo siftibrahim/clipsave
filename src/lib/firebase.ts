@@ -13,7 +13,14 @@ import {
 import { doc, getDocFromServer, getFirestore, initializeFirestore, type Firestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+const resolvedFirebaseConfig = {
+  ...firebaseConfig,
+  authDomain:
+    typeof window !== 'undefined' && /^www\.twingbox\.com$/i.test(window.location.hostname)
+      ? 'www.twingbox.com'
+      : firebaseConfig.authDomain,
+};
+const app = initializeApp(resolvedFirebaseConfig);
 const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
 
 function createFirestoreDb(): Firestore {

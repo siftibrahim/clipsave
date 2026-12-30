@@ -3205,6 +3205,82 @@ async function startServer() {
     }
   });
 
+  // Reverse proxy for Firebase Auth handler & config so custom authDomain (www.twingbox.com) works cleanly without redirect loops
+  if (FIREBASE_PROJECT_ID && /^[a-z0-9-]+$/.test(FIREBASE_PROJECT_ID)) {
+    const firebaseAuthOrigin = `https://${FIREBASE_PROJECT_ID}.firebaseapp.com`;
+    const ALLOWED_PROXY_METHODS = new Set(['GET', 'HEAD', 'POST', 'OPTIONS']);
+    const FORWARD_REQ_HEADERS = ['accept', 'accept-language', 'content-type', 'cookie', 'user-agent', 'referer', 'origin'];
+    const SKIP_RES_HEADERS = new Set([
+      'content-encoding',
+      'transfer-encoding',
+      'content-length',
+      'connection',
+      'keep-alive',
+      'proxy-authenticate',
+      'proxy-authorization',
+      'te',
+      'trailer',
+      'upgrade',
+      'set-cookie',
+    ]);
+
+    app.all(/^\/__\/(?:auth|firebase)\//, async (req, res) => {
+      if (!ALLOWED_PROXY_METHODS.has(req.method)) {
+        res.status(405).end();
+        return;
+      }
+      const rawUrl = String(req.originalUrl || req.url || '');
+      if (!rawUrl.startsWith('/__/') || rawUrl.includes('..')) {
+        res.status(400).end();
+        return;
+      }
+      try {
+        const targetUrl = new URL(rawUrl, firebaseAuthOrigin);
+        if (targetUrl.origin !== firebaseAuthOrigin) {
+          res.status(400).end();
+          return;
+        }
+        const headers: Record<string, string> = {};
+        for (const h of FORWARD_REQ_HEADERS) {
+          const val = req.headers[h];
+          if (typeof val === 'string' && val) headers[h] = val;
+        }
+        const init: RequestInit = {
+          method: req.method,
+          headers,
+          redirect: 'manual',
+          signal: AbortSignal.timeout(15_000),
+        };
+        if (req.method === 'POST' && req.body !== undefined) {
+          init.body = typeof req.body === 'string' ? req.body : JSON.stringify(req.body);
+          if (!headers['content-type']) headers['content-type'] = 'application/json';
+        }
+        const upstream = await fetch(targetUrl.toString(), init);
+        res.status(upstream.status);
+        upstream.headers.forEach((value, key) => {
+          if (!SKIP_RES_HEADERS.has(key.toLowerCase())) {
+            res.setHeader(key, value);
+          }
+        });
+        const setCookies =
+          typeof upstream.headers.getSetCookie === 'function' ? upstream.headers.getSetCookie() : [];
+        if (setCookies.length > 0) {
+          res.setHeader('set-cookie', setCookies);
+        }
+        if (req.method === 'HEAD') {
+          res.end();
+          return;
+        }
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        res.send(buf);
+      } catch {
+        if (!res.headersSent) {
+          res.status(502).send('Authentication proxy error.');
+        }
+      }
+    });
+  }
+
   const seoSub = createSeoSubsystem({
     firebaseProjectId: FIREBASE_PROJECT_ID,
     firebaseDatabaseId: FIREBASE_DATABASE_ID,

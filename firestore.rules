@@ -119,6 +119,7 @@ service cloud.firestore {
         && isValidMediaUrl(data.videoUrl, 500)
         && (
           data.videoUrl.matches('^/api/media/video/.*') ||
+          data.videoUrl.matches('^https://media\\.twingbox\\.com/videos/[a-zA-Z0-9_\\-]+\\.[a-z0-9]{2,8}$') ||
           (
             'sourceType' in data
             && data.sourceType == 'youtube'

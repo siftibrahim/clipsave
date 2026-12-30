@@ -2316,7 +2316,8 @@ async function startServer() {
     res.status(201).json({
       fileId: entry.fileId,
       kind: entry.kind,
-      url: publicUrl || `/api/media/${entry.kind}/${entry.fileId}`,
+      url: entry.kind === 'video' ? `/api/media/video/${entry.fileId}` : (publicUrl || `/api/media/${entry.kind}/${entry.fileId}`),
+      ...(publicUrl ? { publicUrl } : {}),
       mimeType: entry.mimeType,
       sizeBytes: entry.sizeBytes,
       ext: entry.ext,
@@ -2546,7 +2547,8 @@ async function startServer() {
       res.status(201).json({
         fileId: entry.fileId,
         kind: entry.kind,
-        url: publicUrl || `/api/media/${entry.kind}/${entry.fileId}`,
+        url: entry.kind === 'video' ? `/api/media/video/${entry.fileId}` : (publicUrl || `/api/media/${entry.kind}/${entry.fileId}`),
+        ...(publicUrl ? { publicUrl } : {}),
         mimeType: entry.mimeType,
         sizeBytes: entry.sizeBytes,
         ext: entry.ext,
@@ -2755,7 +2757,8 @@ async function startServer() {
             res.status(201).json({
               fileId,
               kind: kindParam,
-              url: publicUrl || `/api/media/${kindParam}/${fileId}`,
+              url: kindParam === 'video' ? `/api/media/video/${fileId}` : (publicUrl || `/api/media/${kindParam}/${fileId}`),
+              ...(publicUrl ? { publicUrl } : {}),
               mimeType: entry.mimeType,
               sizeBytes: entry.sizeBytes,
               ext: entry.ext,

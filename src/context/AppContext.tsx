@@ -2003,7 +2003,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           videosCount: 0,
         });
 
-        await sendEmailVerification(cred.user).catch(() => {});
+        await sendEmailVerification(cred.user, { url: 'https://www.twingbox.com/' }).catch(() => {});
         notify(
           lang === 'bn'
             ? `"${cleanChannelName}" চ্যানেল তৈরি হয়েছে! এখন মোবাইল ওটিপি ও ইমেইল ভেরিফাই করুন।`
@@ -2026,7 +2026,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const resetPassword = useCallback(
     async (email: string) => {
-      await sendPasswordResetEmail(auth, email.trim());
+      await sendPasswordResetEmail(auth, email.trim(), { url: 'https://www.twingbox.com/' });
       notify(
         lang === 'bn' ? 'পাসওয়ার্ড রিসেট লিংক ইমেইলে পাঠানো হয়েছে।' : 'Password reset email sent.',
         'success'
@@ -2037,7 +2037,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const resendVerification = useCallback(async () => {
     if (!auth.currentUser) return;
-    await sendEmailVerification(auth.currentUser);
+    await sendEmailVerification(auth.currentUser, { url: 'https://www.twingbox.com/' });
     notify(
       lang === 'bn' ? 'ভেরিফিকেশন ইমেইল পাঠানো হয়েছে।' : 'Verification email sent!',
       'success'

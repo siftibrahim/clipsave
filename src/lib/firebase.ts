@@ -16,8 +16,8 @@ import firebaseConfig from '../../firebase-applet-config.json';
 const resolvedFirebaseConfig = {
   ...firebaseConfig,
   authDomain:
-    typeof window !== 'undefined' && /^www\.twingbox\.com$/i.test(window.location.hostname)
-      ? 'www.twingbox.com'
+    typeof window !== 'undefined' && /^(www\.)?twingbox\.com$/i.test(window.location.hostname)
+      ? window.location.hostname.toLowerCase()
       : firebaseConfig.authDomain,
 };
 const app = initializeApp(resolvedFirebaseConfig);

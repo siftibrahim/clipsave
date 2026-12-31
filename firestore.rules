@@ -10,6 +10,18 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidHandle(handle) {
+      return handle is string && handle.size() >= 2 && handle.size() <= 40 && handle.matches('^[a-z0-9_\\-]+$');
+    }
+
+    function isValidHandleLock(data, handle) {
+      return data.keys().hasAll(['handle', 'uid', 'updatedAt'])
+        && data.keys().hasOnly(['handle', 'uid', 'updatedAt'])
+        && data.handle is string && data.handle == handle && isValidHandle(data.handle)
+        && data.uid is string && isValidId(data.uid)
+        && data.updatedAt is timestamp;
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -539,6 +551,25 @@ service cloud.firestore {
       }
     }
 
+    // Globally unique channel handle reservations (acts as unique @username ID)
+    match /channelHandles/{handle} {
+      allow get: if isValidHandle(handle);
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidHandle(handle)
+        && isValidHandleLock(incoming(), handle)
+        && (incoming().uid == request.auth.uid || isAdmin())
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidHandle(handle)
+        && isValidHandleLock(incoming(), handle)
+        && incoming().updatedAt == request.time
+        && (
+          (existing().uid == request.auth.uid && incoming().uid == request.auth.uid) ||
+          isAdmin()
+        );
+      allow delete: if isSignedIn() && isValidHandle(handle)
+        && (existing().uid == request.auth.uid || isAdmin());
+    }
+
     // Channels (verified channels are public; unverified/private channels are owner/admin only)
     match /channels/{uid} {
       allow get: if isValidId(uid) && (
@@ -551,6 +582,8 @@ service cloud.firestore {
         isAdmin();
       allow create: if isSignedIn() && isValidId(uid) && isOwner(uid)
         && isValidChannel(incoming(), uid)
+        && isValidHandle(incoming().handle)
+        && getAfter(/databases/$(database)/documents/channelHandles/$(incoming().handle)).data.uid == uid
         && incoming().subscribersCount == 0
         && incoming().videosCount == 0
         && (!('verified' in incoming()) || incoming().verified == false)
@@ -562,6 +595,13 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        && (
+          incoming().handle == existing().handle ||
+          (
+            isValidHandle(incoming().handle)
+            && getAfter(/databases/$(database)/documents/channelHandles/$(incoming().handle)).data.uid == uid
+          )
+        )
         && (
           isAdmin() ||
           (
@@ -627,7 +667,6 @@ service cloud.firestore {
           (
             isValidVideo(incoming(), videoId)
             && incoming().videoId == existing().videoId
-            && incoming().ownerUid == existing().ownerUid
             && incoming().videoFileId == existing().videoFileId
             && incoming().videoUrl == existing().videoUrl
             && incoming().createdAt == existing().createdAt
@@ -635,6 +674,7 @@ service cloud.firestore {
               isAdmin() ||
               (
                 isVerified() && isOwner(existing().ownerUid)
+                && incoming().ownerUid == existing().ownerUid
                 && incoming().diff(existing()).affectedKeys().hasOnly([
                   'title', 'description', 'category', 'tags',
                   'thumbnailFileId', 'thumbnailUrl',

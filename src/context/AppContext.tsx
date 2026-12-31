@@ -25,6 +25,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -141,7 +142,7 @@ interface AppContextValue {
   refreshCurrentUser: () => Promise<void>;
   signOutUser: () => Promise<void>;
   toggleHistoryPaused: () => Promise<void>;
-  updateMyChannel: (patch: Partial<Pick<Channel, 'name' | 'handle' | 'description' | 'category' | 'avatarUrl' | 'bannerUrl'>>) => Promise<void>;
+  updateMyChannel: (patch: Partial<Pick<Channel, 'name' | 'handle' | 'description' | 'category' | 'avatarUrl' | 'bannerUrl'>>) => Promise<boolean>;
 
   settings: SiteSettingsItem;
   updateSettings: (patch: Partial<SiteSettingsItem>) => Promise<void>;
@@ -2228,36 +2229,135 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [lang, notify, profile, user]);
 
   const updateMyChannel = useCallback(
-    async (patch: Partial<Pick<Channel, 'name' | 'handle' | 'description' | 'category' | 'avatarUrl' | 'bannerUrl'>>) => {
-      if (!user) return;
+    async (patch: Partial<Pick<Channel, 'name' | 'handle' | 'description' | 'category' | 'avatarUrl' | 'bannerUrl'>>): Promise<boolean> => {
+      if (!user) return false;
       const fallbackName = (profile?.displayName || user.displayName || user.email?.split('@')[0] || 'Creator').slice(0, 80);
       const resolvedCategory = patch.category !== undefined ? patch.category : myChannel?.category;
+      const normalizeStrictHandle = (raw: string): string =>
+        raw
+          .trim()
+          .replace(/^@+/, '')
+          .toLowerCase()
+          .replace(/[^a-z0-9_\-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 32);
+
+      const explicitHandle = patch.handle !== undefined;
+      const nextHandle = explicitHandle
+        ? normalizeStrictHandle(patch.handle || '')
+        : normalizeStrictHandle(myChannel?.handle || '') || sanitizeHandle(`${fallbackName}-${user.uid.slice(0, 4)}`);
+
+      if (!nextHandle || nextHandle.length < 2) {
+        notify(
+          lang === 'bn'
+            ? 'ইউজারনেম কমপক্ষে ২ অক্ষরের হতে হবে (ইংরেজি অক্ষর, সংখ্যা, - বা _)।'
+            : 'Username must be at least 2 characters (letters, numbers, - or _).',
+          'error'
+        );
+        return false;
+      }
+
+      const prevHandle = myChannel?.handle ? normalizeStrictHandle(myChannel.handle) : '';
+      const handleChanged = Boolean(nextHandle && nextHandle !== prevHandle);
+
+      // Check server directory & pending channel applications for duplicate usernames
+      if (!myChannel || explicitHandle) {
+        try {
+          const checkRes = await fetch(
+            `/api/channels/handle-availability?handle=${encodeURIComponent(nextHandle)}&excludeUid=${encodeURIComponent(user.uid)}`
+          );
+          if (checkRes.ok) {
+            const checkData = (await checkRes.json()) as { available?: boolean; reason?: string };
+            if (checkData.available === false) {
+              if (checkData.reason === 'reserved') {
+                notify(
+                  lang === 'bn'
+                    ? `ইউজারনেম "@${nextHandle}" সংরক্ষিত (reserved)। অন্য একটি ইউজারনেম দিন।`
+                    : `Username "@${nextHandle}" is reserved. Please choose another.`,
+                  'error'
+                );
+              } else {
+                notify(
+                  lang === 'bn'
+                    ? `ইউজারনেম "@${nextHandle}" ইতিমধ্যে অন্য একটি চ্যানেলে ব্যবহৃত হয়েছে। প্রতিটি চ্যানেলের ইউজারনেম আলাদা হতে হবে।`
+                    : `Username "@${nextHandle}" is already taken by another channel. Please choose a unique username.`,
+                  'error'
+                );
+              }
+              return false;
+            }
+          }
+        } catch {
+          // Proceed to Firestore transaction check (server-side fallback)
+        }
+      }
+
       const next = {
         name: (patch.name ?? myChannel?.name ?? fallbackName).trim().slice(0, 80) || 'Creator',
-        handle: sanitizeHandle(patch.handle ?? myChannel?.handle ?? `${fallbackName}-${user.uid.slice(0, 4)}`),
+        handle: nextHandle,
         description: (patch.description ?? myChannel?.description ?? '').trim().slice(0, 500),
         avatarUrl: (patch.avatarUrl ?? myChannel?.avatarUrl ?? '').slice(0, 500),
         bannerUrl: (patch.bannerUrl ?? myChannel?.bannerUrl ?? '').slice(0, 500),
         ...(resolvedCategory ? { category: resolvedCategory } : {}),
       };
       try {
+        await runTransaction(db, async (tx) => {
+          const handleRef = doc(db, 'channelHandles', next.handle);
+          const channelRef = doc(db, 'channels', user.uid);
+          const existingHandleSnap = await tx.get(handleRef);
+          const existingChannelSnap = await tx.get(channelRef);
+
+          if (existingHandleSnap.exists()) {
+            const holderUid = String((existingHandleSnap.data() as { uid?: string }).uid || '');
+            if (holderUid && holderUid !== user.uid) {
+              throw new Error('HANDLE_TAKEN');
+            }
+          }
+
+          if (!existingHandleSnap.exists() && (!existingChannelSnap.exists() || handleChanged || explicitHandle)) {
+            tx.set(handleRef, {
+              handle: next.handle,
+              uid: user.uid,
+              updatedAt: serverTimestamp(),
+            });
+          } else if (existingHandleSnap.exists() && (handleChanged || explicitHandle)) {
+            tx.set(handleRef, {
+              handle: next.handle,
+              uid: user.uid,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          if (existingChannelSnap.exists()) {
+            tx.update(channelRef, {
+              ...next,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            tx.set(channelRef, {
+              uid: user.uid,
+              ...next,
+              subscribersCount: 0,
+              videosCount: 0,
+              verified: false,
+              suspended: false,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          if (prevHandle && handleChanged) {
+            const oldHandleRef = doc(db, 'channelHandles', prevHandle);
+            const oldSnap = await tx.get(oldHandleRef);
+            if (oldSnap.exists() && (oldSnap.data() as { uid?: string }).uid === user.uid) {
+              tx.delete(oldHandleRef);
+            }
+          }
+        });
+
         if (myChannel) {
-          await updateDoc(doc(db, 'channels', user.uid), {
-            ...next,
-            updatedAt: serverTimestamp(),
-          });
           setMyChannel((prev) => (prev ? { ...prev, ...next } : null));
         } else {
-          await setDoc(doc(db, 'channels', user.uid), {
-            uid: user.uid,
-            ...next,
-            subscribersCount: 0,
-            videosCount: 0,
-            verified: false,
-            suspended: false,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
           setMyChannel({
             uid: user.uid,
             ...next,
@@ -2421,11 +2521,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           videosCount: myChannel?.videosCount || 0,
         });
         notify(tr('savedSuccess'), 'success');
+        return true;
       } catch (err) {
+        if (err instanceof Error && err.message === 'HANDLE_TAKEN') {
+          notify(
+            lang === 'bn'
+              ? `ইউজারনেম "@${nextHandle}" ইতিমধ্যে অন্য একটি চ্যানেলে ব্যবহৃত হয়েছে। অন্য একটি ইউজারনেম দিন।`
+              : `Username "@${nextHandle}" is already taken by another channel. Please choose another.`,
+            'error'
+          );
+          return false;
+        }
         handleFirestoreError(err, myChannel ? OperationType.UPDATE : OperationType.CREATE, `channels/${user.uid}`);
+        return false;
       }
     },
-    [myChannel, notify, profile, tr, user]
+    [lang, myChannel, notify, profile, tr, user]
   );
 
   const updateSettings = useCallback(

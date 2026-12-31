@@ -1431,13 +1431,54 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
       userRec.accountType = userRec.isChannelOwner ? 'channel_owner' : 'user';
       userRec.updatedAt = now;
 
+      const normalizeHandle = (raw: string): string =>
+        sanitizeText(raw || '', 40)
+          .replace(/^@+/, '')
+          .toLowerCase()
+          .replace(/[^a-z0-9_\-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 32);
+      const RESERVED_HANDLES = new Set([
+        'admin', 'api', 'support', 'help', 'privacy', 'terms',
+        'settings', 'studio', 'upload', 'watch', 'shorts', 'live',
+        'search', 'channel', 'channels', 'login', 'signup', 'auth',
+      ]);
+      const checkHandleConflict = (handle: string, excludeUid: string): 'invalid' | 'reserved' | 'taken' | null => {
+        if (!handle || handle.length < 2 || !/^[a-z0-9_-]{2,40}$/.test(handle)) return 'invalid';
+        if (RESERVED_HANDLES.has(handle)) return 'reserved';
+        for (const ch of Object.values(directory.channels)) {
+          if (ch.uid !== excludeUid && normalizeHandle(ch.handle || '') === handle) return 'taken';
+        }
+        for (const appItem of Object.values(channelApps)) {
+          if (
+            appItem.uid !== excludeUid &&
+            (appItem.status === 'pending' || appItem.status === 'approved') &&
+            normalizeHandle(appItem.channelHandle || '') === handle
+          ) {
+            return 'taken';
+          }
+        }
+        return null;
+      };
+
       if (!directory.channels[uid]) {
+        const requestedHandle = normalizeHandle(body.channelHandle || '');
+        if (requestedHandle) {
+          const conflict = checkHandleConflict(requestedHandle, uid);
+          if (conflict === 'reserved') {
+            res.status(409).json({ error: `ইউজারনেম "@${requestedHandle}" সংরক্ষিত (reserved)। অন্য একটি দিন।` });
+            return;
+          }
+          if (conflict === 'taken') {
+            res.status(409).json({ error: `ইউজারনেম "@${requestedHandle}" ইতিমধ্যে অন্য একটি চ্যানেলে ব্যবহৃত হয়েছে।` });
+            return;
+          }
+        }
+        const safeFallback = normalizeHandle(`channel-${uid.slice(0, 6)}`) || `ch-${uid.slice(0, 6).toLowerCase()}`;
         directory.channels[uid] = {
           uid,
           name: sanitizeText(body.channelName || userRec.displayName, 80),
-          handle:
-            sanitizeText(body.channelHandle || '', 40).toLowerCase().replace(/[^a-z0-9_\-]/g, '') ||
-            `channel-${uid.slice(0, 6).toLowerCase()}`,
+          handle: requestedHandle || safeFallback,
           description: sanitizeText(body.channelDescription || '', 500),
           subscribersCount: 0,
           videosCount: 0,
@@ -1458,11 +1499,22 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
           ch.namePendingSync = false;
         }
         if (typeof body.channelHandle === 'string' && body.channelHandle.trim()) {
-          const cleanHandle = sanitizeText(body.channelHandle, 40).toLowerCase().replace(/[^a-z0-9_\-]/g, '');
-          if (cleanHandle) {
-            ch.handle = cleanHandle;
-            ch.namePendingSync = false;
+          const cleanHandle = normalizeHandle(body.channelHandle);
+          if (!cleanHandle || cleanHandle.length < 2) {
+            res.status(400).json({ error: 'ইউজারনেম কমপক্ষে ২ অক্ষরের হতে হবে (ইংরেজি অক্ষর/সংখ্যা)।' });
+            return;
           }
+          const conflict = checkHandleConflict(cleanHandle, uid);
+          if (conflict === 'reserved') {
+            res.status(409).json({ error: `ইউজারনেম "@${cleanHandle}" সংরক্ষিত (reserved)। অন্য একটি দিন।` });
+            return;
+          }
+          if (conflict === 'taken') {
+            res.status(409).json({ error: `ইউজারনেম "@${cleanHandle}" ইতিমধ্যে অন্য একটি চ্যানেলে ব্যবহৃত হয়েছে।` });
+            return;
+          }
+          ch.handle = cleanHandle;
+          ch.namePendingSync = false;
         }
         if (typeof body.channelDescription === 'string') {
           ch.description = sanitizeText(body.channelDescription, 500);
@@ -1690,7 +1742,13 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
         visibility?: 'public' | 'unlisted' | 'private';
         softDeleted?: boolean;
         moderationNote?: string;
+        ownerUid?: string;
+        channelName?: string;
+        channelHandle?: string;
+        channelAvatar?: string;
       };
+      const prevOwnerUid = vid.ownerUid;
+      let ownershipTransferred = false;
       if (typeof body.title === 'string' && body.title.trim()) vid.title = sanitizeText(body.title, 140);
       if (typeof body.description === 'string') vid.description = sanitizeText(body.description, 500);
       if (typeof body.category === 'string' && body.category.trim()) vid.category = sanitizeText(body.category, 40);
@@ -1699,17 +1757,59 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
       }
       if (typeof body.softDeleted === 'boolean') vid.softDeleted = body.softDeleted;
       if (typeof body.moderationNote === 'string') vid.moderationNote = sanitizeText(body.moderationNote, 240);
+      if (typeof body.ownerUid === 'string' && body.ownerUid.trim() && body.ownerUid.trim() !== prevOwnerUid) {
+        if (caller.role !== 'super_admin') {
+          res.status(403).json({ error: 'Only Super Admin can transfer video ownership.' });
+          return;
+        }
+        const nextOwnerUid = body.ownerUid.trim();
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(nextOwnerUid)) {
+          res.status(400).json({ error: 'Invalid target owner UID.' });
+          return;
+        }
+        vid.ownerUid = nextOwnerUid;
+        ownershipTransferred = true;
+      }
+      if (ownershipTransferred || caller.role === 'super_admin') {
+        if (typeof body.channelName === 'string' && body.channelName.trim()) {
+          vid.channelName = sanitizeText(body.channelName, 80);
+        }
+        if (typeof body.channelHandle === 'string') {
+          vid.channelHandle = sanitizeText(body.channelHandle, 40);
+        }
+        if (typeof body.channelAvatar === 'string') {
+          vid.channelAvatar = sanitizeUrlOrEmpty(body.channelAvatar);
+        }
+      }
       vid.updatedAt = new Date().toISOString();
+      if (ownershipTransferred) {
+        if (directory.channels[prevOwnerUid]) {
+          directory.channels[prevOwnerUid].videosCount = Object.values(directory.videos).filter(
+            (v) => v.ownerUid === prevOwnerUid && !v.softDeleted
+          ).length;
+        }
+        if (directory.channels[vid.ownerUid]) {
+          directory.channels[vid.ownerUid].videosCount = Object.values(directory.videos).filter(
+            (v) => v.ownerUid === vid.ownerUid && !v.softDeleted
+          ).length;
+        }
+      }
       saveDirectory();
       appendAudit({
         actorId: caller.id,
         actorRole: caller.role,
         actorLabel: caller.label,
-        action: 'directory_video_updated',
+        action: ownershipTransferred ? 'video_ownership_transferred' : 'directory_video_updated',
         targetType: 'video',
         targetId: videoId,
-        previousValue: '',
-        newValue: JSON.stringify({ title: vid.title, visibility: vid.visibility, softDeleted: vid.softDeleted }),
+        previousValue: ownershipTransferred ? JSON.stringify({ ownerUid: prevOwnerUid }) : '',
+        newValue: JSON.stringify({
+          ownerUid: vid.ownerUid,
+          channelName: vid.channelName,
+          title: vid.title,
+          visibility: vid.visibility,
+          softDeleted: vid.softDeleted,
+        }),
         ip: getClientIp(req),
         status: 'success',
       });
@@ -1984,9 +2084,60 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
 
       if (shouldSyncChannel) {
         const channelName = requestedChannelName || prevCh?.name || displayName;
-        const channelHandle = sanitizeText(body.channelHandle || prevCh?.handle || `user-${callerUser.uid.slice(0, 6)}`, 40)
-          .toLowerCase()
-          .replace(/[^a-z0-9_\-]/g, '') || `user-${callerUser.uid.slice(0, 6).toLowerCase()}`;
+        const normalizeHandleSync = (raw: string): string =>
+          sanitizeText(raw || '', 40)
+            .replace(/^@+/, '')
+            .toLowerCase()
+            .replace(/[^a-z0-9_\-]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 32);
+        const RESERVED_HANDLES_SYNC = new Set([
+          'admin', 'api', 'support', 'help', 'privacy', 'terms',
+          'settings', 'studio', 'upload', 'watch', 'shorts', 'live',
+          'search', 'channel', 'channels', 'login', 'signup', 'auth',
+        ]);
+        const fallbackHandle =
+          normalizeHandleSync(`user-${callerUser.uid.slice(0, 6)}`) ||
+          `u-${callerUser.uid.slice(0, 6).toLowerCase()}`;
+        const rawRequestedHandle = typeof body.channelHandle === 'string' ? normalizeHandleSync(body.channelHandle) : '';
+        const prevHandle = normalizeHandleSync(prevCh?.handle || '');
+        const candidateHandle = rawRequestedHandle || prevHandle || fallbackHandle;
+        const isExplicitHandleChange = Boolean(rawRequestedHandle && rawRequestedHandle !== prevHandle);
+        const handleTakenByOther = (h: string): boolean => {
+          for (const ch of Object.values(directory.channels)) {
+            if (ch.uid !== callerUser.uid && normalizeHandleSync(ch.handle || '') === h) return true;
+          }
+          for (const appItem of Object.values(channelApps)) {
+            if (
+              appItem.uid !== callerUser.uid &&
+              (appItem.status === 'pending' || appItem.status === 'approved') &&
+              normalizeHandleSync(appItem.channelHandle || '') === h
+            ) {
+              return true;
+            }
+          }
+          return false;
+        };
+        if (isExplicitHandleChange) {
+          if (RESERVED_HANDLES_SYNC.has(rawRequestedHandle)) {
+            res.status(409).json({
+              error: `ইউজারনেম "@${rawRequestedHandle}" সংরক্ষিত (reserved)। অন্য একটি ইউজারনেম দিন।`,
+              code: 'handle_reserved',
+            });
+            return;
+          }
+          if (handleTakenByOther(rawRequestedHandle)) {
+            res.status(409).json({
+              error: `ইউজারনেম "@${rawRequestedHandle}" ইতিমধ্যে অন্য একটি চ্যানেলে ব্যবহৃত হয়েছে। অন্য একটি ইউজারনেম দিন।`,
+              code: 'handle_taken',
+            });
+            return;
+          }
+        }
+        const channelHandle =
+          candidateHandle && !handleTakenByOther(candidateHandle) && !RESERVED_HANDLES_SYNC.has(candidateHandle)
+            ? candidateHandle
+            : prevHandle || fallbackHandle;
 
         directory.channels[callerUser.uid] = {
           uid: callerUser.uid,
@@ -2048,6 +2199,55 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
       });
     });
 
+    // ── Public read-only Channel Handle (Username ID) availability check ──
+    app.get('/api/channels/handle-availability', deps.rateLimit(120), (req, res) => {
+      const raw = String(req.query.handle || '');
+      const excludeUid = String(req.query.excludeUid || '').trim();
+      const handle = sanitizeText(raw, 40)
+        .replace(/^@+/, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9_\-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 32);
+      if (!handle || handle.length < 2 || !/^[a-z0-9_-]{2,40}$/.test(handle)) {
+        res.json({ ok: true, handle, available: false, reason: 'invalid' });
+        return;
+      }
+      const RESERVED = new Set([
+        'admin', 'api', 'support', 'help', 'privacy', 'terms',
+        'settings', 'studio', 'upload', 'watch', 'shorts', 'live',
+        'search', 'channel', 'channels', 'login', 'signup', 'auth',
+      ]);
+      if (RESERVED.has(handle)) {
+        res.json({ ok: true, handle, available: false, reason: 'reserved' });
+        return;
+      }
+      const normalize = (v: string) =>
+        sanitizeText(v || '', 40)
+          .replace(/^@+/, '')
+          .toLowerCase()
+          .replace(/[^a-z0-9_\-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 32);
+      for (const ch of Object.values(directory.channels)) {
+        if (ch.uid !== excludeUid && normalize(ch.handle || '') === handle) {
+          res.json({ ok: true, handle, available: false, reason: 'taken' });
+          return;
+        }
+      }
+      for (const appItem of Object.values(channelApps)) {
+        if (
+          appItem.uid !== excludeUid &&
+          (appItem.status === 'pending' || appItem.status === 'approved') &&
+          normalize(appItem.channelHandle || '') === handle
+        ) {
+          res.json({ ok: true, handle, available: false, reason: 'taken' });
+          return;
+        }
+      }
+      res.json({ ok: true, handle, available: true });
+    });
+
     // ── Channel Creation Application (requires verified Gmail + mobile OTP + ID document) ──
     app.get('/api/channel-applications/me', deps.rateLimit(40), async (req, res) => {
       let callerUser: { uid: string; email: string; emailVerified: boolean; isAdmin: boolean };
@@ -2100,8 +2300,11 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
 
       const channelName = sanitizeText(body.channelName || '', 80);
       const channelHandle = sanitizeText(body.channelHandle || '', 40)
+        .replace(/^@+/, '')
         .toLowerCase()
-        .replace(/[^a-z0-9_\-]/g, '');
+        .replace(/[^a-z0-9_\-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 32);
       const channelDescription = sanitizeText(body.channelDescription || '', 500);
       const legalName = sanitizeText(body.legalName || '', 100);
       const docType: ChannelApplicationRecord['docType'] =
@@ -2117,7 +2320,37 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
         return;
       }
       if (!channelHandle || channelHandle.length < 2) {
-        res.status(400).json({ error: 'সঠিক চ্যানেল হ্যান্ডেল লিখুন (ইংরেজি অক্ষর/সংখ্যা)।' });
+        res.status(400).json({ error: 'সঠিক চ্যানেল ইউজারনেম লিখুন (ইংরেজি অক্ষর/সংখ্যা)।' });
+        return;
+      }
+      const RESERVED_APP_HANDLES = new Set([
+        'admin', 'api', 'support', 'help', 'privacy', 'terms',
+        'settings', 'studio', 'upload', 'watch', 'shorts', 'live',
+        'search', 'channel', 'channels', 'login', 'signup', 'auth',
+      ]);
+      if (RESERVED_APP_HANDLES.has(channelHandle)) {
+        res.status(409).json({ error: `ইউজারনেম "@${channelHandle}" সংরক্ষিত (reserved)। অন্য একটি ইউজারনেম দিন।` });
+        return;
+      }
+      const normAppHandle = (v: string) =>
+        sanitizeText(v || '', 40)
+          .replace(/^@+/, '')
+          .toLowerCase()
+          .replace(/[^a-z0-9_\-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 32);
+      const isDuplicateAppHandle =
+        Object.values(directory.channels).some(
+          (ch) => ch.uid !== callerUser.uid && normAppHandle(ch.handle || '') === channelHandle
+        ) ||
+        Object.values(channelApps).some(
+          (a) =>
+            a.uid !== callerUser.uid &&
+            (a.status === 'pending' || a.status === 'approved') &&
+            normAppHandle(a.channelHandle || '') === channelHandle
+        );
+      if (isDuplicateAppHandle) {
+        res.status(409).json({ error: `ইউজারনেম "@${channelHandle}" ইতিমধ্যে অন্য একটি চ্যানেলে ব্যবহৃত হয়েছে। অন্য একটি ইউজারনেম দিন।` });
         return;
       }
       if (legalName.length < 2) {

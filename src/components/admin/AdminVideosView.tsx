@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { collection, deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { ArchiveRestore, Database, Eye, Globe, Link2, Loader2, MapPin, Pencil, Play, Plus, Power, Search, Smartphone, Sparkles, Trash2, EyeOff } from 'lucide-react';
+import { ArchiveRestore, ArrowRightLeft, Database, Eye, Globe, Link2, Loader2, MapPin, Pencil, Play, Plus, Power, Search, Smartphone, Sparkles, Trash2, EyeOff } from 'lucide-react';
 import { db } from '../../lib/firebase';
 import { formatBytes, formatDuration } from '../../lib/format';
 import { deleteStoredFile } from '../../lib/storage';
-import { adminApi, exportToCsv } from '../../lib/adminApi';
+import { adminApi, exportToCsv, syncVideoToDirectory } from '../../lib/adminApi';
 import {
   extractYouTubeId,
   fetchYouTubeApiStatus,
@@ -15,7 +15,7 @@ import {
   isYouTubeEmbedVideo,
 } from '../../lib/youtube';
 import { STARTER_YOUTUBE_EMBEDS } from '../../lib/youtubeStarterPack';
-import type { ReportItem, VideoCategory, VideoRecord, VideoVisibility } from '../../types/media';
+import type { Channel, ReportItem, UserProfile, VideoCategory, VideoRecord, VideoVisibility } from '../../types/media';
 import {
   type AdminCommonProps,
   AdminModal,
@@ -45,6 +45,8 @@ const CATEGORIES: VideoCategory[] = [
 interface Props extends AdminCommonProps {
   videos: VideoRecord[];
   reports: ReportItem[];
+  users?: UserProfile[];
+  channels?: Channel[];
   onRefresh: () => void;
   youtubeEmbedsEnabled?: boolean;
   onToggleYoutubeEmbeds?: (next: boolean) => void;
@@ -65,6 +67,8 @@ export const AdminVideosView: React.FC<Props> = ({
   notify,
   videos,
   reports,
+  users = [],
+  channels = [],
   onRefresh,
   onAuditLogged,
   youtubeEmbedsEnabled = false,
@@ -109,6 +113,14 @@ export const AdminVideosView: React.FC<Props> = ({
   const [legacyBusy, setLegacyBusy] = useState(false);
   const [removeAllEmbedsOpen, setRemoveAllEmbedsOpen] = useState(false);
   const [ytApiConfigured, setYtApiConfigured] = useState<boolean | null>(null);
+
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [transferIds, setTransferIds] = useState<string[]>([]);
+  const [transferTargetUid, setTransferTargetUid] = useState('');
+  const [transferChannelName, setTransferChannelName] = useState('');
+  const [transferChannelHandle, setTransferChannelHandle] = useState('');
+  const [transferChannelAvatar, setTransferChannelAvatar] = useState('');
+  const [transferBusy, setTransferBusy] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -188,6 +200,223 @@ export const AdminVideosView: React.FC<Props> = ({
     () => filtered.slice((page - 1) * pageSize, page * pageSize),
     [filtered, page]
   );
+
+  const nativeVideos = useMemo(
+    () => videos.filter((v) => !isYouTubeEmbedVideo(v) && !v.softDeleted),
+    [videos]
+  );
+
+  const transferCandidates = useMemo(() => {
+    const byUid = new Map<
+      string,
+      {
+        uid: string;
+        label: string;
+        channelName: string;
+        channelHandle: string;
+        channelAvatar: string;
+        hint: string;
+      }
+    >();
+    for (const ch of channels) {
+      if (!ch.uid) continue;
+      byUid.set(ch.uid, {
+        uid: ch.uid,
+        label: `${ch.name} (@${ch.handle || 'channel'})`,
+        channelName: ch.name || 'Creator',
+        channelHandle: ch.handle || '',
+        channelAvatar: ch.avatarUrl || '',
+        hint: ch.uid,
+      });
+    }
+    for (const u of users) {
+      if (!u.uid) continue;
+      const existing = byUid.get(u.uid);
+      const contact = u.fullEmail || u.emailMasked || u.fullPhone || u.maskedPhone || '';
+      if (existing) {
+        if (contact) existing.label = `${existing.channelName} · ${contact}`;
+        if (!existing.channelAvatar && u.photoURL) existing.channelAvatar = u.photoURL;
+      } else {
+        byUid.set(u.uid, {
+          uid: u.uid,
+          label: `${u.displayName || 'User'}${contact ? ` · ${contact}` : ''}`,
+          channelName: u.displayName || 'Creator',
+          channelHandle: '',
+          channelAvatar: u.photoURL || '',
+          hint: u.uid,
+        });
+      }
+    }
+    return Array.from(byUid.values());
+  }, [channels, users]);
+
+  const applyTargetCandidate = (uid: string) => {
+    setTransferTargetUid(uid);
+    const found = transferCandidates.find((c) => c.uid === uid);
+    if (found) {
+      setTransferChannelName((prev) => found.channelName || prev);
+      setTransferChannelHandle(found.channelHandle || '');
+      setTransferChannelAvatar(found.channelAvatar || '');
+    }
+  };
+
+  const openTransferModal = (singleVideo?: VideoRecord) => {
+    if (!canEdit || !isFirebaseAdmin) return;
+    if (singleVideo) {
+      setTransferIds([singleVideo.videoId]);
+    } else {
+      const ownedByCurrent = currentUserUid
+        ? nativeVideos.filter((v) => v.ownerUid === currentUserUid)
+        : [];
+      const defaults = ownedByCurrent.length > 0 ? ownedByCurrent : nativeVideos;
+      setTransferIds(defaults.map((v) => v.videoId));
+    }
+    if (!transferTargetUid) {
+      const otherCandidate = transferCandidates.find((c) => c.uid !== currentUserUid);
+      if (otherCandidate) {
+        setTransferTargetUid(otherCandidate.uid);
+        setTransferChannelName(otherCandidate.channelName);
+        setTransferChannelHandle(otherCandidate.channelHandle);
+        setTransferChannelAvatar(otherCandidate.channelAvatar);
+      }
+    }
+    setTransferOpen(true);
+  };
+
+  const toggleTransferId = (videoId: string) => {
+    setTransferIds((prev) =>
+      prev.includes(videoId) ? prev.filter((id) => id !== videoId) : [...prev, videoId]
+    );
+  };
+
+  const handleConfirmTransfer = async () => {
+    if (!canEdit || !isFirebaseAdmin) return;
+    const targetUid = transferTargetUid.trim();
+    const targetName = transferChannelName.trim().slice(0, 80);
+    const targetHandle = transferChannelHandle.trim().replace(/^@+/, '').slice(0, 40);
+    const targetAvatar = transferChannelAvatar.trim().slice(0, 500);
+
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid)) {
+      notify(
+        lang === 'bn'
+          ? 'সঠিক টার্গেট চ্যানেল UID দিন বা তালিকা থেকে বেছে নিন।'
+          : 'Please select a valid target owner or enter a valid UID.',
+        'error'
+      );
+      return;
+    }
+    if (!targetName) {
+      notify(
+        lang === 'bn' ? 'চ্যানেলের নাম লিখুন।' : 'Please enter the target channel name.',
+        'error'
+      );
+      return;
+    }
+    if (targetAvatar && !/^(\/api\/media\/|https?:\/\/|\/src\/assets\/)/.test(targetAvatar)) {
+      notify(
+        lang === 'bn'
+          ? 'সঠিক Avatar URL দিন অথবা ঘরটি ফাঁকা রাখুন।'
+          : 'Avatar URL must start with https:// or /api/media/, or leave it blank.',
+        'error'
+      );
+      return;
+    }
+
+    const targets = videos.filter((v) => transferIds.includes(v.videoId));
+    if (targets.length === 0) {
+      notify(
+        lang === 'bn' ? 'অন্তত একটি ভিডিও নির্বাচন করুন।' : 'Select at least one video to transfer.',
+        'error'
+      );
+      return;
+    }
+
+    setTransferBusy(true);
+    let moved = 0;
+    let failed = 0;
+    try {
+      for (const v of targets) {
+        const updatePayload: Record<string, any> = {
+          ownerUid: targetUid,
+          channelName: targetName,
+          updatedAt: serverTimestamp(),
+        };
+        if (targetHandle || v.channelHandle !== undefined) {
+          updatePayload.channelHandle = targetHandle;
+        }
+        if (targetAvatar || v.channelAvatar !== undefined) {
+          updatePayload.channelAvatar = targetAvatar;
+        }
+        try {
+          await updateDoc(doc(db, 'videos', v.videoId), updatePayload);
+          moved += 1;
+          try {
+            await adminApi(`/api/admin/directory/videos/${encodeURIComponent(v.videoId)}`, {
+              method: 'PATCH',
+              token: adminToken,
+              body: {
+                ownerUid: targetUid,
+                channelName: targetName,
+                channelHandle: targetHandle,
+                channelAvatar: targetAvatar,
+              },
+            });
+          } catch {
+            void syncVideoToDirectory({
+              videoId: v.videoId,
+              ownerUid: targetUid,
+              channelName: targetName,
+              channelHandle: targetHandle,
+              channelAvatar: targetAvatar,
+              title: v.title,
+              category: v.category,
+              visibility: v.visibility,
+              publishAction: 'updated',
+            });
+          }
+        } catch (err) {
+          console.error('Ownership transfer failed:', v.videoId, err);
+          failed += 1;
+        }
+      }
+
+      if (moved > 0) {
+        await logClientAudit({
+          adminToken,
+          isFirebaseAdmin,
+          actorUid,
+          actorRole,
+          actorLabel,
+          action: 'video.ownership_transfer',
+          targetType: 'video',
+          targetId: targets.length === 1 ? targets[0].videoId : `bulk_${moved}`,
+          previousValue: Array.from(new Set(targets.map((v) => v.ownerUid))).join(','),
+          newValue: `${targetName} (${targetUid}) · ${moved} video(s)`,
+        });
+      }
+
+      if (failed === 0) {
+        notify(
+          lang === 'bn'
+            ? `${moved}টি ভিডিও সফলভাবে "${targetName}" চ্যানেলে ট্রান্সফার করা হয়েছে।`
+            : `Transferred ${moved} video(s) to "${targetName}".`,
+          'success'
+        );
+        setTransferOpen(false);
+      } else {
+        notify(
+          lang === 'bn'
+            ? `${moved}টি ভিডিও ট্রান্সফার হয়েছে, ${failed}টি ব্যর্থ হয়েছে।`
+            : `Transferred ${moved} video(s), ${failed} failed.`,
+          moved > 0 ? 'info' : 'error'
+        );
+      }
+      onRefresh();
+      onAuditLogged?.();
+    } finally {
+      setTransferBusy(false);
+    }
+  };
 
   const openEdit = (v: VideoRecord) => {
     setEditing(v);
@@ -973,6 +1202,17 @@ export const AdminVideosView: React.FC<Props> = ({
                     : 'Restore Old Data'}
               </button>
             )}
+            {canEdit && isFirebaseAdmin && videos.length > 0 && (
+              <button
+                type="button"
+                onClick={() => openTransferModal()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 cursor-pointer"
+                title={lang === 'bn' ? 'এক ক্লিকে ভিডিওর মালিকানা অন্য চ্যানেলে নিন' : 'Transfer video ownership to another channel'}
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5" />
+                {lang === 'bn' ? 'মালিকানা ট্রান্সফার' : 'Transfer Ownership'}
+              </button>
+            )}
             {canEdit && (
               <button
                 type="button"
@@ -1210,6 +1450,16 @@ export const AdminVideosView: React.FC<Props> = ({
                             >
                               {v.visibility === 'public' ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                             </button>
+                            {isFirebaseAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => openTransferModal(v)}
+                                title={lang === 'bn' ? 'মালিকানা ট্রান্সফার' : 'Transfer ownership'}
+                                className="p-1.5 rounded-lg hover:bg-indigo-100 dark:hover:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400"
+                              >
+                                <ArrowRightLeft className="w-4 h-4" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => openEdit(v)}
@@ -1690,6 +1940,186 @@ export const AdminVideosView: React.FC<Props> = ({
         onCancel={() => setRemoveAllEmbedsOpen(false)}
         onConfirm={() => void handleRemoveAllEmbeds()}
       />
+
+      <AdminModal
+        open={transferOpen}
+        title={lang === 'bn' ? 'ভিডিও মালিকানা ট্রান্সফার' : 'Transfer Video Ownership'}
+        subtitle={
+          lang === 'bn'
+            ? `${transferIds.length}টি ভিডিও নির্বাচিত`
+            : `${transferIds.length} video(s) selected`
+        }
+        maxWidthClass="max-w-xl"
+        onClose={() => {
+          if (!transferBusy) setTransferOpen(false);
+        }}
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-neutral-500">
+            {lang === 'bn'
+              ? 'শুধুমাত্র সুপার অ্যাডমিন ভিডিওর মালিকানা (ownerUid) ও চ্যানেলের নাম পরিবর্তন করতে পারবেন। ভিডিওর ফাইল, লিংক ও তৈরির তারিখ অপরিবর্তিত থাকবে।'
+              : 'Only Super Admin can reassign video ownership. Video files, URLs, and creation timestamps stay locked.'}
+          </p>
+
+          {transferCandidates.length > 0 && (
+            <div>
+              <label className="block text-xs font-medium text-neutral-500 mb-1">
+                {lang === 'bn' ? 'কোন চ্যানেল বা অ্যাকাউন্টে যাবে?' : 'Select Target Channel / Account'}
+              </label>
+              <select
+                value={transferCandidates.some((c) => c.uid === transferTargetUid) ? transferTargetUid : ''}
+                onChange={(e) => {
+                  if (e.target.value) applyTargetCandidate(e.target.value);
+                }}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-[#141414]"
+              >
+                <option value="">
+                  {lang === 'bn' ? '-- তালিকা থেকে বেছে নিন --' : '-- Choose from list --'}
+                </option>
+                {transferCandidates.map((c) => (
+                  <option key={c.uid} value={c.uid}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-neutral-500 mb-1">
+                {lang === 'bn' ? 'টার্গেট UID' : 'Target Owner UID'}
+              </label>
+              <input
+                type="text"
+                value={transferTargetUid}
+                onChange={(e) => setTransferTargetUid(e.target.value)}
+                placeholder="Firebase User UID"
+                className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-neutral-300 dark:border-neutral-700 bg-transparent"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-neutral-500 mb-1">
+                {lang === 'bn' ? 'চ্যানেলের নাম' : 'Channel Name'}
+              </label>
+              <input
+                type="text"
+                value={transferChannelName}
+                onChange={(e) => setTransferChannelName(e.target.value)}
+                placeholder="TWING NEWS"
+                maxLength={80}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-neutral-300 dark:border-neutral-700 bg-transparent"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-neutral-500 mb-1">
+                {lang === 'bn' ? 'হ্যান্ডেল (ঐচ্ছিক)' : 'Channel Handle (Optional)'}
+              </label>
+              <input
+                type="text"
+                value={transferChannelHandle}
+                onChange={(e) => setTransferChannelHandle(e.target.value)}
+                placeholder="twingnews"
+                maxLength={40}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-neutral-300 dark:border-neutral-700 bg-transparent"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-neutral-500 mb-1">
+                {lang === 'bn' ? 'অ্যাভাটার URL (ঐচ্ছিক)' : 'Channel Avatar URL (Optional)'}
+              </label>
+              <input
+                type="text"
+                value={transferChannelAvatar}
+                onChange={(e) => setTransferChannelAvatar(e.target.value)}
+                placeholder="https://..."
+                maxLength={500}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-neutral-300 dark:border-neutral-700 bg-transparent"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-medium text-neutral-500">
+                {lang === 'bn' ? 'যে ভিডিওগুলো ট্রান্সফার হবে' : 'Videos to Transfer'}
+              </label>
+              <div className="flex items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setTransferIds(nativeVideos.map((v) => v.videoId))}
+                  className="text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                >
+                  {lang === 'bn' ? 'সব নিজস্ব ভিডিও' : 'Select All Native'}
+                </button>
+                <span className="text-neutral-300 dark:text-neutral-700">|</span>
+                <button
+                  type="button"
+                  onClick={() => setTransferIds([])}
+                  className="text-neutral-500 hover:underline cursor-pointer"
+                >
+                  {lang === 'bn' ? 'ক্লিয়ার' : 'Clear'}
+                </button>
+              </div>
+            </div>
+            <div className="max-h-52 overflow-y-auto rounded-lg border border-neutral-200 dark:border-neutral-800 divide-y divide-neutral-200 dark:divide-neutral-800">
+              {videos.filter((v) => !v.softDeleted).map((v) => {
+                const checked = transferIds.includes(v.videoId);
+                return (
+                  <label
+                    key={v.videoId}
+                    className="flex items-center gap-2.5 px-3 py-2 text-xs hover:bg-neutral-50 dark:hover:bg-neutral-900/50 cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleTransferId(v.videoId)}
+                      className="rounded border-neutral-300 dark:border-neutral-700"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-medium truncate text-neutral-900 dark:text-neutral-100">
+                        {v.title}
+                      </div>
+                      <div className="text-[11px] font-mono text-neutral-500 truncate">
+                        {v.channelName} · {v.ownerUid}
+                      </div>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              disabled={transferBusy}
+              onClick={() => setTransferOpen(false)}
+              className="px-3 py-2 text-sm rounded-lg border border-neutral-300 dark:border-neutral-700 cursor-pointer disabled:opacity-50"
+            >
+              {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+            </button>
+            <button
+              type="button"
+              disabled={transferBusy || transferIds.length === 0 || !transferTargetUid.trim()}
+              onClick={() => void handleConfirmTransfer()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 cursor-pointer"
+            >
+              {transferBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ArrowRightLeft className="w-4 h-4" />}
+              {lang === 'bn'
+                ? transferBusy
+                  ? 'ট্রান্সফার হচ্ছে...'
+                  : `ট্রান্সফার করুন (${transferIds.length})`
+                : transferBusy
+                  ? 'Transferring…'
+                  : `Transfer (${transferIds.length})`}
+            </button>
+          </div>
+        </div>
+      </AdminModal>
     </div>
   );
 };

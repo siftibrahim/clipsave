@@ -1,0 +1,34 @@
+{
+  "users": {
+    "lGQuwazhEqWeVzN7ZK9jDVBujKx1": {
+      "uid": "lGQuwazhEqWeVzN7ZK9jDVBujKx1",
+      "displayName": "MD. IBRAHIM",
+      "photoURL": "https://lh3.googleusercontent.com/a/ACg8ocJHSU7ih1kH9lwIbcq4VCo-rU81U857rZAytYiMkCjc-AkMkhc=s96-c",
+      "emailMasked": "tw***@gmail.com",
+      "fullEmail": "twinginfobd@gmail.com",
+      "maskedPhone": "88013****890",
+      "fullPhone": "8801355358890",
+      "phoneVerified": true,
+      "emailVerified": true,
+      "adminVerified": false,
+      "isChannelOwner": true,
+      "accountType": "channel_owner",
+      "role": "user",
+      "language": "en",
+      "theme": "light",
+      "suspended": false,
+      "banned": false,
+      "banReason": "",
+      "commentsDisabled": false,
+      "shortsDisabled": false,
+      "liveDisabled": false,
+      "namePendingSync": false,
+      "lastIp": "169.254.169.126",
+      "lastOriginAt": "2026-12-31T12:12:20.181Z",
+      "createdAt": "2026-12-31T12:12:20.181Z",
+      "updatedAt": "2026-12-31T12:36:48.706Z"
+    }
+  },
+  "channels": {},
+  "videos": {}
+}

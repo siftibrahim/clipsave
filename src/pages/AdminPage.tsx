@@ -1093,6 +1093,8 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
               {...commonProps}
               videos={mergedVideos}
               reports={reports}
+              users={mergedUsers}
+              channels={mergedChannels}
               youtubeEmbedsEnabled={settings.youtubeEmbedsEnabled === true}
               onToggleYoutubeEmbeds={(next) => {
                 void updateSettings({ youtubeEmbedsEnabled: next });

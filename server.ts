@@ -1337,6 +1337,38 @@ async function startServer() {
     res.json(buildStorageStats());
   });
 
+  // Securely migrate verified phone ownership from a legacy Firebase UID when the user
+  // proves ownership of the EXACT same email address (user.emailVerified === true).
+  const migrateVerifiedPhoneIfSameVerifiedEmail = (user: VerifiedUser): VerifiedPhoneRecord | undefined => {
+    if (verifiedPhones[user.uid]) return verifiedPhones[user.uid];
+    if (!user.emailVerified || !user.email) return undefined;
+    const cleanEmail = user.email.trim().toLowerCase();
+    const legacy = findAccountByEmail(cleanEmail);
+    if (!legacy || legacy.uid === user.uid || !legacy.email) return undefined;
+    if (legacy.email.trim().toLowerCase() !== cleanEmail) return undefined;
+    if (legacy.verified === false) return undefined;
+
+    const migrated: VerifiedPhoneRecord = {
+      ...legacy,
+      uid: user.uid,
+      email: cleanEmail,
+      emailHash: hashEmailStable(cleanEmail),
+    };
+    verifiedPhones[user.uid] = migrated;
+    delete verifiedPhones[legacy.uid];
+    saveVerifiedPhonesAtomic();
+    adminSub.upsertDirectoryFromPhone({
+      uid: user.uid,
+      phone: migrated.phone,
+      maskedPhone: migrated.maskedPhone,
+      email: cleanEmail,
+      verified: true,
+      verifiedAt: migrated.verifiedAt,
+      emailVerified: true,
+    });
+    return migrated;
+  };
+
   // Check current authenticated user's verified mobile number status
   app.get('/api/auth/phone-status', rateLimit(60), async (req, res) => {
     let user: VerifiedUser;
@@ -1346,7 +1378,7 @@ async function startServer() {
       res.status(401).json({ error: err instanceof Error ? err.message : 'Unauthorized' });
       return;
     }
-    const rec = verifiedPhones[user.uid];
+    const rec = migrateVerifiedPhoneIfSameVerifiedEmail(user) || verifiedPhones[user.uid];
     const isVerified = Boolean(rec && rec.verified !== false);
     res.json({
       phoneVerified: isVerified,
@@ -1404,7 +1436,7 @@ async function startServer() {
       return;
     }
 
-    const currentUserRec = verifiedPhones[user.uid];
+    const currentUserRec = migrateVerifiedPhoneIfSameVerifiedEmail(user) || verifiedPhones[user.uid];
     if (currentUserRec?.verified && currentUserRec.phone && currentUserRec.phone !== normalizedPhone) {
       res.status(409).json({ error: 'This account already has a verified mobile number linked.' });
       return;
@@ -1898,6 +1930,7 @@ async function startServer() {
     } else {
       try {
         const user = await verifyFirebaseIdToken(req.headers.authorization);
+        migrateVerifiedPhoneIfSameVerifiedEmail(user);
         uid = user.uid;
         email = user.email;
       } catch (err) {
@@ -2077,6 +2110,7 @@ async function startServer() {
     let emailVerifiedNow = false;
     try {
       const u = await verifyFirebaseIdToken(req.headers.authorization);
+      migrateVerifiedPhoneIfSameVerifiedEmail(u);
       if (!userEmail) userEmail = u.email;
       emailVerifiedNow = u.emailVerified;
     } catch {

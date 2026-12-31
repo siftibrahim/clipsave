@@ -119,6 +119,10 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
   const [editing, setEditing] = useState(false);
   const [editName, setEditName] = useState('');
   const [editHandle, setEditHandle] = useState('');
+  const [handleCheck, setHandleCheck] = useState<{
+    status: 'idle' | 'checking' | 'available' | 'taken' | 'reserved' | 'invalid';
+    normalized: string;
+  }>({ status: 'idle', normalized: '' });
   const [editBio, setEditBio] = useState('');
   const [editCategory, setEditCategory] = useState<VideoCategory | ''>('');
   const [creatingChannel, setCreatingChannel] = useState(false);
@@ -433,16 +437,103 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
   const chLive = useMemo(() => liveStreams.filter((s) => s.ownerUid === channelUid), [channelUid, liveStreams]);
   const chPlaylists = useMemo(() => playlists.filter((p) => p.ownerUid === channelUid), [channelUid, playlists]);
 
+  const normalizeEditHandle = (raw: string) =>
+    raw
+      .trim()
+      .replace(/^@+/, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9_\-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 32);
+
+  useEffect(() => {
+    const isApplyView = !channel && isOwner;
+    if (!user || (!editing && !isApplyView)) {
+      setHandleCheck({ status: 'idle', normalized: '' });
+      return;
+    }
+    const normalized = normalizeEditHandle(editHandle);
+    const currentOwned = channel?.handle ? normalizeEditHandle(channel.handle) : '';
+    if (!editHandle.trim()) {
+      setHandleCheck({ status: 'idle', normalized: '' });
+      return;
+    }
+    if (normalized.length < 2) {
+      setHandleCheck({ status: 'invalid', normalized });
+      return;
+    }
+    if (currentOwned && normalized === currentOwned) {
+      setHandleCheck({ status: 'available', normalized });
+      return;
+    }
+    let cancelled = false;
+    setHandleCheck({ status: 'checking', normalized });
+    const timer = window.setTimeout(async () => {
+      try {
+        const [apiRes, lockSnap] = await Promise.all([
+          fetch(
+            `/api/channels/handle-availability?handle=${encodeURIComponent(normalized)}&excludeUid=${encodeURIComponent(user.uid)}`
+          )
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null),
+          getDoc(doc(db, 'channelHandles', normalized)).catch(() => null),
+        ]);
+        if (cancelled) return;
+        if (lockSnap?.exists()) {
+          const ownerId = String((lockSnap.data() as { uid?: string }).uid || '');
+          if (ownerId && ownerId !== user.uid) {
+            setHandleCheck({ status: 'taken', normalized });
+            return;
+          }
+        }
+        if (apiRes && apiRes.available === false) {
+          setHandleCheck({
+            status: apiRes.reason === 'reserved' ? 'reserved' : apiRes.reason === 'invalid' ? 'invalid' : 'taken',
+            normalized,
+          });
+          return;
+        }
+        setHandleCheck({ status: 'available', normalized });
+      } catch {
+        if (!cancelled) setHandleCheck({ status: 'idle', normalized });
+      }
+    }, 320);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [channel, editHandle, editing, isOwner, user]);
+
   const handleSaveChannel = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = editName.trim();
-    const cleanHandle = editHandle.trim();
-    await updateMyChannel({
+    const cleanHandle = normalizeEditHandle(editHandle);
+    if (cleanHandle.length < 2) {
+      notify(
+        lang === 'bn'
+          ? 'ইউজারনেম কমপক্ষে ২ অক্ষরের হতে হবে (ইংরেজি অক্ষর, সংখ্যা, - বা _)।'
+          : 'Username must be at least 2 characters (letters, numbers, - or _).',
+        'error'
+      );
+      return;
+    }
+    if (handleCheck.status === 'taken' || handleCheck.status === 'reserved') {
+      notify(
+        lang === 'bn'
+          ? `ইউজারনেম "@${cleanHandle}" ব্যবহারযোগ্য নয়। অন্য একটি ইউজারনেম দিন।`
+          : `Username "@${cleanHandle}" is not available. Please choose another.`,
+        'error'
+      );
+      return;
+    }
+    const ok = await updateMyChannel({
       name: cleanName,
       handle: cleanHandle,
       description: editBio,
       category: editCategory || undefined,
     });
+    if (!ok) return;
+    setEditHandle(cleanHandle);
     setChannel((prev) =>
       prev
         ? {
@@ -886,14 +977,40 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
                 </div>
                 <div className="space-y-1">
                   <label className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
-                    {lang === 'bn' ? 'চ্যানেল হ্যান্ডেল *' : 'Channel Handle *'}
+                    {lang === 'bn' ? 'ইউজারনেম / হ্যান্ডেল (ইউনিক আইডি) *' : 'Username / Handle (Unique ID) *'}
                   </label>
-                  <input
-                    value={editHandle}
-                    onChange={(e) => setEditHandle(e.target.value)}
-                    placeholder="my_channel"
-                    className="w-full h-10 px-3 rounded-xl bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm outline-none focus:ring-2 focus:ring-rose-500"
-                  />
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-neutral-400 font-semibold">@</span>
+                    <input
+                      value={editHandle}
+                      onChange={(e) => setEditHandle(e.target.value.replace(/\s+/g, '-'))}
+                      placeholder="my_channel"
+                      className="w-full h-10 pl-7 pr-3 rounded-xl bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm outline-none focus:ring-2 focus:ring-rose-500"
+                    />
+                  </div>
+                  {handleCheck.status === 'checking' && (
+                    <p className="text-[11px] text-neutral-500">{lang === 'bn' ? 'চেক করা হচ্ছে...' : 'Checking availability...'}</p>
+                  )}
+                  {handleCheck.status === 'available' && (
+                    <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                      {lang === 'bn' ? `✓ @${handleCheck.normalized} ব্যবহারযোগ্য` : `✓ @${handleCheck.normalized} is available`}
+                    </p>
+                  )}
+                  {handleCheck.status === 'taken' && (
+                    <p className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
+                      {lang === 'bn' ? `✕ @${handleCheck.normalized} আগেই অন্য চ্যানেলে ব্যবহৃত` : `✕ @${handleCheck.normalized} is already taken`}
+                    </p>
+                  )}
+                  {handleCheck.status === 'reserved' && (
+                    <p className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
+                      {lang === 'bn' ? `✕ @${handleCheck.normalized} সংরক্ষিত নাম` : `✕ @${handleCheck.normalized} is reserved`}
+                    </p>
+                  )}
+                  {handleCheck.status === 'invalid' && (
+                    <p className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
+                      {lang === 'bn' ? 'কমপক্ষে ২টি ইংরেজি অক্ষর/সংখ্যা দিন' : 'Use at least 2 letters/numbers'}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -1431,8 +1548,55 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
         {/* Inline Channel Editor */}
         {editing && isOwner && (
           <form onSubmit={handleSaveChannel} className="mt-4 p-4 sm:p-5 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#141414] space-y-3 max-w-xl">
-            <input value={editName} onChange={(e) => setEditName(e.target.value)} required placeholder={tr('channelName')} className="w-full h-10 px-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm outline-none focus:ring-2 focus:ring-rose-500" />
-            <input value={editHandle} onChange={(e) => setEditHandle(e.target.value)} required placeholder={tr('channelHandle')} className="w-full h-10 px-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm outline-none focus:ring-2 focus:ring-rose-500" />
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
+                {lang === 'bn' ? 'চ্যানেলের নাম' : 'Channel Name'}
+              </label>
+              <input value={editName} onChange={(e) => setEditName(e.target.value)} required placeholder={tr('channelName')} className="w-full h-10 px-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm outline-none focus:ring-2 focus:ring-rose-500" />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
+                {lang === 'bn' ? 'ইউজারনেম / হ্যান্ডেল (ইউনিক আইডি)' : 'Username / Handle (Unique ID)'}
+              </label>
+              <div className="relative">
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-neutral-400 font-semibold">@</span>
+                <input
+                  value={editHandle}
+                  onChange={(e) => setEditHandle(e.target.value.replace(/\s+/g, '-'))}
+                  required
+                  placeholder={tr('channelHandle')}
+                  className="w-full h-10 pl-7 pr-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm font-medium outline-none focus:ring-2 focus:ring-rose-500"
+                />
+              </div>
+              {handleCheck.status === 'checking' && (
+                <p className="text-[11px] text-neutral-500">{lang === 'bn' ? 'চেক করা হচ্ছে...' : 'Checking availability...'}</p>
+              )}
+              {handleCheck.status === 'available' && (
+                <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                  {lang === 'bn' ? `✓ @${handleCheck.normalized} আপনার ইউনিক চ্যানেল আইডি হিসেবে ব্যবহারযোগ্য` : `✓ @${handleCheck.normalized} is available as your unique channel ID`}
+                </p>
+              )}
+              {handleCheck.status === 'taken' && (
+                <p className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
+                  {lang === 'bn' ? `✕ @${handleCheck.normalized} আগেই অন্য একটি চ্যানেলে ব্যবহৃত হয়েছে` : `✕ @${handleCheck.normalized} is already taken by another channel`}
+                </p>
+              )}
+              {handleCheck.status === 'reserved' && (
+                <p className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
+                  {lang === 'bn' ? `✕ @${handleCheck.normalized} সংরক্ষিত নাম, অন্য একটি দিন` : `✕ @${handleCheck.normalized} is reserved, choose another`}
+                </p>
+              )}
+              {handleCheck.status === 'invalid' && (
+                <p className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
+                  {lang === 'bn' ? 'কমপক্ষে ২টি ইংরেজি অক্ষর, সংখ্যা, - বা _ দিন' : 'Use at least 2 letters, numbers, - or _'}
+                </p>
+              )}
+              <p className="text-[11px] text-neutral-500">
+                {lang === 'bn'
+                  ? 'এই ইউজারনেমটি একটি চ্যানেলের ইউনিক আইডি — অন্য কোনো চ্যানেল একই ইউজারনেম নিতে পারবে না।'
+                  : 'This username works as your unique channel ID — no other channel can claim it.'}
+              </p>
+            </div>
             <textarea value={editBio} onChange={(e) => setEditBio(e.target.value)} rows={3} placeholder={tr('channelBio')} className="w-full p-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-sm resize-none outline-none focus:ring-2 focus:ring-rose-500" />
             <select
               value={editCategory}
@@ -1461,7 +1625,13 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
               </button>
               <div className="flex items-center gap-2">
                 <button type="button" onClick={() => setEditing(false)} className="h-9 px-3 text-sm cursor-pointer">{tr('cancel')}</button>
-                <button type="submit" className="h-9 px-4 rounded-xl bg-rose-600 text-white text-sm font-semibold cursor-pointer">{tr('saveChanges')}</button>
+                <button
+                  type="submit"
+                  disabled={handleCheck.status === 'checking' || handleCheck.status === 'taken' || handleCheck.status === 'reserved' || handleCheck.status === 'invalid'}
+                  className="h-9 px-4 rounded-xl bg-rose-600 text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {tr('saveChanges')}
+                </button>
               </div>
             </div>
           </form>

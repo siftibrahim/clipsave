@@ -1223,7 +1223,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
   const bioText = channel.description?.trim() || (lang === 'bn' ? `${channel.name}-এ স্বাগতম!` : `Welcome to ${channel.name}!`);
 
   return (
-    <div className="max-w-[1280px] mx-auto pb-8 bg-white dark:bg-[#0F0F0F] md:px-4">
+    <div className="w-full max-w-[1280px] mx-auto pb-8 bg-white dark:bg-[#0F0F0F] md:px-4 overflow-x-clip">
       {/* Native-Style Channel Top Bar (<-  Bell  Search  More) — mobile only, desktop uses AppShell YouTube header */}
       <div className="sticky top-0 z-30 h-14 px-2 sm:px-4 bg-white/95 dark:bg-[#0F0F0F]/95 backdrop-blur-sm flex md:hidden items-center justify-between gap-2">
         {mobileSearchOpen ? (
@@ -1555,7 +1555,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
           </div>
         ) : (
           <div className="mt-4 space-y-2.5 sm:max-w-lg">
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
                 onClick={async () => {
@@ -1570,7 +1570,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
                     setServerSubCount(stats.subscribersCount);
                   }
                 }}
-                className={`flex-1 shrink-0 whitespace-nowrap h-10 px-5 rounded-full text-[13.5px] font-semibold cursor-pointer transition-colors ${
+                className={`flex-1 min-w-0 whitespace-nowrap truncate h-10 px-4 rounded-full text-[13.5px] font-semibold cursor-pointer transition-colors ${
                   isSubscribed(channel.uid)
                     ? 'bg-neutral-100 dark:bg-neutral-800 text-neutral-950 dark:text-white'
                     : 'bg-neutral-950 dark:bg-white text-white dark:text-neutral-950'
@@ -1582,23 +1582,23 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
                 <select
                   value={subEntry?.notifyMode || 'all'}
                   onChange={(e) => void updateSubscriptionNotifyMode(channel.uid, e.target.value as NotifyMode)}
-                  className="h-10 px-3 rounded-full bg-neutral-100 dark:bg-neutral-800 text-xs font-semibold cursor-pointer"
+                  className="h-10 px-3 rounded-full bg-neutral-100 dark:bg-neutral-800 text-xs font-semibold cursor-pointer max-w-[140px] shrink-0"
                   aria-label={tr('notifications')}
                 >
                   <option value="all">{lang === 'bn' ? 'বেল: সব' : 'Bell: All'}</option>
-                  <option value="personalized">{lang === 'bn' ? 'বেল: নির্বাচিত' : 'Bell: Personalized'}</option>
+                  <option value="personalized">{lang === 'bn' ? 'বেল: নির্বাচিত' : 'Bell: Smart'}</option>
                   <option value="none">{lang === 'bn' ? 'বেল: বন্ধ' : 'Bell: Off'}</option>
                 </select>
               )}
-              <button
-                type="button"
-                onClick={() => setTab('posts')}
-                className="h-10 px-4 rounded-full bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-[13.5px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors shrink-0"
-              >
-                <UsersRound className="w-4 h-4" />
-                <span>{tr('tabCommunity')}</span>
-              </button>
             </div>
+            <button
+              type="button"
+              onClick={() => setTab('posts')}
+              className="w-full h-10 px-4 rounded-full bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-950 dark:text-white text-[13.5px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+            >
+              <UsersRound className="w-4 h-4 shrink-0" />
+              <span className="truncate">{tr('tabCommunity')}</span>
+            </button>
           </div>
         )}
 

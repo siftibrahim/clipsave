@@ -20,7 +20,6 @@ import {
   doc,
   getDoc,
   getDocs,
-  increment,
   limit,
   onSnapshot,
   orderBy,
@@ -51,8 +50,8 @@ import {
   syncCurrentUserToDirectory,
   syncVideoToDirectory,
 } from '../lib/adminApi';
+import { parseVideoReaction } from '../lib/reactions';
 import {
-  fetchServerSubscriptions,
   toggleServerSubscription,
   updateServerSubscriptionNotifyMode,
 } from '../lib/socialApi';
@@ -79,6 +78,7 @@ import type {
   SuperAdminSession,
   UserProfile,
   VideoCategory,
+  VideoReactionType,
   VideoRecord,
   VideoVisibility,
   WatchHistoryItem,
@@ -191,9 +191,9 @@ interface AppContextValue {
   markNotificationRead: (notifId: string) => Promise<void>;
   markAllNotificationsRead: () => Promise<void>;
   deleteNotification: (notifId: string) => Promise<void>;
-  getVideoReaction: (videoId: string) => 'like' | 'dislike' | null;
+  getVideoReaction: (videoId: string) => VideoReactionType | null;
   ensureVideoReactionLoaded: (videoId: string) => void;
-  setLocalVideoReaction: (videoId: string, reaction: 'like' | 'dislike' | null) => void;
+  setLocalVideoReaction: (videoId: string, reaction: VideoReactionType | null) => void;
   browserNotifPermission: NotificationPermission | 'unsupported';
   browserNotifEnabled: boolean;
   requestBrowserNotifications: () => Promise<void>;
@@ -498,8 +498,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [watchHistory, setWatchHistory] = useState<WatchHistoryItem[]>([]);
   const [subscriptions, setSubscriptions] = useState<SubscriptionEntry[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [myReactions, setMyReactions] = useState<Record<string, 'like' | 'dislike'>>({});
+  const [myReactions, setMyReactions] = useState<Record<string, VideoReactionType>>({});
   const reactionLoadedRef = useRef<Set<string>>(new Set());
+  const subBusyRef = useRef<Set<string>>(new Set());
   const [miniPlayer, setMiniPlayer] = useState<{ video: VideoRecord; startAtSec: number } | null>(null);
   const activeWatchRef = useRef<{ video: VideoRecord; currentTime: number; playing: boolean } | null>(null);
   const [browserNotifPermission, setBrowserNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
@@ -1047,53 +1048,70 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [dedupeVideos, refreshVideos, refreshViralStats, refreshLiveStreams, refreshPlaylists]);
 
-  // Hydrate persistent per-user reaction cache so likes never flicker/disappear on reload
+  // Reset per-user reaction cache when account changes (Firestore is the single source of truth)
   useEffect(() => {
     reactionLoadedRef.current.clear();
-    if (!user) {
-      setMyReactions({});
+    setMyReactions({});
+  }, [user?.uid]);
+
+  // Real-time Firestore listener for subscriptions so subscribe/unsubscribe never flickers or reverts
+  useEffect(() => {
+    if (!user?.uid) {
+      setSubscriptions([]);
       return;
     }
-    try {
-      const raw = localStorage.getItem(`twingbox_reactions_${user.uid}`);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
-        const clean: Record<string, 'like' | 'dislike'> = {};
-        Object.entries(parsed).forEach(([vid, val]) => {
-          if (val === 'like' || val === 'dislike') clean[vid] = val;
+    const qSubs = query(collection(db, 'users', user.uid, 'subscriptions'), limit(200));
+    const unsub = onSnapshot(
+      qSubs,
+      (snap) => {
+        setSubscriptions((prev) => {
+          const nextMap = new Map<string, SubscriptionEntry>();
+          snap.docs.forEach((d) => {
+            const x = d.data() as Record<string, unknown>;
+            const nm: NotifyMode =
+              x.notifyMode === 'none' ? 'none' : x.notifyMode === 'personalized' ? 'personalized' : 'all';
+            const channelUid = String(x.channelUid || d.id);
+            nextMap.set(channelUid, {
+              channelUid,
+              channelName: String(x.channelName || ''),
+              channelAvatar: x.channelAvatar ? String(x.channelAvatar) : undefined,
+              notifyMode: nm,
+              subscribedAtMs: tsToMs(x.subscribedAt),
+            });
+          });
+          // Preserve in-flight optimistic states for channels currently committing a transaction
+          subBusyRef.current.forEach((busyUid) => {
+            const existingOptimistic = prev.find((s) => s.channelUid === busyUid);
+            if (existingOptimistic) nextMap.set(busyUid, existingOptimistic);
+            else nextMap.delete(busyUid);
+          });
+          return Array.from(nextMap.values()).sort((a, b) => b.subscribedAtMs - a.subscribedAtMs);
         });
-        setMyReactions(clean);
-        return;
+      },
+      () => {
+        // Keep current state if listener temporarily disconnects
       }
-    } catch {
-      // ignore storage errors
-    }
-    setMyReactions({});
-  }, [user]);
+    );
+    return unsub;
+  }, [user?.uid]);
 
   const setLocalVideoReaction = useCallback(
-    (videoId: string, next: 'like' | 'dislike' | null) => {
+    (videoId: string, next: VideoReactionType | null) => {
       if (!videoId) return;
       reactionLoadedRef.current.add(videoId);
       setMyReactions((prev) => {
+        if ((prev[videoId] ?? null) === next) return prev;
         const updated = { ...prev };
-        if (next === 'like' || next === 'dislike') updated[videoId] = next;
+        if (next) updated[videoId] = next;
         else delete updated[videoId];
-        if (user) {
-          try {
-            localStorage.setItem(`twingbox_reactions_${user.uid}`, JSON.stringify(updated));
-          } catch {
-            // ignore
-          }
-        }
         return updated;
       });
     },
-    [user]
+    []
   );
 
   const getVideoReaction = useCallback(
-    (videoId: string): 'like' | 'dislike' | null => myReactions[videoId] ?? null,
+    (videoId: string): VideoReactionType | null => myReactions[videoId] ?? null,
     [myReactions]
   );
 
@@ -1106,7 +1124,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (!snap.exists()) {
             setLocalVideoReaction(videoId, null);
           } else {
-            setLocalVideoReaction(videoId, snap.data().reaction === 'dislike' ? 'dislike' : 'like');
+            setLocalVideoReaction(videoId, parseVideoReaction(snap.data().reaction));
           }
         })
         .catch(() => {
@@ -1458,11 +1476,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             : { createChannel: false }),
         });
 
-        const [savedSnap, histSnap, subSnap, serverSubs] = await Promise.all([
+        const [savedSnap, histSnap] = await Promise.all([
           getDocs(query(collection(db, 'users', fbUser.uid, 'savedVideos'), limit(100))).catch(() => null),
           getDocs(query(collection(db, 'users', fbUser.uid, 'watchHistory'), limit(60))).catch(() => null),
-          getDocs(query(collection(db, 'users', fbUser.uid, 'subscriptions'), limit(100))).catch(() => null),
-          fetchServerSubscriptions(),
         ]);
         if (authSeqRef.current !== seq) return;
 
@@ -1506,27 +1522,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               .sort((a, b) => b.watchedAtMs - a.watchedAtMs)
           );
         }
-
-        const mergedSubs = new Map<string, SubscriptionEntry>();
-        if (subSnap) {
-          subSnap.docs.forEach((d) => {
-            const x = d.data() as Record<string, unknown>;
-            const nm: NotifyMode =
-              x.notifyMode === 'none' ? 'none' : x.notifyMode === 'personalized' ? 'personalized' : 'all';
-            const channelUid = String(x.channelUid || d.id);
-            mergedSubs.set(channelUid, {
-              channelUid,
-              channelName: String(x.channelName || ''),
-              channelAvatar: x.channelAvatar ? String(x.channelAvatar) : undefined,
-              notifyMode: nm,
-              subscribedAtMs: tsToMs(x.subscribedAt),
-            });
-          });
-        }
-        serverSubs.forEach((s) => {
-          mergedSubs.set(s.channelUid, s);
-        });
-        setSubscriptions(Array.from(mergedSubs.values()).sort((a, b) => b.subscribedAtMs - a.subscribedAtMs));
 
         void refreshPlaylists();
       } catch (err) {
@@ -2765,6 +2760,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         notify(tr('verifyEmailBanner'), 'info');
         return null;
       }
+      // Strict per-channel in-flight lock so double-taps never race or flicker
+      if (subBusyRef.current.has(channel.uid)) return null;
+      subBusyRef.current.add(channel.uid);
 
       const rawAvatar = (channel.avatarUrl || '').trim().slice(0, 500);
       const safeAvatar = /^(?:\/api\/media\/|https?:\/\/|\/src\/assets\/)/.test(rawAvatar) ? rawAvatar : '';
@@ -2774,7 +2772,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const nextSubscribed = !currentlySubscribed;
       const prevSubscriptions = subscriptions;
 
-      // 0ms optimistic UI flip so Subscribe feels instant like YouTube!
+      // Instant optimistic UI update (protected by subBusyRef while DB commits)
       if (nextSubscribed) {
         const entry: SubscriptionEntry = {
           channelUid: channel.uid,
@@ -2788,60 +2786,83 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSubscriptions((prev) => prev.filter((s) => s.channelUid !== channel.uid));
       }
 
+      const subDocRef = doc(db, 'channels', channel.uid, 'subscribers', user.uid);
+      const userSubRef = doc(db, 'users', user.uid, 'subscriptions', channel.uid);
+      const chRef = doc(db, 'channels', channel.uid);
+
+      const commitSubTx = async (includeChannelCount: boolean) => {
+        return runTransaction(db, async (tx) => {
+          const reads = includeChannelCount
+            ? Promise.all([tx.get(userSubRef), tx.get(subDocRef), tx.get(chRef)])
+            : Promise.all([tx.get(userSubRef), tx.get(subDocRef), Promise.resolve(null)]);
+          const [userSubSnap, subDocSnap, chSnap] = await reads;
+
+          const baseCount = chSnap && chSnap.exists()
+            ? Math.max(0, Math.round(Number(chSnap.data().subscribersCount || 0) || 0))
+            : 0;
+          const alreadySubbed = userSubSnap.exists() || subDocSnap.exists();
+
+          if (nextSubscribed) {
+            if (!userSubSnap.exists()) {
+              tx.set(userSubRef, {
+                channelUid: channel.uid,
+                channelName: safeName,
+                channelAvatar: safeAvatar,
+                notifyMode: 'all',
+                subscribedAt: serverTimestamp(),
+              });
+            }
+            if (!subDocSnap.exists()) {
+              tx.set(subDocRef, { subUid: user.uid, subscribedAt: serverTimestamp() });
+              if (chSnap && chSnap.exists()) {
+                tx.update(chRef, {
+                  subscribersCount: baseCount + 1,
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            }
+            return {
+              subscribed: true,
+              subscribersCount: alreadySubbed ? baseCount : baseCount + 1,
+            };
+          } else {
+            if (userSubSnap.exists()) tx.delete(userSubRef);
+            if (subDocSnap.exists()) {
+              tx.delete(subDocRef);
+              if (chSnap && chSnap.exists() && baseCount > 0) {
+                tx.update(chRef, {
+                  subscribersCount: Math.max(0, baseCount - 1),
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            }
+            return {
+              subscribed: false,
+              subscribersCount: subDocSnap.exists() ? Math.max(0, baseCount - 1) : baseCount,
+            };
+          }
+        });
+      };
+
       try {
-        const subDocRef = doc(db, 'channels', channel.uid, 'subscribers', user.uid);
-        const userSubRef = doc(db, 'users', user.uid, 'subscriptions', channel.uid);
-        const chRef = doc(db, 'channels', channel.uid);
-
-        const [chSnap, subDocSnap, userSubSnap] = await Promise.all([
-          getDoc(chRef).catch(() => null),
-          getDoc(subDocRef).catch(() => null),
-          getDoc(userSubRef).catch(() => null),
-        ]);
-
-        const baseCount = chSnap?.exists() ? Math.max(0, Number(chSnap.data().subscribersCount || 0)) : 0;
-
-        // Commit atomically so Firestore rules check existsAfter(subscribers/{uid}) passes 100% of the time
-        const batch = writeBatch(db);
-        if (nextSubscribed) {
-          if (!userSubSnap?.exists()) {
-            batch.set(userSubRef, {
-              channelUid: channel.uid,
-              channelName: safeName,
-              channelAvatar: safeAvatar,
-              notifyMode: 'all',
-              subscribedAt: serverTimestamp(),
-            });
-          }
-          if (!subDocSnap?.exists()) {
-            batch.set(subDocRef, { subUid: user.uid, subscribedAt: serverTimestamp() });
-            if (chSnap?.exists()) {
-              batch.update(chRef, {
-                subscribersCount: increment(1),
-                updatedAt: serverTimestamp(),
-              });
-            }
-          }
-        } else {
-          if (userSubSnap?.exists()) batch.delete(userSubRef);
-          if (subDocSnap?.exists()) {
-            batch.delete(subDocRef);
-            if (chSnap?.exists() && baseCount > 0) {
-              batch.update(chRef, {
-                subscribersCount: increment(-1),
-                updatedAt: serverTimestamp(),
-              });
-            }
+        let txResult: { subscribed: boolean; subscribersCount: number };
+        try {
+          txResult = await commitSubTx(true);
+        } catch (firstErr) {
+          const code =
+            typeof firstErr === 'object' && firstErr && 'code' in firstErr
+              ? String((firstErr as { code?: unknown }).code || '')
+              : '';
+          if (code === 'permission-denied') {
+            // Unverified/private channel doc may be unreadable to viewers; retry atomically on subscriber docs
+            await user.getIdToken(true).catch(() => {});
+            txResult = await commitSubTx(false);
+          } else {
+            throw firstErr;
           }
         }
 
-        await batch.commit();
-
-        const nextCount = nextSubscribed
-          ? (subDocSnap?.exists() ? baseCount : baseCount + 1)
-          : (subDocSnap?.exists() ? Math.max(0, baseCount - 1) : baseCount);
-
-        if (nextSubscribed) {
+        if (txResult.subscribed) {
           void pushNotification(channel.uid, {
             type: 'subscribe',
             title: `${myChannel?.name || user.displayName || 'Someone'} subscribed to your channel`,
@@ -2852,30 +2873,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           notify(lang === 'bn' ? 'আনসাবস্ক্রাইব করা হয়েছে' : 'Unsubscribed', 'info');
         }
 
-        // Best-effort idempotent mirror to server social store (matches exact Firestore state)
+        // Best-effort mirror to server social store
         void toggleServerSubscription({
           channelUid: channel.uid,
           channelName: safeName,
           channelAvatar: safeAvatar,
-          desiredSubscribed: nextSubscribed,
+          desiredSubscribed: txResult.subscribed,
         }).catch(() => {});
 
-        return {
-          subscribed: nextSubscribed,
-          subscribersCount: nextCount,
-        };
+        return txResult;
       } catch (err) {
-        // Revert optimistic update cleanly on failure
         setSubscriptions(prevSubscriptions);
         notify(
-          err instanceof Error
-            ? err.message
-            : lang === 'bn'
-              ? 'সাবস্ক্রাইব সেভ করা যায়নি, আবার চেষ্টা করুন।'
-              : 'Could not save subscription. Please try again.',
+          lang === 'bn'
+            ? 'সাবস্ক্রাইব আপডেট করা যায়নি, আবার চেষ্টা করুন।'
+            : 'Could not update subscription. Please try again.',
           'error'
         );
+        console.warn('Subscribe failed:', err);
         return null;
+      } finally {
+        subBusyRef.current.delete(channel.uid);
       }
     },
     [lang, myChannel?.name, notify, pushNotification, subscriptions, tr, user]

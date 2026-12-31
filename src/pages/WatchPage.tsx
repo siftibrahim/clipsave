@@ -13,6 +13,7 @@ import {
   Send,
   Share2,
   ShieldAlert,
+  SmilePlus,
   ThumbsDown,
   ThumbsUp,
   Trash2,
@@ -68,7 +69,13 @@ import {
   isYouTubeEmbedVideo,
   searchYouTubeApiVideos,
 } from '../lib/youtube';
-import type { Channel, NotifyMode, VideoComment, VideoRecord } from '../types/media';
+import {
+  EMOJI_REACTIONS,
+  getReactionEmoji,
+  isPositiveReaction,
+  parseVideoReaction,
+} from '../lib/reactions';
+import type { Channel, NotifyMode, VideoComment, VideoReactionType, VideoRecord } from '../types/media';
 
 interface WatchPageProps {
   videoId: string;
@@ -126,7 +133,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
       return false;
     }
   });
-  const [reaction, setReaction] = useState<'like' | 'dislike' | null>(null);
+  const [reaction, setReaction] = useState<VideoReactionType | null>(null);
+  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [comments, setComments] = useState<VideoComment[]>([]);
   const [commentText, setCommentText] = useState('');
   const [postingComment, setPostingComment] = useState(false);
@@ -141,6 +149,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   const reactBusyRef = useRef<boolean>(false);
   const fsCommentsRef = useRef<VideoComment[]>([]);
   const srvCommentsRef = useRef<VideoComment[]>([]);
+  const pendingCommentsRef = useRef<Map<string, VideoComment>>(new Map());
   const [qualifiedViews, setQualifiedViews] = useState(0);
   const [ageConfirmedForId, setAgeConfirmedForId] = useState<string>('');
   const [seekRequest, setSeekRequest] = useState<{ sec: number; nonce: number } | null>(null);
@@ -194,7 +203,14 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
 
   const mergeComments = () => {
     const map = new Map<string, VideoComment>();
-    fsCommentsRef.current.forEach((c) => map.set(c.commentId, c));
+    fsCommentsRef.current.forEach((c) => {
+      map.set(c.commentId, c);
+      pendingCommentsRef.current.delete(c.commentId);
+    });
+    // Preserve freshly posted comments until Firestore confirms them in a snapshot
+    pendingCommentsRef.current.forEach((c, id) => {
+      if (!map.has(id)) map.set(id, c);
+    });
     srvCommentsRef.current.forEach((c) => {
       const prev = map.get(c.commentId);
       if (!prev) {
@@ -433,6 +449,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
 
     fsCommentsRef.current = [];
     srvCommentsRef.current = [];
+    pendingCommentsRef.current.clear();
     setComments([]);
 
     void fetchServerComments(videoId).then((srvList) => {
@@ -478,18 +495,18 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   }, [videoId]);
 
   useEffect(() => {
-    if (!user || !videoId) {
+    setEmojiPickerOpen(false);
+    if (!user?.uid || !videoId) {
       setReaction(null);
       return;
     }
-    const cached = getVideoReaction(videoId);
-    if (cached) setReaction(cached);
+    const uid = user.uid;
     const unsub = onSnapshot(
-      doc(db, 'videos', videoId, 'likes', user.uid),
+      doc(db, 'videos', videoId, 'likes', uid),
       (snap) => {
         if (reactBusyRef.current) return;
         if (snap.exists()) {
-          const r = snap.data().reaction === 'dislike' ? 'dislike' : 'like';
+          const r = parseVideoReaction(snap.data().reaction);
           setReaction(r);
           setLocalVideoReaction(videoId, r);
         } else {
@@ -500,7 +517,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
       () => {}
     );
     return unsub;
-  }, [getVideoReaction, setLocalVideoReaction, user, videoId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.uid, videoId]);
 
   const upNext = useMemo(() => {
     if (!video) return videos.filter((v) => v.videoId !== videoId && !v.isShort).slice(0, 12);
@@ -581,7 +599,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     });
   };
 
-  const handleReact = async (kind: 'like' | 'dislike') => {
+  const handleReact = async (kind: VideoReactionType) => {
+    setEmojiPickerOpen(false);
     if (!video || reactBusyRef.current) return;
     if (!user) { openAuthModal(); return; }
     if (!user.emailVerified) {
@@ -590,23 +609,21 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     }
 
     reactBusyRef.current = true;
-    // 0ms optimistic UI update so Like/Dislike feels instant!
     const prevReaction = reaction;
     const prevLikes = video.likesCount;
     const prevDislikes = video.dislikesCount || 0;
-    let nextReaction: 'like' | 'dislike' | null = kind;
+    const wasPos = isPositiveReaction(prevReaction);
+    const isSame = prevReaction === kind;
+    const nextReaction: VideoReactionType | null = isSame ? null : kind;
+    const nextPos = isPositiveReaction(nextReaction);
+
     let nextLikes = prevLikes;
     let nextDislikes = prevDislikes;
-    if (prevReaction === kind) {
-      nextReaction = null;
-      if (kind === 'like') nextLikes = Math.max(0, nextLikes - 1);
-      else nextDislikes = Math.max(0, nextDislikes - 1);
-    } else {
-      if (prevReaction === 'like') nextLikes = Math.max(0, nextLikes - 1);
-      if (prevReaction === 'dislike') nextDislikes = Math.max(0, nextDislikes - 1);
-      if (kind === 'like') nextLikes += 1;
-      else nextDislikes += 1;
-    }
+    if (wasPos && !nextPos) nextLikes = Math.max(0, nextLikes - 1);
+    else if (!wasPos && nextPos) nextLikes += 1;
+    if (prevReaction === 'dislike' && nextReaction !== 'dislike') nextDislikes = Math.max(0, nextDislikes - 1);
+    else if (prevReaction !== 'dislike' && nextReaction === 'dislike') nextDislikes += 1;
+
     setReaction(nextReaction);
     setLocalVideoReaction(video.videoId, nextReaction);
     setVideo((prev) => (prev ? { ...prev, likesCount: nextLikes, dislikesCount: nextDislikes } : prev));
@@ -621,28 +638,30 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
         const vData = vSnap.data() as Record<string, unknown>;
         const curLikes = Math.max(0, Math.round(Number(vData.likesCount || 0) || 0));
         const curDislikes = Math.max(0, Math.round(Number(vData.dislikesCount || 0) || 0));
-        const prevSrv: 'like' | 'dislike' | null = rSnap.exists()
-          ? (rSnap.data().reaction === 'dislike' ? 'dislike' : 'like')
+        const prevSrv: VideoReactionType | null = rSnap.exists()
+          ? parseVideoReaction(rSnap.data().reaction)
           : null;
+        const prevSrvPos = isPositiveReaction(prevSrv);
 
         if (prevSrv === kind) {
-          const likesNext = kind === 'like' ? Math.max(0, curLikes - 1) : curLikes;
-          const dislikesNext = kind === 'dislike' ? Math.max(0, curDislikes - 1) : curDislikes;
+          const likesNext = prevSrvPos ? Math.max(0, curLikes - 1) : curLikes;
+          const dislikesNext = prevSrv === 'dislike' ? Math.max(0, curDislikes - 1) : curDislikes;
           tx.delete(rRef);
           tx.update(vRef, {
             likesCount: likesNext,
             dislikesCount: dislikesNext,
             updatedAt: serverTimestamp(),
           });
-          return { reaction: null as 'like' | 'dislike' | null, likesCount: likesNext, dislikesCount: dislikesNext, addedLike: false };
+          return { reaction: null as VideoReactionType | null, likesCount: likesNext, dislikesCount: dislikesNext, addedLike: false };
         }
 
+        const kindPos = isPositiveReaction(kind);
         let likesNext = curLikes;
         let dislikesNext = curDislikes;
-        if (prevSrv === 'like') likesNext = Math.max(0, likesNext - 1);
-        if (prevSrv === 'dislike') dislikesNext = Math.max(0, dislikesNext - 1);
-        if (kind === 'like') likesNext += 1;
-        else dislikesNext += 1;
+        if (prevSrvPos && !kindPos) likesNext = Math.max(0, likesNext - 1);
+        else if (!prevSrvPos && kindPos) likesNext += 1;
+        if (prevSrv === 'dislike' && kind !== 'dislike') dislikesNext = Math.max(0, dislikesNext - 1);
+        else if (prevSrv !== 'dislike' && kind === 'dislike') dislikesNext += 1;
 
         tx.set(rRef, { uid: user.uid, reaction: kind, likedAt: serverTimestamp() });
         tx.update(vRef, {
@@ -650,12 +669,12 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
           dislikesCount: dislikesNext,
           updatedAt: serverTimestamp(),
         });
-        return { reaction: kind, likesCount: likesNext, dislikesCount: dislikesNext, addedLike: kind === 'like' };
+        return { reaction: kind, likesCount: likesNext, dislikesCount: dislikesNext, addedLike: !prevSrvPos && kindPos };
       });
     };
 
     try {
-      let txResult: { reaction: 'like' | 'dislike' | null; likesCount: number; dislikesCount: number; addedLike: boolean };
+      let txResult: { reaction: VideoReactionType | null; likesCount: number; dislikesCount: number; addedLike: boolean };
       try {
         txResult = await runReactionTx();
       } catch (firstErr) {
@@ -681,34 +700,27 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
       if (txResult.addedLike) {
         void pushNotification(video.ownerUid, {
           type: 'like',
-          title: `${myChannel?.name || user.displayName || 'Someone'} liked "${video.title.slice(0, 60)}"`,
+          title: `${myChannel?.name || user.displayName || 'Someone'} reacted to "${video.title.slice(0, 60)}"`,
           link: `/watch/${video.videoId}`,
         });
       }
     } catch (err) {
       const code = typeof err === 'object' && err && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
-      let evFlag = '';
-      try {
-        const tok = await user.getIdTokenResult();
-        evFlag = tok.claims.email_verified ? 'ev1' : 'ev0';
-      } catch {
-        evFlag = 'ev?';
-      }
-      console.warn('Reaction update failed:', code || err, evFlag);
-      // Revert cleanly if Firestore rejects
+      console.warn('Reaction update failed:', code || err);
       setReaction(prevReaction);
       setLocalVideoReaction(video.videoId, prevReaction);
       setVideo((prev) => (prev ? { ...prev, likesCount: prevLikes, dislikesCount: prevDislikes } : prev));
       patchVideoCounts(video.videoId, { likesCount: prevLikes, dislikesCount: prevDislikes });
-      const msg =
+      notify(
         code === 'permission-denied'
           ? lang === 'bn'
-            ? `লাইক পারমিশন পাওয়া যায়নি (${evFlag})। লগআউট করে আবার লগইন করুন।`
-            : `Permission denied updating reaction (${evFlag}). Please sign out and sign in again.`
+            ? 'রিয়েক্ট পারমিশন পাওয়া যায়নি। লগআউট করে আবার লগইন করুন।'
+            : 'Permission denied updating reaction. Please sign out and sign in again.'
           : lang === 'bn'
-            ? 'লাইক আপডেট করা যায়নি, আবার চেষ্টা করুন।'
-            : 'Could not update reaction. Please try again.';
-      notify(msg, 'error');
+            ? 'রিয়েক্ট আপডেট করা যায়নি, আবার চেষ্টা করুন।'
+            : 'Could not update reaction. Please try again.',
+        'error'
+      );
     } finally {
       reactBusyRef.current = false;
     }
@@ -772,6 +784,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
         updatedAtMs: Date.now(),
       };
 
+      pendingCommentsRef.current.set(commentId, savedComment);
       fsCommentsRef.current = [savedComment, ...fsCommentsRef.current.filter((c) => c.commentId !== commentId)];
       mergeComments();
       const nextCommentCount = (video.commentsCount || 0) + 1;
@@ -1349,27 +1362,56 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
               <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
                 {!isLiveApiVideo && (
                   <>
-                    <div className="inline-flex items-center rounded-full bg-neutral-100 dark:bg-neutral-800 overflow-hidden shrink-0">
+                    <div className="relative inline-flex items-center rounded-full bg-neutral-100 dark:bg-neutral-800 shrink-0">
                       <button
                         type="button"
-                        onClick={() => void handleReact('like')}
-                        className={`inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-semibold cursor-pointer ${
-                          reaction === 'like' ? 'bg-rose-600 text-white' : 'hover:bg-neutral-200 dark:hover:bg-neutral-700'
+                        onClick={() => void handleReact(isPositiveReaction(reaction) ? reaction! : 'like')}
+                        className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-l-full text-xs font-semibold cursor-pointer ${
+                          isPositiveReaction(reaction) ? 'bg-rose-600 text-white' : 'hover:bg-neutral-200 dark:hover:bg-neutral-700'
                         }`}
                       >
-                        <ThumbsUp className="w-4 h-4" />
+                        {getReactionEmoji(reaction) ? (
+                          <span className="text-base leading-none">{getReactionEmoji(reaction)}</span>
+                        ) : (
+                          <ThumbsUp className="w-4 h-4" />
+                        )}
                         {video.likesCount}
                       </button>
                       <button
                         type="button"
+                        onClick={() => setEmojiPickerOpen((v) => !v)}
+                        className="inline-flex items-center h-9 px-2.5 border-l border-neutral-200 dark:border-neutral-700 hover:bg-neutral-200 dark:hover:bg-neutral-700 cursor-pointer"
+                        aria-label={lang === 'bn' ? 'ইমোজি রিয়েক্ট' : 'React with emoji'}
+                      >
+                        <SmilePlus className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => void handleReact('dislike')}
-                        className={`inline-flex items-center h-9 px-3 border-l border-neutral-200 dark:border-neutral-700 cursor-pointer ${
+                        className={`inline-flex items-center h-9 px-3 rounded-r-full border-l border-neutral-200 dark:border-neutral-700 cursor-pointer ${
                           reaction === 'dislike' ? 'bg-neutral-700 text-white' : 'hover:bg-neutral-200 dark:hover:bg-neutral-700'
                         }`}
                         aria-label={tr('dislike')}
                       >
                         <ThumbsDown className="w-4 h-4" />
                       </button>
+                      {emojiPickerOpen && (
+                        <div className="absolute left-0 -top-12 z-40 flex items-center gap-1 rounded-full bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 shadow-xl px-2 py-1">
+                          {EMOJI_REACTIONS.map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => void handleReact(opt.id)}
+                              title={lang === 'bn' ? opt.labelBn : opt.labelEn}
+                              className={`w-8 h-8 rounded-full flex items-center justify-center text-lg hover:scale-125 transition cursor-pointer ${
+                                reaction === opt.id ? 'bg-rose-100 dark:bg-rose-900/50 scale-110' : ''
+                              }`}
+                            >
+                              {opt.emoji}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     <button

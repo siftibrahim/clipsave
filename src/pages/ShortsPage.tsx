@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BadgeCheck,
-  Bell,
   Bookmark,
   ChevronDown,
   ChevronUp,
@@ -18,6 +17,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  SmilePlus,
   ThumbsDown,
   UserRound,
   Volume2,
@@ -36,7 +36,6 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { NotificationCenter } from '../components/NotificationCenter';
 import { useApp } from '../context/AppContext';
 import {
   canCountViewForViewer,
@@ -51,8 +50,14 @@ import { fetchVideoTrustStats } from '../lib/trustApi';
 import { applyVideoSeo } from '../lib/seo';
 import { getVideoFilterClass } from '../lib/videoFilters';
 import { trackViralEvent } from '../lib/viralApi';
+import {
+  EMOJI_REACTIONS,
+  getReactionEmoji,
+  isPositiveReaction,
+  parseVideoReaction,
+} from '../lib/reactions';
 import { getVideoYouTubeId, getYouTubeEmbedUrl, isYouTubeEmbedVideo } from '../lib/youtube';
-import type { VideoComment, VideoRecord } from '../types/media';
+import type { VideoComment, VideoReactionType, VideoRecord } from '../types/media';
 
 interface ShortsPageProps {
   onNavigate: (to: string) => void;
@@ -64,7 +69,6 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
     videos,
     user,
     myChannel,
-    isAdmin,
     isSubscribed,
     toggleSubscribe,
     isSaved,
@@ -76,7 +80,6 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
     patchVideoCounts,
     getVideoReaction,
     setLocalVideoReaction,
-    unreadNotifications,
     openAuthModal,
     notify,
     tr,
@@ -103,10 +106,10 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
   const [tapFeedback, setTapFeedback] = useState<'play' | 'pause' | null>(null);
   const [progressPct, setProgressPct] = useState(0);
   const [errorMap, setErrorMap] = useState<Record<string, boolean>>({});
-  const [reactionMap, setReactionMap] = useState<Record<string, 'like' | 'dislike' | null>>({});
+  const [reactionMap, setReactionMap] = useState<Record<string, VideoReactionType | null>>({});
+  const [emojiPickerForId, setEmojiPickerForId] = useState<string | null>(null);
   const [likeDeltaMap, setLikeDeltaMap] = useState<Record<string, number>>({});
   const [commentsOpen, setCommentsOpen] = useState(false);
-  const [notifOpen, setNotifOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [comments, setComments] = useState<VideoComment[]>([]);
   const [commentText, setCommentText] = useState('');
@@ -115,6 +118,8 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
   const [metaMap, setMetaMap] = useState<Record<string, { filterPreset?: string; overlayText?: string }>>({});
   const fsCommentsRef = useRef<VideoComment[]>([]);
   const srvCommentsRef = useRef<VideoComment[]>([]);
+  const pendingCommentsRef = useRef<Map<string, VideoComment>>(new Map());
+  const longPressTimerRef = useRef<number | null>(null);
   const commentInputRef = useRef<HTMLInputElement | null>(null);
 
   const feedRef = useRef<HTMLDivElement | null>(null);
@@ -141,6 +146,7 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
   useEffect(() => clearTapTimer, [clearTapTimer]);
 
   const handleTogglePlayPause = useCallback(() => {
+    setEmojiPickerForId(null);
     setPaused((prev) => {
       const next = !prev;
       setTapFeedback(next ? 'pause' : 'play');
@@ -329,29 +335,28 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
   }, [activeIdx, current?.videoId, paused, user?.uid]);
 
   useEffect(() => {
-    if (!current || !user) return;
-    const cached = getVideoReaction(current.videoId);
-    if (cached) {
-      setReactionMap((prev) => ({ ...prev, [current.videoId]: cached }));
-    }
-    const vid = current.videoId;
+    setEmojiPickerForId(null);
+    const vid = current?.videoId;
+    const uid = user?.uid;
+    if (!vid || !uid) return;
     const unsub = onSnapshot(
-      doc(db, 'videos', vid, 'likes', user.uid),
+      doc(db, 'videos', vid, 'likes', uid),
       (snap) => {
         if (shortReactBusyRef.current) return;
         if (snap.exists()) {
-          const r = snap.data().reaction === 'dislike' ? 'dislike' : 'like';
-          setReactionMap((prev) => ({ ...prev, [vid]: r }));
+          const r = parseVideoReaction(snap.data().reaction);
+          setReactionMap((prev) => (prev[vid] === r ? prev : { ...prev, [vid]: r }));
           setLocalVideoReaction(vid, r);
         } else {
-          setReactionMap((prev) => ({ ...prev, [vid]: null }));
+          setReactionMap((prev) => (prev[vid] === null ? prev : { ...prev, [vid]: null }));
           setLocalVideoReaction(vid, null);
         }
       },
       () => {}
     );
     return unsub;
-  }, [current?.videoId, getVideoReaction, setLocalVideoReaction, user]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current?.videoId, user?.uid]);
 
   useEffect(() => {
     if (!commentsOpen || !current) return;
@@ -363,7 +368,14 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
 
     const syncMerged = () => {
       const merged = new Map<string, VideoComment>();
-      fsCommentsRef.current.forEach((c) => merged.set(c.commentId, c));
+      fsCommentsRef.current.forEach((c) => {
+        merged.set(c.commentId, c);
+        pendingCommentsRef.current.delete(c.commentId);
+      });
+      // Keep newly posted comments for this short until confirmed by Firestore snapshot
+      pendingCommentsRef.current.forEach((c, id) => {
+        if (c.videoId === vid && !merged.has(id)) merged.set(id, c);
+      });
       srvCommentsRef.current.forEach((c) => {
         if (!merged.has(c.commentId)) merged.set(c.commentId, c);
       });
@@ -405,7 +417,7 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
         syncMerged();
       },
       () => {
-        // Keep server comments visible if Firestore listener is offline
+        // Keep server/pending comments visible if Firestore listener is temporarily offline
       }
     );
 
@@ -415,7 +427,8 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
     };
   }, [commentsOpen, current?.videoId]);
 
-  const handleReact = async (video: VideoRecord, kind: 'like' | 'dislike') => {
+  const handleReact = async (video: VideoRecord, kind: VideoReactionType) => {
+    setEmojiPickerForId(null);
     if (shortReactBusyRef.current) return;
     if (!user) {
       openAuthModal();
@@ -427,11 +440,14 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
     }
     shortReactBusyRef.current = true;
     const prev = reactionMap[video.videoId] ?? getVideoReaction(video.videoId);
-    const nextReaction: 'like' | 'dislike' | null = prev === kind ? null : kind;
+    const wasPos = isPositiveReaction(prev);
+    const isSame = prev === kind;
+    const nextReaction: VideoReactionType | null = isSame ? null : kind;
+    const nextPos = isPositiveReaction(nextReaction);
+
     setReactionMap((p) => ({ ...p, [video.videoId]: nextReaction }));
     setLocalVideoReaction(video.videoId, nextReaction);
-    const optimisticDelta =
-      kind === 'like' ? (prev === 'like' ? -1 : 1) : prev === 'like' ? -1 : 0;
+    const optimisticDelta = (nextPos ? 1 : 0) - (wasPos ? 1 : 0);
     if (optimisticDelta !== 0) {
       setLikeDeltaMap((p) => ({ ...p, [video.videoId]: (p[video.videoId] || 0) + optimisticDelta }));
     }
@@ -445,24 +461,26 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
         const vData = vSnap.data() as Record<string, unknown>;
         const curLikes = Math.max(0, Math.round(Number(vData.likesCount || 0) || 0));
         const curDislikes = Math.max(0, Math.round(Number(vData.dislikesCount || 0) || 0));
-        const prevSrv: 'like' | 'dislike' | null = rSnap.exists()
-          ? (rSnap.data().reaction === 'dislike' ? 'dislike' : 'like')
+        const prevSrv: VideoReactionType | null = rSnap.exists()
+          ? parseVideoReaction(rSnap.data().reaction)
           : null;
+        const prevSrvPos = isPositiveReaction(prevSrv);
 
         if (prevSrv === kind) {
-          const likesNext = kind === 'like' ? Math.max(0, curLikes - 1) : curLikes;
-          const dislikesNext = kind === 'dislike' ? Math.max(0, curDislikes - 1) : curDislikes;
+          const likesNext = prevSrvPos ? Math.max(0, curLikes - 1) : curLikes;
+          const dislikesNext = prevSrv === 'dislike' ? Math.max(0, curDislikes - 1) : curDislikes;
           tx.delete(rRef);
           tx.update(vRef, { likesCount: likesNext, dislikesCount: dislikesNext, updatedAt: serverTimestamp() });
-          return { reaction: null as 'like' | 'dislike' | null, likesCount: likesNext, dislikesCount: dislikesNext };
+          return { reaction: null as VideoReactionType | null, likesCount: likesNext, dislikesCount: dislikesNext };
         }
 
+        const kindPos = isPositiveReaction(kind);
         let likesNext = curLikes;
         let dislikesNext = curDislikes;
-        if (prevSrv === 'like') likesNext = Math.max(0, likesNext - 1);
-        if (prevSrv === 'dislike') dislikesNext = Math.max(0, dislikesNext - 1);
-        if (kind === 'like') likesNext += 1;
-        else dislikesNext += 1;
+        if (prevSrvPos && !kindPos) likesNext = Math.max(0, likesNext - 1);
+        else if (!prevSrvPos && kindPos) likesNext += 1;
+        if (prevSrv === 'dislike' && kind !== 'dislike') dislikesNext = Math.max(0, dislikesNext - 1);
+        else if (prevSrv !== 'dislike' && kind === 'dislike') dislikesNext += 1;
 
         tx.set(rRef, { uid: user.uid, reaction: kind, likedAt: serverTimestamp() });
         tx.update(vRef, { likesCount: likesNext, dislikesCount: dislikesNext, updatedAt: serverTimestamp() });
@@ -471,7 +489,7 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
     };
 
     try {
-      let txRes: { reaction: 'like' | 'dislike' | null; likesCount: number; dislikesCount: number };
+      let txRes: { reaction: VideoReactionType | null; likesCount: number; dislikesCount: number };
       try {
         txRes = await runShortTx();
       } catch (firstErr) {
@@ -499,15 +517,16 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
       if (optimisticDelta !== 0) {
         setLikeDeltaMap((p) => ({ ...p, [video.videoId]: (p[video.videoId] || 0) - optimisticDelta }));
       }
-      const msg =
+      notify(
         code === 'permission-denied'
           ? isBn
-            ? 'লাইক পারমিশন পাওয়া যায়নি। লগআউট করে আবার লগইন করুন।'
+            ? 'রিয়েক্ট পারমিশন পাওয়া যায়নি। লগআউট করে আবার লগইন করুন।'
             : 'Permission denied updating reaction. Please sign out and sign in again.'
           : isBn
-            ? 'লাইক আপডেট করা যায়নি, আবার চেষ্টা করুন।'
-            : 'Could not update reaction. Please try again.';
-      notify(msg, 'error');
+            ? 'রিয়েক্ট আপডেট করা যায়নি, আবার চেষ্টা করুন।'
+            : 'Could not update reaction. Please try again.',
+        'error'
+      );
     } finally {
       shortReactBusyRef.current = false;
     }
@@ -570,6 +589,7 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
         createdAtMs: Date.now(),
         updatedAtMs: Date.now(),
       };
+      pendingCommentsRef.current.set(commentId, saved);
       fsCommentsRef.current = [saved, ...fsCommentsRef.current.filter((c) => c.commentId !== commentId)];
       setComments((prev) => [saved, ...prev.filter((c) => c.commentId !== commentId)]);
       const nextCommentsCount = (current.commentsCount || 0) + 1;
@@ -651,13 +671,7 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
   const iconShadow = 'drop-shadow-[0_1.5px_4px_rgba(0,0,0,0.75)]';
 
   return (
-    <div
-      className={`relative bg-black text-white flex items-center justify-center overflow-hidden select-none ${
-        isAdmin
-          ? 'h-[calc(100dvh-5.15rem)] md:h-[calc(100vh-3.5rem)]'
-          : 'h-[calc(100dvh-3.5rem)] md:h-[calc(100vh-3.5rem)]'
-      }`}
-    >
+    <div className="relative bg-black text-white flex items-center justify-center overflow-hidden select-none h-[calc(100dvh-3.5rem)] md:h-[calc(100vh-3.5rem)]">
       {/* Full-bleed vertical scroll-snap feed on mobile, centered 9:16 card on desktop */}
       <div className="relative w-full h-full md:w-auto md:aspect-[9/16] md:h-[calc(100%-24px)] md:rounded-2xl overflow-hidden bg-black">
         <div
@@ -675,7 +689,9 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
               isActive && commentsOpen ? comments.length : 0
             );
             const itemSaved = isSaved(item.videoId);
-            const itemLiked = reactionMap[item.videoId] === 'like';
+            const itemReaction = reactionMap[item.videoId] ?? getVideoReaction(item.videoId);
+            const itemLikedPos = isPositiveReaction(itemReaction);
+            const itemEmoji = getReactionEmoji(itemReaction);
             const itemSubbed = isSubscribed(item.ownerUid);
             const chMeta = resolveChannelMeta(item.ownerUid, {
               name: item.channelName,
@@ -683,6 +699,7 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
               avatarUrl: item.channelAvatar,
             });
             const creatorName = chMeta?.name || item.channelName || 'Creator';
+            const creatorHandle = (chMeta?.handle || item.channelHandle || creatorName).replace(/^@+/, '');
             const creatorAvatar = chMeta?.avatarUrl || item.channelAvatar || '';
             const overlayText = metaMap[item.videoId]?.overlayText || item.overlayText;
             const filterClass = getVideoFilterClass(metaMap[item.videoId]?.filterPreset || item.filterPreset);
@@ -795,8 +812,8 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
                   </div>
                 )}
 
-                {/* Top-Right Minimal White Overlay Icons */}
-                <div className="absolute top-3 right-3 flex items-center gap-1 z-20">
+                {/* Top-Right Minimal White Overlay Icons (matches screenshot clean 3-icon rhythm) */}
+                <div className="absolute top-3 right-3 flex items-center gap-0.5 z-20">
                   <button
                     type="button"
                     onClick={(e) => {
@@ -804,33 +821,12 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
                       setMuted((m) => !m);
                     }}
                     aria-label={muted ? (isBn ? 'সাউন্ড চালু' : 'Unmute') : isBn ? 'মিউট' : 'Mute'}
-                    className="w-10 h-10 rounded-full flex items-center justify-center text-white hover:bg-black/25 active:scale-95 transition cursor-pointer"
+                    className="w-10 h-10 rounded-full flex items-center justify-center text-white/95 hover:bg-black/25 active:scale-95 transition cursor-pointer"
                   >
                     {muted ? (
-                      <VolumeX className={`w-6 h-6 ${iconShadow}`} strokeWidth={2} />
+                      <VolumeX className={`w-[22px] h-[22px] ${iconShadow}`} strokeWidth={2} />
                     ) : (
-                      <Volume2 className={`w-6 h-6 ${iconShadow}`} strokeWidth={2} />
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (!user) {
-                        openAuthModal();
-                        return;
-                      }
-                      setNotifOpen((v) => !v);
-                    }}
-                    aria-label={tr('notifications')}
-                    className="relative w-10 h-10 rounded-full flex md:hidden items-center justify-center text-white hover:bg-black/25 active:scale-95 transition cursor-pointer"
-                  >
-                    <Bell className={`w-6 h-6 ${iconShadow}`} strokeWidth={2} />
-                    {user && unreadNotifications > 0 && (
-                      <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                        {unreadNotifications > 99 ? '99+' : unreadNotifications}
-                      </span>
+                      <Volume2 className={`w-[22px] h-[22px] ${iconShadow}`} strokeWidth={2} />
                     )}
                   </button>
 
@@ -841,9 +837,9 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
                       onNavigate('/search');
                     }}
                     aria-label={tr('searchBtn')}
-                    className="w-10 h-10 rounded-full flex md:hidden items-center justify-center text-white hover:bg-black/25 active:scale-95 transition cursor-pointer"
+                    className="w-10 h-10 rounded-full flex items-center justify-center text-white/95 hover:bg-black/25 active:scale-95 transition cursor-pointer"
                   >
-                    <Search className={`w-6 h-6 ${iconShadow}`} strokeWidth={2.1} />
+                    <Search className={`w-[22px] h-[22px] ${iconShadow}`} strokeWidth={2.2} />
                   </button>
 
                   <button
@@ -853,37 +849,94 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
                       setMoreOpen(true);
                     }}
                     aria-label={isBn ? 'আরও অপশন' : 'More options'}
-                    className="w-10 h-10 rounded-full flex items-center justify-center text-white hover:bg-black/25 active:scale-95 transition cursor-pointer"
+                    className="w-10 h-10 rounded-full flex items-center justify-center text-white/95 hover:bg-black/25 active:scale-95 transition cursor-pointer"
                   >
-                    <MoreHorizontal className={`w-6 h-6 ${iconShadow}`} strokeWidth={2.2} />
+                    <MoreHorizontal className={`w-[22px] h-[22px] ${iconShadow}`} strokeWidth={2.4} />
                   </button>
                 </div>
 
-                {/* Right Engagement Rail (clean borderless white icons + counts) */}
-                <div className="absolute right-2.5 bottom-4 flex flex-col items-center gap-4 z-20">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void handleReact(item, 'like');
-                    }}
-                    className="flex flex-col items-center gap-1 active:scale-90 transition cursor-pointer"
-                    aria-label={tr('like')}
-                  >
-                    <Heart
-                      className={`w-7 h-7 ${iconShadow} ${itemLiked ? 'text-rose-500' : 'text-white'}`}
-                      fill={itemLiked ? 'currentColor' : 'none'}
-                      strokeWidth={2}
-                    />
-                    <span className={`text-[11.5px] font-semibold leading-none text-white ${iconShadow}`}>
-                      {itemLikes > 0 ? formatCompactNumber(itemLikes) : isBn ? 'লাইক' : 'Like'}
-                    </span>
-                  </button>
+                {/* Right Engagement Rail (translucent white icons + crisp counts, matching screenshot) */}
+                <div className="absolute right-2.5 bottom-5 flex flex-col items-center gap-4 z-20">
+                  <div className="relative flex flex-col items-center">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleReact(item, itemLikedPos ? (itemReaction as VideoReactionType) : 'love');
+                      }}
+                      onTouchStart={() => {
+                        if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+                        longPressTimerRef.current = window.setTimeout(() => {
+                          setEmojiPickerForId(item.videoId);
+                        }, 450);
+                      }}
+                      onTouchEnd={() => {
+                        if (longPressTimerRef.current) {
+                          window.clearTimeout(longPressTimerRef.current);
+                          longPressTimerRef.current = null;
+                        }
+                      }}
+                      onTouchMove={() => {
+                        if (longPressTimerRef.current) {
+                          window.clearTimeout(longPressTimerRef.current);
+                          longPressTimerRef.current = null;
+                        }
+                      }}
+                      className="flex flex-col items-center gap-1 active:scale-90 transition cursor-pointer"
+                      aria-label={tr('like')}
+                    >
+                      {itemEmoji ? (
+                        <span className={`text-[28px] leading-none ${iconShadow}`}>{itemEmoji}</span>
+                      ) : (
+                        <Heart
+                          className={`w-7 h-7 ${iconShadow} text-white/90`}
+                          fill="none"
+                          strokeWidth={2}
+                        />
+                      )}
+                      <span className={`text-[11.5px] font-semibold leading-none text-white/95 tabular-nums ${iconShadow}`}>
+                        {itemLikes > 0 ? formatCompactNumber(itemLikes) : isBn ? 'লাইক' : 'Like'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEmojiPickerForId((cur) => (cur === item.videoId ? null : item.videoId));
+                      }}
+                      aria-label={isBn ? 'ইমোজি বাছাই করুন' : 'Choose emoji reaction'}
+                      className="mt-1 w-6 h-5 rounded-full bg-black/35 backdrop-blur-sm text-white/90 flex items-center justify-center hover:bg-black/55 cursor-pointer"
+                    >
+                      <SmilePlus className="w-3.5 h-3.5" />
+                    </button>
+
+                    {emojiPickerForId === item.videoId && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute right-12 top-0 flex items-center gap-1 rounded-full bg-black/75 backdrop-blur-md border border-white/15 px-2 py-1.5 shadow-2xl"
+                      >
+                        {EMOJI_REACTIONS.map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => void handleReact(item, opt.id)}
+                            title={isBn ? opt.labelBn : opt.labelEn}
+                            className={`w-8 h-8 rounded-full flex items-center justify-center text-xl hover:scale-125 active:scale-95 transition cursor-pointer ${
+                              itemReaction === opt.id ? 'bg-white/20 scale-110' : ''
+                            }`}
+                          >
+                            {opt.emoji}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
 
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
+                      setEmojiPickerForId(null);
                       setCommentsOpen(true);
                     }}
                     className="flex flex-col items-center gap-1 active:scale-90 transition cursor-pointer"
@@ -1013,7 +1066,7 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
                       }}
                       className={`font-bold text-[14px] text-white hover:underline cursor-pointer inline-flex items-center gap-1 min-w-0 truncate ${iconShadow}`}
                     >
-                      <span className="truncate">@{creatorName}</span>
+                      <span className="truncate">@{creatorHandle}</span>
                       {isChannelVerified(item.ownerUid) && <BadgeCheck className="w-4 h-4 text-sky-400 shrink-0" />}
                     </button>
 
@@ -1244,15 +1297,6 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
           <ChevronDown className="w-5 h-5" />
         </button>
       </div>
-      {user && notifOpen && (
-        <div className="fixed top-14 right-3 z-[80]">
-          <NotificationCenter
-            open={notifOpen}
-            onClose={() => setNotifOpen(false)}
-            onNavigate={onNavigate}
-          />
-        </div>
-      )}
     </div>
   );
 };

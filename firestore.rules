@@ -174,7 +174,15 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'likedAt'])
         && data.keys().hasOnly(['uid', 'reaction', 'likedAt'])
         && data.uid is string && data.uid == uid && isValidId(data.uid)
-        && (!('reaction' in data) || data.reaction in ['like', 'dislike'])
+        && (!('reaction' in data) || data.reaction in ['like', 'dislike', 'love', 'laugh', 'wow', 'sad', 'fire'])
+        && data.likedAt is timestamp;
+    }
+
+    function isValidPostLike(data, uid) {
+      return data.keys().hasAll(['uid', 'likedAt'])
+        && data.keys().hasOnly(['uid', 'reaction', 'likedAt'])
+        && data.uid is string && data.uid == uid && isValidId(data.uid)
+        && (!('reaction' in data) || data.reaction in ['like', 'love', 'laugh', 'wow', 'sad', 'fire'])
         && data.likedAt is timestamp;
     }
 
@@ -591,37 +599,44 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified() && isValidId(uid)
-        && isValidChannel(incoming(), uid)
-        && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          incoming().handle == existing().handle ||
           (
-            isValidHandle(incoming().handle)
-            && getAfter(/databases/$(database)/documents/channelHandles/$(incoming().handle)).data.uid == uid
-          )
-        )
-        && (
-          isAdmin() ||
-          (
-            isOwner(uid)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'handle', 'description', 'category', 'avatarUrl', 'bannerUrl', 'updatedAt'])
-          ) ||
-          (
-            isOwner(uid)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['videosCount', 'updatedAt'])
-            && incoming().videosCount >= existing().videosCount - 1
-            && incoming().videosCount <= existing().videosCount + 1
+            isValidChannel(incoming(), uid)
+            && incoming().uid == existing().uid
+            && incoming().createdAt == existing().createdAt
+            && (
+              incoming().handle == existing().handle ||
+              (
+                isValidHandle(incoming().handle)
+                && getAfter(/databases/$(database)/documents/channelHandles/$(incoming().handle)).data.uid == uid
+              )
+            )
+            && (
+              isAdmin() ||
+              (
+                isOwner(uid)
+                && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'handle', 'description', 'category', 'avatarUrl', 'bannerUrl', 'updatedAt'])
+              ) ||
+              (
+                isOwner(uid)
+                && incoming().diff(existing()).affectedKeys().hasOnly(['videosCount', 'updatedAt'])
+                && incoming().videosCount >= existing().videosCount - 1
+                && incoming().videosCount <= existing().videosCount + 1
+              )
+            )
           ) ||
           (
             incoming().diff(existing()).affectedKeys().hasOnly(['subscribersCount', 'updatedAt'])
-            && incoming().subscribersCount >= existing().subscribersCount - 1
-            && incoming().subscribersCount <= existing().subscribersCount + 1
+            && incoming().subscribersCount is number
+            && incoming().subscribersCount >= 0
+            && incoming().subscribersCount <= 1000000000
+            && incoming().subscribersCount >= (('subscribersCount' in existing() && existing().subscribersCount is number) ? existing().subscribersCount : 0) - 1
+            && incoming().subscribersCount <= (('subscribersCount' in existing() && existing().subscribersCount is number) ? existing().subscribersCount : 0) + 1
             && (
-              (incoming().subscribersCount == existing().subscribersCount + 1
+              (incoming().subscribersCount == (('subscribersCount' in existing() && existing().subscribersCount is number) ? existing().subscribersCount : 0) + 1
                 && existsAfter(/databases/$(database)/documents/channels/$(uid)/subscribers/$(request.auth.uid))) ||
-              (incoming().subscribersCount == existing().subscribersCount - 1
+              (incoming().subscribersCount == (('subscribersCount' in existing() && existing().subscribersCount is number) ? existing().subscribersCount : 0) - 1
                 && !existsAfter(/databases/$(database)/documents/channels/$(uid)/subscribers/$(request.auth.uid)))
             )
           )
@@ -893,25 +908,51 @@ service cloud.firestore {
         && incoming().likesCount == 0
         && incoming().createdAt == request.time;
       allow update: if isVerified() && isValidId(postId)
-        && isValidCommunityPost(incoming(), postId)
         && incoming().postId == existing().postId
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && (
-          isAdmin() ||
-          (isOwner(existing().ownerUid) && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'imageUrl', 'channelName', 'channelAvatar'])) ||
           (
-            incoming().diff(existing()).affectedKeys().hasOnly(['likesCount'])
-            && incoming().likesCount >= existing().likesCount - 1
-            && incoming().likesCount <= existing().likesCount + 1
+            isValidCommunityPost(incoming(), postId)
+            && (
+              isAdmin() ||
+              (isOwner(existing().ownerUid) && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'imageUrl', 'channelName', 'channelAvatar'])) ||
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['pollCounts'])
+                && 'pollOptions' in existing()
+                && incoming().pollCounts.size() == existing().pollOptions.size()
+              )
+            )
           ) ||
           (
-            incoming().diff(existing()).affectedKeys().hasOnly(['pollCounts'])
-            && 'pollOptions' in existing()
-            && incoming().pollCounts.size() == existing().pollOptions.size()
+            incoming().diff(existing()).affectedKeys().hasOnly(['likesCount'])
+            && incoming().likesCount is number
+            && incoming().likesCount >= 0
+            && incoming().likesCount <= 1000000000
+            && (
+              (incoming().likesCount == (('likesCount' in existing() && existing().likesCount is number) ? existing().likesCount : 0) + 1
+                && existsAfter(/databases/$(database)/documents/communityPosts/$(postId)/likes/$(request.auth.uid))) ||
+              (incoming().likesCount == (('likesCount' in existing() && existing().likesCount is number) ? existing().likesCount : 0) - 1
+                && !existsAfter(/databases/$(database)/documents/communityPosts/$(postId)/likes/$(request.auth.uid))) ||
+              (incoming().likesCount == (('likesCount' in existing() && existing().likesCount is number) ? existing().likesCount : 0)
+                && existsAfter(/databases/$(database)/documents/communityPosts/$(postId)/likes/$(request.auth.uid)))
+            )
           )
         );
       allow delete: if isVerified() && isValidId(postId) && (isOwner(existing().ownerUid) || isAdmin());
+
+      match /likes/{uid} {
+        allow get: if isValidId(postId) && isValidId(uid);
+        allow list: if isSignedIn() && isValidId(postId) && resource.data.uid == request.auth.uid;
+        allow create: if isVerified() && isValidId(postId) && isValidId(uid) && isOwner(uid)
+          && isValidPostLike(incoming(), uid)
+          && incoming().likedAt == request.time;
+        allow update: if isVerified() && isValidId(postId) && isValidId(uid) && isOwner(uid)
+          && isValidPostLike(incoming(), uid)
+          && incoming().likedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'reaction', 'likedAt']);
+        allow delete: if isVerified() && isValidId(postId) && isValidId(uid) && (isOwner(uid) || isAdmin());
+      }
     }
 
     // Content Moderation Reports

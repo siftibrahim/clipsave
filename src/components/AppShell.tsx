@@ -877,11 +877,13 @@ export const AppShell: React.FC<AppShellProps> = ({
         {/* Main Content */}
         <main
           className={`flex-1 min-w-0 ${
-            isWatchPage || isShortsPage
-              ? ''
-              : isAdmin
-                ? 'pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] md:pb-10'
-                : 'pb-[calc(5rem+env(safe-area-inset-bottom,0px))] md:pb-10'
+            isShortsPage
+              ? 'bg-black'
+              : isWatchPage
+                ? ''
+                : isAdmin
+                  ? 'pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] md:pb-10'
+                  : 'pb-[calc(5rem+env(safe-area-inset-bottom,0px))] md:pb-10'
           }`}
         >
           {children}

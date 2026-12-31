@@ -27,6 +27,7 @@ import {
   Share2,
   ShieldAlert,
   ShieldCheck,
+  SmilePlus,
   Sun,
   Trash2,
   Users,
@@ -38,9 +39,9 @@ import {
   doc,
   getDoc,
   getDocs,
-  increment,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -64,7 +65,8 @@ import {
   type ChannelApplicationDocType,
   type ChannelApplicationItem,
 } from '../lib/adminApi';
-import type { Channel, CommunityPost, NotifyMode, VideoCategory, VideoRecord } from '../types/media';
+import { EMOJI_REACTIONS, getReactionEmoji, parsePostReaction } from '../lib/reactions';
+import type { Channel, CommunityPost, NotifyMode, PostReactionType, VideoCategory, VideoRecord } from '../types/media';
 
 interface ChannelPageProps {
   channelUid: string;
@@ -104,6 +106,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
   const [serverSubCount, setServerSubCount] = useState(0);
   const [channelVideos, setChannelVideos] = useState<VideoRecord[]>([]);
   const [posts, setPosts] = useState<CommunityPost[]>([]);
+  const [postReactions, setPostReactions] = useState<Record<string, PostReactionType | null>>({});
+  const [postEmojiOpenId, setPostEmojiOpenId] = useState<string | null>(null);
+  const postReactBusyRef = useRef<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<ChannelTab>('home');
 
@@ -418,6 +423,33 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
     return () => { active = false; };
   }, [channelUid, isAdmin, isChannelVerified, isOwner]);
 
+  // Load current user's 1-per-post reaction from Firestore so post likes never revert
+  useEffect(() => {
+    if (!user?.uid || posts.length === 0) {
+      setPostReactions({});
+      return;
+    }
+    let alive = true;
+    void Promise.all(
+      posts.map(async (p) => {
+        try {
+          const s = await getDoc(doc(db, 'communityPosts', p.postId, 'likes', user.uid));
+          return [p.postId, s.exists() ? parsePostReaction(s.data().reaction) : null] as const;
+        } catch {
+          return [p.postId, null] as const;
+        }
+      })
+    ).then((entries) => {
+      if (!alive) return;
+      const map: Record<string, PostReactionType | null> = {};
+      entries.forEach(([id, r]) => {
+        map[id] = r;
+      });
+      setPostReactions(map);
+    });
+    return () => { alive = false; };
+  }, [posts.length, user?.uid]);
+
   const effectiveChannelVideos = useMemo(() => {
     if (!channel) return channelVideos;
     return channelVideos.map((v) =>
@@ -677,6 +709,57 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
     const nextCounts = post.pollCounts.map((c, i) => (i === idx ? c + 1 : c));
     await updateDoc(doc(db, 'communityPosts', post.postId), { pollCounts: nextCounts }).catch(() => {});
     setPosts((prev) => prev.map((p) => (p.postId === post.postId ? { ...p, pollCounts: nextCounts } : p)));
+  };
+
+  const handleReactPost = async (post: CommunityPost, kind: PostReactionType) => {
+    setPostEmojiOpenId(null);
+    if (!user) { openAuthModal(); return; }
+    if (!user.emailVerified) {
+      notify(lang === 'bn' ? 'রিয়েক্ট করার আগে ইমেইল ভেরিফাই করুন।' : 'Please verify your email before reacting.', 'info');
+      return;
+    }
+    if (postReactBusyRef.current.has(post.postId)) return;
+    postReactBusyRef.current.add(post.postId);
+
+    const prevReaction = postReactions[post.postId] ?? null;
+    const prevLikes = post.likesCount;
+    const isSame = prevReaction === kind;
+    const nextReaction: PostReactionType | null = isSame ? null : kind;
+    const nextLikes = isSame ? Math.max(0, prevLikes - 1) : (prevReaction ? prevLikes : prevLikes + 1);
+
+    setPostReactions((prev) => ({ ...prev, [post.postId]: nextReaction }));
+    setPosts((prev) => prev.map((p) => (p.postId === post.postId ? { ...p, likesCount: nextLikes } : p)));
+
+    try {
+      const pRef = doc(db, 'communityPosts', post.postId);
+      const lRef = doc(db, 'communityPosts', post.postId, 'likes', user.uid);
+      const txRes = await runTransaction(db, async (tx) => {
+        const [pSnap, lSnap] = await Promise.all([tx.get(pRef), tx.get(lRef)]);
+        if (!pSnap.exists()) throw new Error('Post not found');
+        const curLikes = Math.max(0, Math.round(Number(pSnap.data().likesCount || 0) || 0));
+        const srvReaction = lSnap.exists() ? parsePostReaction(lSnap.data().reaction) : null;
+
+        if (srvReaction === kind) {
+          const updatedLikes = Math.max(0, curLikes - 1);
+          tx.delete(lRef);
+          tx.update(pRef, { likesCount: updatedLikes });
+          return { reaction: null as PostReactionType | null, likesCount: updatedLikes };
+        }
+        const updatedLikes = srvReaction ? curLikes : curLikes + 1;
+        tx.set(lRef, { uid: user.uid, reaction: kind, likedAt: serverTimestamp() });
+        tx.update(pRef, { likesCount: updatedLikes });
+        return { reaction: kind, likesCount: updatedLikes };
+      });
+      setPostReactions((prev) => ({ ...prev, [post.postId]: txRes.reaction }));
+      setPosts((prev) => prev.map((p) => (p.postId === post.postId ? { ...p, likesCount: txRes.likesCount } : p)));
+    } catch (err) {
+      console.warn('Community post reaction failed:', err);
+      setPostReactions((prev) => ({ ...prev, [post.postId]: prevReaction }));
+      setPosts((prev) => prev.map((p) => (p.postId === post.postId ? { ...p, likesCount: prevLikes } : p)));
+      notify(lang === 'bn' ? 'রিয়েক্ট আপডেট করা যায়নি।' : 'Could not update reaction.', 'error');
+    } finally {
+      postReactBusyRef.current.delete(post.postId);
+    }
   };
 
   if (loading) {
@@ -1894,18 +1977,52 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
                         })}
                       </div>
                     )}
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        if (!user) { openAuthModal(); return; }
-                        await updateDoc(doc(db, 'communityPosts', post.postId), { likesCount: increment(1) }).catch(() => {});
-                        setPosts((prev) => prev.map((x) => (x.postId === post.postId ? { ...x, likesCount: x.likesCount + 1 } : x)));
-                      }}
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-500 hover:text-rose-600 cursor-pointer"
-                    >
-                      <Heart className="w-3.5 h-3.5" />
-                      {post.likesCount}
-                    </button>
+                    <div className="relative inline-flex items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const cur = postReactions[post.postId];
+                          void handleReactPost(post, cur || 'love');
+                        }}
+                        className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-xs font-semibold cursor-pointer transition ${
+                          postReactions[post.postId]
+                            ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-600'
+                            : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-rose-600'
+                        }`}
+                      >
+                        {getReactionEmoji(postReactions[post.postId]) ? (
+                          <span className="text-sm leading-none">{getReactionEmoji(postReactions[post.postId])}</span>
+                        ) : (
+                          <Heart className="w-3.5 h-3.5" />
+                        )}
+                        {post.likesCount}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPostEmojiOpenId((cur) => (cur === post.postId ? null : post.postId))}
+                        aria-label={lang === 'bn' ? 'ইমোজি রিয়েক্ট' : 'React with emoji'}
+                        className="w-8 h-8 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-500 hover:text-rose-600 inline-flex items-center justify-center cursor-pointer"
+                      >
+                        <SmilePlus className="w-3.5 h-3.5" />
+                      </button>
+                      {postEmojiOpenId === post.postId && (
+                        <div className="absolute left-0 -top-11 z-30 flex items-center gap-1 rounded-full bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 shadow-lg px-2 py-1">
+                          {EMOJI_REACTIONS.map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => void handleReactPost(post, opt.id)}
+                              title={lang === 'bn' ? opt.labelBn : opt.labelEn}
+                              className={`w-7 h-7 rounded-full flex items-center justify-center text-base hover:scale-125 transition cursor-pointer ${
+                                postReactions[post.postId] === opt.id ? 'bg-rose-100 dark:bg-rose-900/50 scale-110' : ''
+                              }`}
+                            >
+                              {opt.emoji}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </article>
                 );
               })

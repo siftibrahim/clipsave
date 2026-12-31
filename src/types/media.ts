@@ -18,6 +18,8 @@ export type VideoMimeType = 'video/mp4' | 'video/webm' | 'video/quicktime' | 'vi
 export type NotifyMode = 'all' | 'personalized' | 'none';
 export type LiveStreamStatus = 'live' | 'scheduled' | 'ended';
 export type UploadKind = 'video' | 'thumbnail' | 'avatar' | 'banner' | 'subtitle' | 'postImage';
+export type PostReactionType = 'like' | 'love' | 'laugh' | 'wow' | 'sad' | 'fire';
+export type VideoReactionType = PostReactionType | 'dislike';
 
 export interface UserProfile {
   uid: string;

@@ -35,6 +35,7 @@ interface ProbeResult {
   durationSec: number;
   videoCodec: string;
   hasAudio: boolean;
+  fps: number;
 }
 
 interface R2Like {
@@ -65,7 +66,7 @@ const QUALITY_TIERS: { height: number; crf: number; maxrate: string; bufsize: st
   { height: 1080, crf: 26, maxrate: '4500k', bufsize: '9000k', audioBitrate: '128k' },
 ];
 
-const MAX_SOURCE_BYTES = 450 * 1024 * 1024; // 450 MB cap for background transcode safety
+const MAX_SOURCE_BYTES = 600 * 1024 * 1024; // 600 MB cap for automatic smart compression
 const META_PREFIX = '_meta/qualities/';
 
 function detectBinary(envKey: string, fallbackNames: string[]): string | null {
@@ -176,22 +177,74 @@ export function createVideoOptimizer(opts: {
         { timeout: 25_000, maxBuffer: 4 * 1024 * 1024 }
       );
       const parsed = JSON.parse(stdout) as {
-        streams?: { codec_type?: string; codec_name?: string; width?: number; height?: number }[];
+        streams?: {
+          codec_type?: string;
+          codec_name?: string;
+          width?: number;
+          height?: number;
+          avg_frame_rate?: string;
+          r_frame_rate?: string;
+        }[];
         format?: { duration?: string };
       };
       const vStream = (parsed.streams || []).find((s) => s.codec_type === 'video');
       if (!vStream) return null;
       const aStream = (parsed.streams || []).find((s) => s.codec_type === 'audio');
+      const parseFps = (raw?: string): number => {
+        if (!raw) return 0;
+        const parts = String(raw).split('/');
+        if (parts.length === 2) {
+          const n = Number(parts[0]);
+          const d = Number(parts[1]);
+          if (Number.isFinite(n) && Number.isFinite(d) && d > 0) return n / d;
+        }
+        const single = Number(raw);
+        return Number.isFinite(single) ? single : 0;
+      };
+      const detectedFps = parseFps(vStream.avg_frame_rate) || parseFps(vStream.r_frame_rate) || 30;
       return {
         width: Number(vStream.width || 0),
         height: Number(vStream.height || 0),
         durationSec: Number(parsed.format?.duration || 0) || 0,
         videoCodec: String(vStream.codec_name || '').toLowerCase(),
         hasAudio: Boolean(aStream),
+        fps: detectedFps,
       };
     } catch {
       return null;
     }
+  };
+
+  const computeSmartPrimaryPlan = (probe: ProbeResult, originalSizeBytes: number) => {
+    const shortEdge = Math.min(probe.width, probe.height);
+    const dur = Math.max(1, probe.durationSec || 0);
+    const MB = 1024 * 1024;
+    const targetBytes =
+      originalSizeBytes <= 8 * MB
+        ? Math.max(1.5 * MB, originalSizeBytes * 0.7)
+        : Math.min(18 * MB, Math.max(4 * MB, originalSizeBytes * 0.25));
+
+    const audioKbps = targetBytes <= 10 * MB || dur > 300 ? 64 : 96;
+    const totalBudgetKbps = (targetBytes * 8) / 1000 / dur;
+    const rawVideoKbps = Math.floor(totalBudgetKbps - (probe.hasAudio ? audioKbps : 0));
+
+    // Quality floor so very long videos stay clear and watchable instead of blurry
+    const videoKbps = Math.max(220, Math.min(1800, Number.isFinite(rawVideoKbps) ? rawVideoKbps : 900));
+    const maxShortEdge =
+      videoKbps >= 900 ? 720 : videoKbps >= 450 ? 480 : 360;
+    const primaryCap = Math.min(shortEdge, maxShortEdge);
+    const crf = originalSizeBytes > 20 * MB ? 28 : 27;
+    const capFps = probe.fps > 31;
+    const vf = `${buildScaleFilter(probe.width, probe.height, primaryCap)}${capFps ? ',fps=30' : ''}`;
+
+    return {
+      primaryCap,
+      vf,
+      crf,
+      maxrateKbps: videoKbps,
+      bufsizeKbps: videoKbps * 2,
+      audioKbps,
+    };
   };
 
   const buildScaleFilter = (width: number, height: number, targetShortEdge: number): string => {
@@ -279,23 +332,29 @@ export function createVideoOptimizer(opts: {
       const shortEdge = Math.min(probe.width, probe.height);
       const isPortrait = probe.height > probe.width;
 
-      // 2. Smart compression for primary file (keeps crisp quality, shrinks MB for faster loads)
+      // 2. Smart full-duration adaptive compression (targets ~1-18 MB while keeping crisp quality and ZERO cuts)
       let optimizedSize = originalSize;
-      const primaryCap = Math.min(shortEdge, 1080);
+      const plan = computeSmartPrimaryPlan(probe, originalSize);
       const optimizedPath = path.join(workDir, 'primary_opt.mp4');
-      const primaryAudioArgs = probe.hasAudio ? ['-c:a', 'aac', '-b:a', '128k', '-ac', '2'] : ['-an'];
+      const primaryAudioArgs = probe.hasAudio
+        ? ['-c:a', 'aac', '-b:a', `${plan.audioKbps}k`, '-ac', '2', '-ar', '44100']
+        : ['-an'];
 
       await runFfmpeg([
         '-i',
         inputPath,
         '-vf',
-        buildScaleFilter(probe.width, probe.height, primaryCap),
+        plan.vf,
         '-c:v',
         'libx264',
         '-preset',
         'veryfast',
         '-crf',
-        '26',
+        String(plan.crf),
+        '-maxrate',
+        `${plan.maxrateKbps}k`,
+        '-bufsize',
+        `${plan.bufsizeKbps}k`,
         '-pix_fmt',
         'yuv420p',
         '-movflags',
@@ -308,7 +367,7 @@ export function createVideoOptimizer(opts: {
       const needsFormatUpgrade = entry.ext.toLowerCase() !== 'mp4' || probe.videoCodec !== 'h264';
       let primaryPathForRenditions = inputPath;
 
-      if (optStat > 0 && (optStat < originalSize * 0.92 || (needsFormatUpgrade && optStat <= originalSize))) {
+      if (optStat > 0 && (optStat < originalSize * 0.95 || (needsFormatUpgrade && optStat <= originalSize))) {
         if (entry.storage === 'r2' && entry.objectKey) {
           await r2Storage.putObjectFromFile({
             objectKey: entry.objectKey,

@@ -342,7 +342,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
               referrerPolicy="no-referrer"
               onLoad={handleThumbLoad}
               onError={handleThumbError}
-              className={`w-full h-full ${isEmbed ? 'object-cover' : 'object-contain'}`}
+              className={`w-full h-full object-cover ${embedYtId && ytThumbTier === 'hq' ? 'scale-[1.35]' : ''}`}
             />
           ) : canUseVideoFrame ? (
             <video
@@ -352,7 +352,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
               playsInline
               onLoadedMetadata={handleMetaLoaded}
               onError={() => setVideoThumbErr(true)}
-              className="w-full h-full object-contain pointer-events-none"
+              className="w-full h-full object-cover pointer-events-none"
             />
           ) : (
             <div className="w-full h-full flex items-center justify-center bg-neutral-200 dark:bg-neutral-800 text-neutral-500">
@@ -456,20 +456,6 @@ export const VideoCard: React.FC<VideoCardProps> = ({
         }}
         className="relative w-full aspect-video rounded-none md:rounded-xl overflow-hidden bg-black cursor-pointer md:transition-[border-radius] md:duration-150 md:group-hover:rounded-lg"
       >
-        {/* Subtle blurred ambient backdrop only for non-16:9 native uploads (hidden during active video preview) */}
-        {hasImageThumb && !isEmbed && (
-          <img
-            src={effectiveThumbUrl}
-            alt=""
-            aria-hidden="true"
-            loading="lazy"
-            referrerPolicy="no-referrer"
-            className={`absolute inset-0 w-full h-full object-cover scale-110 blur-2xl brightness-50 pointer-events-none transition-opacity duration-200 ${
-              isPreviewPlaying ? 'opacity-0' : 'opacity-45'
-            }`}
-          />
-        )}
-
         {hasImageThumb ? (
           <img
             src={effectiveThumbUrl}
@@ -478,8 +464,8 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             referrerPolicy="no-referrer"
             onLoad={handleThumbLoad}
             onError={handleThumbError}
-            className={`relative z-[1] w-full h-full transition-opacity duration-200 ${
-              isEmbed ? 'object-cover' : 'object-contain'
+            className={`relative z-[1] w-full h-full object-cover transition-opacity duration-200 ${
+              embedYtId && ytThumbTier === 'hq' ? 'scale-[1.35]' : ''
             } ${isPreviewPlaying ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
           />
         ) : canUseVideoFrame && !autoplayPreview ? (
@@ -490,7 +476,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             playsInline
             onLoadedMetadata={handleMetaLoaded}
             onError={() => setVideoThumbErr(true)}
-            className="relative z-[1] w-full h-full object-contain pointer-events-none"
+            className="relative z-[1] w-full h-full object-cover pointer-events-none"
           />
         ) : (
           <div className="relative z-[1] w-full h-full flex flex-col items-center justify-center gap-1.5 bg-gradient-to-br from-neutral-800 to-neutral-950 text-neutral-500">
@@ -537,7 +523,9 @@ export const VideoCard: React.FC<VideoCardProps> = ({
               setPreviewReady(false);
               setPreviewFailed(true);
             }}
-            className={`absolute inset-0 z-[2] w-full h-full bg-black object-contain transition-opacity duration-200 ${
+            className={`absolute inset-0 z-[2] w-full h-full bg-black ${
+              video.isShort ? 'object-contain' : 'object-cover'
+            } transition-opacity duration-200 ${
               isPreviewPlaying ? 'opacity-100' : 'opacity-0'
             }`}
           />

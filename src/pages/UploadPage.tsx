@@ -596,8 +596,8 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
             </h2>
             <p className="mt-1.5 text-xs sm:text-sm text-neutral-500 dark:text-neutral-400 max-w-md">
               {isBn
-                ? 'MP4, MKV, AVI, MOV, WebM, FLV, WMV, 3GP সহ যেকোনো সাইজের ভিডিও আপলোড করা যাবে। নেট স্লো হলে অটো-পজ ও রিজিউম হবে।'
-                : 'Supports MP4, MKV, AVI, MOV, WebM, FLV, WMV, 3GP and any file size with auto-pause on slow/offline networks.'}
+                ? 'বড় ভিডিও (২০–২০০+ MB) আপলোড হলে সম্পূর্ণ ভিডিওটি না কেটেই সার্ভার স্বয়ংক্রিয়ভাবে স্পষ্ট কোয়ালিটিতে ছোট সাইজে (প্রায় ১–২০ MB) অপটিমাইজ করবে। নেট স্লো হলে অটো-পজ ও রিজিউম হবে।'
+                : 'Large videos (20–200+ MB) are automatically compressed to a crisp compact MP4 (~1–20 MB) on the server with zero cuts and full duration kept.'}
             </p>
 
             <div className="mt-6 flex flex-col sm:flex-row items-center justify-center gap-2.5 w-full max-w-sm">

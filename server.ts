@@ -203,6 +203,7 @@ const videoOptimizer = createVideoOptimizer({
     const entry = manifest[fileId];
     if (!entry) return;
     entry.sizeBytes = newSizeBytes;
+    entry.mimeType = 'video/mp4';
     saveManifestAtomic();
   },
 });

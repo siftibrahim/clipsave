@@ -40,7 +40,7 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../lib/firebase';
-import { sanitizeHandle } from '../lib/format';
+import { cleanPublicHandle, sanitizeHandle } from '../lib/format';
 import { t, type TranslationKey } from '../lib/i18n';
 import { evaluatePasswordStrength } from '../lib/passwordPolicy';
 import { deleteStoredFile } from '../lib/storage';
@@ -471,7 +471,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const live = uid ? channelProfiles[uid] : undefined;
       return {
         name: own?.name || live?.name || fallback?.name || 'Creator',
-        handle: own?.handle || live?.handle || fallback?.handle || '',
+        handle:
+          cleanPublicHandle(own?.handle, uid) ||
+          cleanPublicHandle(live?.handle, uid) ||
+          cleanPublicHandle(fallback?.handle, uid),
         avatarUrl: own ? (own.avatarUrl || '') : (live && 'avatarUrl' in live ? (live.avatarUrl || '') : (fallback?.avatarUrl || '')),
         bannerUrl: own ? (own.bannerUrl || '') : (live && 'bannerUrl' in live ? (live.bannerUrl || '') : (fallback?.bannerUrl || '')),
         description: own ? (own.description || '') : (live && 'description' in live ? (live.description || '') : (fallback?.description || '')),

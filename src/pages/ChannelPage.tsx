@@ -54,7 +54,7 @@ import { VideoCard } from '../components/VideoCard';
 import { mapChannelDoc, mapVideoDoc, tsToMs, useApp } from '../context/AppContext';
 import { VIDEO_CATEGORIES } from '../lib/categories';
 import { BOOTSTRAPPED_ADMIN_EMAIL, db } from '../lib/firebase';
-import { formatCompactNumber, formatRelativeTime } from '../lib/format';
+import { cleanPublicHandle, formatCompactNumber, formatRelativeTime } from '../lib/format';
 import { compressImageForUpload } from '../lib/imageCompress';
 import { uploadMediaFile } from '../lib/storage';
 import { applyChannelSeo } from '../lib/seo';
@@ -342,7 +342,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
               resolvedChannel = {
                 uid: channelUid,
                 name: latest.channelName || 'Creator',
-                handle: latest.channelHandle || `creator-${channelUid.slice(0, 6).toLowerCase()}`,
+                handle: cleanPublicHandle(latest.channelHandle, channelUid),
                 description: '',
                 avatarUrl: latest.channelAvatar || undefined,
                 subscribersCount: 0,
@@ -368,7 +368,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
         if (resolvedChannel) {
           setChannel(resolvedChannel);
           setEditName(resolvedChannel.name);
-          setEditHandle(resolvedChannel.handle);
+          setEditHandle(cleanPublicHandle(resolvedChannel.handle, channelUid));
           setEditBio(resolvedChannel.description);
           setEditCategory(resolvedChannel.category || '');
         } else {
@@ -1484,7 +1484,17 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
               {showVerifiedBadge && <BadgeCheck className="w-5 h-5 text-sky-500 shrink-0" />}
             </h1>
             <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 text-[13px] text-neutral-700 dark:text-neutral-300 font-medium">
-              <span className="truncate">@{channel.handle}</span>
+              {cleanPublicHandle(channel.handle, channel.uid) ? (
+                <span className="truncate">@{cleanPublicHandle(channel.handle, channel.uid)}</span>
+              ) : isOwner ? (
+                <button
+                  type="button"
+                  onClick={() => setEditing(true)}
+                  className="text-rose-600 dark:text-rose-400 hover:underline cursor-pointer text-[12.5px]"
+                >
+                  {lang === 'bn' ? '@ইউজারনেম সেট করুন' : 'Set @username'}
+                </button>
+              ) : null}
               <span className="inline-flex items-center gap-1 tabular-nums text-neutral-600 dark:text-neutral-400">
                 <Users className="w-3.5 h-3.5" />
                 {formatCompactNumber(

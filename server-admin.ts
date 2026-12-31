@@ -851,9 +851,20 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
   };
 
   const isPlaceholderHandle = (handle?: string, uid?: string) => {
-    const clean = String(handle || '').trim().toLowerCase();
+    const clean = String(handle || '').trim().replace(/^@+/, '').toLowerCase();
     if (!clean) return true;
-    return Boolean(uid && clean === `user-${uid.slice(0, 6).toLowerCase()}`);
+    if (/^(?:pending-sync|(?:channel|creator|user|ch|u)-[a-z0-9]{4,10})$/i.test(clean)) return true;
+    if (uid) {
+      const s6 = uid.slice(0, 6).toLowerCase();
+      return (
+        clean === `user-${s6}` ||
+        clean === `channel-${s6}` ||
+        clean === `creator-${s6}` ||
+        clean === `ch-${s6}` ||
+        clean === `u-${s6}`
+      );
+    }
+    return false;
   };
 
   const upsertDirectoryFromPhone = (rec: {
@@ -893,8 +904,9 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
     const suppliedHandle = rec.channelHandle
       ? sanitizeText(rec.channelHandle, 40).toLowerCase().replace(/[^a-z0-9_\-]/g, '')
       : '';
+    const cleanSupplied = suppliedHandle && !isPlaceholderHandle(suppliedHandle, rec.uid) ? suppliedHandle : '';
     const prevRealHandle = !isPlaceholderHandle(prevCh?.handle, rec.uid) ? prevCh!.handle : '';
-    const finalHandle = suppliedHandle || prevRealHandle || (namePendingSync ? 'pending-sync' : `channel-${rec.uid.slice(0, 6).toLowerCase()}`);
+    const finalHandle = cleanSupplied || prevRealHandle || '';
 
     directory.users[rec.uid] = {
       uid: rec.uid,
@@ -1474,11 +1486,10 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
             return;
           }
         }
-        const safeFallback = normalizeHandle(`channel-${uid.slice(0, 6)}`) || `ch-${uid.slice(0, 6).toLowerCase()}`;
         directory.channels[uid] = {
           uid,
           name: sanitizeText(body.channelName || userRec.displayName, 80),
-          handle: requestedHandle || safeFallback,
+          handle: requestedHandle && !isPlaceholderHandle(requestedHandle, uid) ? requestedHandle : '',
           description: sanitizeText(body.channelDescription || '', 500),
           subscribersCount: 0,
           videosCount: 0,
@@ -1903,7 +1914,8 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
           const verified = Boolean(c.verified ?? prev?.verified);
           const ownerVerified = Boolean(verified || u?.isChannelOwner);
           const name = sanitizeText(c.name || prev?.name || '', 80) || 'Name Pending Sync';
-          const handle = sanitizeText(c.handle || prev?.handle || '', 40).toLowerCase().replace(/[^a-z0-9_\-]/g, '') || 'pending-sync';
+          const rawH = sanitizeText(c.handle || prev?.handle || '', 40).toLowerCase().replace(/[^a-z0-9_\-]/g, '');
+          const handle = rawH && !isPlaceholderHandle(rawH, uid) ? rawH : '';
           directory.channels[uid] = {
             uid,
             name,
@@ -2096,13 +2108,13 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
           'settings', 'studio', 'upload', 'watch', 'shorts', 'live',
           'search', 'channel', 'channels', 'login', 'signup', 'auth',
         ]);
-        const fallbackHandle =
-          normalizeHandleSync(`user-${callerUser.uid.slice(0, 6)}`) ||
-          `u-${callerUser.uid.slice(0, 6).toLowerCase()}`;
         const rawRequestedHandle = typeof body.channelHandle === 'string' ? normalizeHandleSync(body.channelHandle) : '';
-        const prevHandle = normalizeHandleSync(prevCh?.handle || '');
-        const candidateHandle = rawRequestedHandle || prevHandle || fallbackHandle;
-        const isExplicitHandleChange = Boolean(rawRequestedHandle && rawRequestedHandle !== prevHandle);
+        const cleanRequestedHandle =
+          rawRequestedHandle && !isPlaceholderHandle(rawRequestedHandle, callerUser.uid) ? rawRequestedHandle : '';
+        const prevHandleRaw = normalizeHandleSync(prevCh?.handle || '');
+        const prevHandle = prevHandleRaw && !isPlaceholderHandle(prevHandleRaw, callerUser.uid) ? prevHandleRaw : '';
+        const candidateHandle = cleanRequestedHandle || prevHandle || '';
+        const isExplicitHandleChange = Boolean(cleanRequestedHandle && cleanRequestedHandle !== prevHandle);
         const handleTakenByOther = (h: string): boolean => {
           for (const ch of Object.values(directory.channels)) {
             if (ch.uid !== callerUser.uid && normalizeHandleSync(ch.handle || '') === h) return true;
@@ -2119,16 +2131,16 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
           return false;
         };
         if (isExplicitHandleChange) {
-          if (RESERVED_HANDLES_SYNC.has(rawRequestedHandle)) {
+          if (RESERVED_HANDLES_SYNC.has(cleanRequestedHandle)) {
             res.status(409).json({
-              error: `ইউজারনেম "@${rawRequestedHandle}" সংরক্ষিত (reserved)। অন্য একটি ইউজারনেম দিন।`,
+              error: `ইউজারনেম "@${cleanRequestedHandle}" সংরক্ষিত (reserved)। অন্য একটি ইউজারনেম দিন।`,
               code: 'handle_reserved',
             });
             return;
           }
-          if (handleTakenByOther(rawRequestedHandle)) {
+          if (handleTakenByOther(cleanRequestedHandle)) {
             res.status(409).json({
-              error: `ইউজারনেম "@${rawRequestedHandle}" ইতিমধ্যে অন্য একটি চ্যানেলে ব্যবহৃত হয়েছে। অন্য একটি ইউজারনেম দিন।`,
+              error: `ইউজারনেম "@${cleanRequestedHandle}" ইতিমধ্যে অন্য একটি চ্যানেলে ব্যবহৃত হয়েছে। অন্য একটি ইউজারনেম দিন।`,
               code: 'handle_taken',
             });
             return;
@@ -2137,7 +2149,7 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
         const channelHandle =
           candidateHandle && !handleTakenByOther(candidateHandle) && !RESERVED_HANDLES_SYNC.has(candidateHandle)
             ? candidateHandle
-            : prevHandle || fallbackHandle;
+            : prevHandle || '';
 
         directory.channels[callerUser.uid] = {
           uid: callerUser.uid,

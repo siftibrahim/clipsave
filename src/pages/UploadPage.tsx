@@ -39,7 +39,7 @@ import { VerificationGate } from '../components/VerificationGate';
 import { useApp } from '../context/AppContext';
 import { useUploadManager } from '../context/UploadContext';
 import { VIDEO_CATEGORIES } from '../lib/categories';
-import { formatBytes, formatDuration } from '../lib/format';
+import { cleanPublicHandle, formatBytes, formatDuration } from '../lib/format';
 import {
   getLocationSuggestions,
   getTagSuggestions,
@@ -399,7 +399,8 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
   const activeFilterClass = getVideoFilterClass(filterPreset);
   const channelAvatar = myChannel?.avatarUrl || user?.photoURL || '';
   const channelNameDisplay = myChannel?.name || user?.displayName || (isBn ? 'আপনার চ্যানেল' : 'Your Channel');
-  const channelHandleDisplay = myChannel?.handle ? `@${myChannel.handle}` : '';
+  const safeUploadHandle = cleanPublicHandle(myChannel?.handle, user?.uid);
+  const channelHandleDisplay = safeUploadHandle ? `@${safeUploadHandle}` : '';
 
   const activeVisibilityMeta =
     visibility === 'public'

@@ -14,7 +14,7 @@ import { VideoCard } from '../components/VideoCard';
 import { mapChannelDoc, useApp } from '../context/AppContext';
 import { VIDEO_CATEGORIES, getCategoryLabel } from '../lib/categories';
 import { db } from '../lib/firebase';
-import { formatViews } from '../lib/format';
+import { cleanPublicHandle, formatViews } from '../lib/format';
 import { getRecommendedChannels } from '../lib/recommendations';
 import {
   buildSearchUrl,
@@ -992,7 +992,9 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                         {c.name}
                         {isChannelVerified(c.uid) && <BadgeCheck className="w-4 h-4 text-sky-500 shrink-0" />}
                       </p>
-                      <p className="text-xs text-neutral-500 truncate">@{c.handle}</p>
+                      {cleanPublicHandle(c.handle, c.uid) && (
+                        <p className="text-xs text-neutral-500 truncate">@{cleanPublicHandle(c.handle, c.uid)}</p>
+                      )}
                     </div>
                   </button>
                 ))}
@@ -1023,7 +1025,8 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                     {isChannelVerified(c.uid) && <BadgeCheck className="w-4 h-4 text-sky-500 shrink-0" />}
                   </p>
                   <p className="text-xs text-neutral-500 truncate">
-                    @{c.handle} · {formatViews(c.subscribersCount, lang).replace(/views|ভিউ/i, tr('subscribers'))}
+                    {cleanPublicHandle(c.handle, c.uid) ? `@${cleanPublicHandle(c.handle, c.uid)} · ` : ''}
+                    {formatViews(c.subscribersCount, lang).replace(/views|ভিউ/i, tr('subscribers'))}
                   </p>
                 </div>
               </button>

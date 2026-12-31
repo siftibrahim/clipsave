@@ -616,7 +616,7 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
         map.set(dc.uid, {
           uid: dc.uid,
           name: dc.name || 'Name Pending Sync',
-          handle: dc.handle || 'pending-sync',
+          handle: dc.handle || '',
           description: dc.description || '',
           avatarUrl: dc.avatarUrl,
           bannerUrl: dc.bannerUrl,
@@ -673,7 +673,7 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
       list.push({
         uid: u.uid,
         name: u.displayName || 'Creator',
-        handle: `channel-${u.uid.slice(0, 6).toLowerCase()}`,
+        handle: '',
         description: '',
         avatarUrl: u.photoURL,
         subscribersCount: 0,

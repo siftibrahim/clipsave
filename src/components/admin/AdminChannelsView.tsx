@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { BadgeCheck, CheckCircle2, DollarSign, Eye, FileText, Loader2, Pencil, Search, ShieldOff, Trash2, XCircle } from 'lucide-react';
 import { db } from '../../lib/firebase';
+import { cleanPublicHandle } from '../../lib/format';
 import {
   adminApi,
   exportToCsv,
@@ -442,7 +443,9 @@ export const AdminChannelsView: React.FC<Props> = ({
                       <span className="font-semibold text-sm text-neutral-900 dark:text-neutral-100">
                         {app.channelName}
                       </span>
-                      <span className="text-xs font-mono text-neutral-500">@{app.channelHandle}</span>
+                      {cleanPublicHandle(app.channelHandle, app.uid) && (
+                        <span className="text-xs font-mono text-neutral-500">@{cleanPublicHandle(app.channelHandle, app.uid)}</span>
+                      )}
                       <StatusText
                         label={
                           app.status === 'approved'
@@ -580,7 +583,7 @@ export const AdminChannelsView: React.FC<Props> = ({
                         {c.namePendingSync ? (lang === 'bn' ? 'নাম সিঙ্ক হয়নি (এডিট করুন)' : 'Name pending sync') : c.name}
                       </div>
                       <div className="text-xs text-neutral-500 font-mono">
-                        {c.handle === 'pending-sync' ? '@pending-sync' : `@${c.handle}`}
+                        {cleanPublicHandle(c.handle, c.uid) ? `@${cleanPublicHandle(c.handle, c.uid)}` : '—'}
                       </div>
                     </td>
                     <td className="px-4 py-3 text-xs font-mono tabular-nums text-neutral-600 dark:text-neutral-400">

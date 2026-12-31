@@ -27,6 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { cleanPublicHandle } from '../lib/format';
 import { useUploadManager } from '../context/UploadContext';
 import { AuthModal } from './AuthModal';
 import { BrandLogo } from './BrandLogo';
@@ -124,7 +125,8 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   const avatarSrc = myChannel?.avatarUrl || user?.photoURL || '';
   const displayName = myChannel?.name || user?.displayName || 'Account';
-  const displayHandle = myChannel?.handle ? `@${myChannel.handle}` : user?.email || '';
+  const safeOwnHandle = cleanPublicHandle(myChannel?.handle, user?.uid);
+  const displayHandle = safeOwnHandle ? `@${safeOwnHandle}` : user?.email || '';
   const isHomeActive = currentPath === '/';
   const isOwnChannelPage = Boolean(user && currentPath.startsWith(`/channel/${encodeURIComponent(user.uid)}`));
   const isProfileActive = isOwnChannelPage || currentPath.startsWith('/library');

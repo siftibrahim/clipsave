@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { cleanPublicHandle } from '../lib/format';
 import {
   clearSearchHistory,
   getAutoFilterSuggestions,
@@ -639,7 +640,9 @@ export const SearchBar: React.FC<SearchBarProps> = ({
                         <span className="truncate">{c.name}</span>
                         {isChannelVerified(c.uid) && <BadgeCheck className="w-3.5 h-3.5 text-sky-500 shrink-0" />}
                       </span>
-                      <span className="block text-[11px] text-neutral-500 truncate">@{c.handle}</span>
+                      {cleanPublicHandle(c.handle, c.uid) && (
+                        <span className="block text-[11px] text-neutral-500 truncate">@{cleanPublicHandle(c.handle, c.uid)}</span>
+                      )}
                     </span>
                   </button>
                 );

@@ -23,12 +23,36 @@
       "shortsDisabled": false,
       "liveDisabled": false,
       "namePendingSync": false,
-      "lastIp": "169.254.169.126",
-      "lastOriginAt": "2026-12-31T12:12:20.181Z",
       "createdAt": "2026-12-31T12:12:20.181Z",
-      "updatedAt": "2026-12-31T12:36:48.706Z"
+      "updatedAt": "2026-12-31T14:41:01.283Z"
     }
   },
-  "channels": {},
+  "channels": {
+    "lGQuwazhEqWeVzN7ZK9jDVBujKx1": {
+      "uid": "lGQuwazhEqWeVzN7ZK9jDVBujKx1",
+      "name": "MD. IBRAHIM",
+      "handle": "",
+      "description": "",
+      "avatarUrl": "",
+      "bannerUrl": "",
+      "subscribersCount": 0,
+      "videosCount": 0,
+      "verified": false,
+      "ownerVerified": true,
+      "emailVerified": true,
+      "phoneVerified": true,
+      "accountType": "channel_owner",
+      "suspended": false,
+      "monetized": false,
+      "monetizationStatus": "none",
+      "shortsDisabled": false,
+      "liveDisabled": false,
+      "commentsDisabled": false,
+      "restrictionsNote": "",
+      "namePendingSync": false,
+      "createdAt": "2026-12-25T15:31:56.823Z",
+      "updatedAt": "2026-12-31T14:41:01.283Z"
+    }
+  },
   "videos": {}
 }

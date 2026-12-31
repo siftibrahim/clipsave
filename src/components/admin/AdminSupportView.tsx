@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { db } from '../../lib/firebase';
+import { cleanPublicHandle } from '../../lib/format';
 import { tsToMs } from '../../context/AppContext';
 import type { Channel } from '../../types/media';
 import type { AdminCommonProps } from './adminUi';
@@ -564,7 +565,9 @@ export const AdminSupportView: React.FC<AdminSupportViewProps> = ({
                     <BadgeCheck className="w-4 h-4 text-[#0084FF] shrink-0" />
                   </div>
                   <div className="text-xs text-neutral-500 flex items-center gap-1.5 truncate">
-                    <span>@{(activeThread?.channelHandle || activeChannel?.handle || selectedUid.slice(0, 8))}</span>
+                    {cleanPublicHandle(activeThread?.channelHandle || activeChannel?.handle, selectedUid) && (
+                      <span>@{cleanPublicHandle(activeThread?.channelHandle || activeChannel?.handle, selectedUid)}</span>
+                    )}
                     {activeThread && (
                       <span
                         className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
@@ -747,7 +750,9 @@ export const AdminSupportView: React.FC<AdminSupportViewProps> = ({
                         <span className="text-sm font-medium truncate">{c.name}</span>
                         <BadgeCheck className="w-3.5 h-3.5 text-[#0084FF] shrink-0" />
                       </div>
-                      <p className="text-xs text-neutral-500 truncate">@{c.handle}</p>
+                      {cleanPublicHandle(c.handle, c.uid) && (
+                        <p className="text-xs text-neutral-500 truncate">@{cleanPublicHandle(c.handle, c.uid)}</p>
+                      )}
                     </div>
                   </button>
                 ))

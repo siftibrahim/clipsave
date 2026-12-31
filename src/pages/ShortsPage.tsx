@@ -44,7 +44,7 @@ import {
   validateCommentSubmission,
 } from '../lib/commentSpam';
 import { db } from '../lib/firebase';
-import { formatCompactNumber } from '../lib/format';
+import { formatChannelDisplayLabel, formatCompactNumber } from '../lib/format';
 import { fetchServerComments, postServerComment } from '../lib/socialApi';
 import { fetchVideoTrustStats } from '../lib/trustApi';
 import { applyVideoSeo } from '../lib/seo';
@@ -699,7 +699,11 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
               avatarUrl: item.channelAvatar,
             });
             const creatorName = chMeta?.name || item.channelName || 'Creator';
-            const creatorHandle = (chMeta?.handle || item.channelHandle || creatorName).replace(/^@+/, '');
+            const creatorLabel = formatChannelDisplayLabel(
+              chMeta?.handle || item.channelHandle,
+              creatorName,
+              item.ownerUid
+            );
             const creatorAvatar = chMeta?.avatarUrl || item.channelAvatar || '';
             const overlayText = metaMap[item.videoId]?.overlayText || item.overlayText;
             const filterClass = getVideoFilterClass(metaMap[item.videoId]?.filterPreset || item.filterPreset);
@@ -1066,7 +1070,7 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
                       }}
                       className={`font-bold text-[14px] text-white hover:underline cursor-pointer inline-flex items-center gap-1 min-w-0 truncate ${iconShadow}`}
                     >
-                      <span className="truncate">@{creatorHandle}</span>
+                      <span className="truncate">{creatorLabel}</span>
                       {isChannelVerified(item.ownerUid) && <BadgeCheck className="w-4 h-4 text-sky-400 shrink-0" />}
                     </button>
 

@@ -16,7 +16,12 @@ import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { useApp } from '../context/AppContext';
 import { getCategoryLabel } from '../lib/categories';
 import { db } from '../lib/firebase';
-import { formatDuration, formatRelativeTime, formatViews } from '../lib/format';
+import {
+  formatChannelDisplayLabel,
+  formatDuration,
+  formatRelativeTime,
+  formatViews,
+} from '../lib/format';
 import {
   getVideoYouTubeId,
   getYouTubeMaxResThumbnailUrl,
@@ -141,7 +146,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   }, [liveChannelAvatar]);
 
   const initial = (liveChannelName || 'C').trim().charAt(0).toUpperCase();
-  const displayHandle = liveChannelHandle ? `@${liveChannelHandle}` : liveChannelName;
+  const displayHandle = formatChannelDisplayLabel(liveChannelHandle, liveChannelName, video.ownerUid);
 
   const isPreviewPlaying = autoplayPreview && previewReady && !previewFailed;
 

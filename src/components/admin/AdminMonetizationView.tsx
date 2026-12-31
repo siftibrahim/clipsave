@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { Check, Plus, ShieldOff, Trash2, X } from 'lucide-react';
 import { db } from '../../lib/firebase';
+import { cleanPublicHandle } from '../../lib/format';
 import { adminApi, type ServerPlatformState } from '../../lib/adminApi';
 import {
   type CustomMonetizationRule,
@@ -618,7 +619,8 @@ export const AdminMonetizationView: React.FC<Props> = ({
                 <div className="min-w-0">
                   <div className="text-sm font-medium truncate">{c.name}</div>
                   <div className="text-xs font-mono text-neutral-500">
-                    @{c.handle} · {formatInt(c.subscribersCount)} subs
+                    {cleanPublicHandle(c.handle, c.uid) ? `@${cleanPublicHandle(c.handle, c.uid)} · ` : ''}
+                    {formatInt(c.subscribersCount)} subs
                   </div>
                 </div>
                 <ToggleSwitch

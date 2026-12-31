@@ -122,6 +122,7 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
     isAdmin,
     isFirebaseAdmin,
     superAdminSession,
+    updateSuperAdminSession,
     signOutSuperAdmin,
     openAuthModal,
     signInGoogle,
@@ -506,7 +507,9 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
           displayName: existing.displayName || du.displayName,
           photoURL: existing.photoURL || du.photoURL,
           emailMasked: du.emailMasked || existing.emailMasked,
+          fullEmail: du.fullEmail || existing.fullEmail,
           maskedPhone: du.maskedPhone || existing.maskedPhone,
+          fullPhone: du.fullPhone || existing.fullPhone,
           emailVerified: Boolean(du.emailVerified || existing.emailVerified),
           phoneVerified: Boolean(du.phoneVerified || existing.phoneVerified),
           adminVerified: Boolean(du.adminVerified || existing.adminVerified),
@@ -538,7 +541,9 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
           phoneVerified: Boolean(du.phoneVerified),
           adminVerified: Boolean(du.adminVerified),
           emailMasked: du.emailMasked,
+          fullEmail: du.fullEmail,
           maskedPhone: du.maskedPhone || maskedPhones[du.uid]?.maskedPhone,
+          fullPhone: du.fullPhone,
           source: 'server_directory',
           language: du.language === 'en' ? 'en' : 'bn',
           theme: du.theme === 'dark' ? 'dark' : 'light',
@@ -1205,6 +1210,7 @@ export const AdminPage: React.FC<{ onNavigate: (to: string) => void }> = ({ onNa
               mode="security"
               auditLogs={auditLogs}
               onRefreshAudit={() => void loadAuditOnly()}
+              onSessionRefreshed={updateSuperAdminSession}
             />
           ) : (
             <AdminSecurityAuditView

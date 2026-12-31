@@ -59,20 +59,6 @@ interface ShortsPageProps {
   initialId?: string;
 }
 
-const SkipPrevIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
-  <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
-    <rect x="4" y="4" width="16" height="2.6" rx="1.2" />
-    <path d="M12 8.2L20 18.6H4L12 8.2Z" />
-  </svg>
-);
-
-const SkipNextIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
-  <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
-    <path d="M12 15.8L4 5.4H20L12 15.8Z" />
-    <rect x="4" y="17.4" width="16" height="2.6" rx="1.2" />
-  </svg>
-);
-
 export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId }) => {
   const {
     videos,
@@ -114,7 +100,7 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
   const [muted, setMuted] = useState(false);
   const [paused, setPaused] = useState(false);
   const [autoAdvance, setAutoAdvance] = useState(false);
-  const [controlsVisible, setControlsVisible] = useState(true);
+  const [tapFeedback, setTapFeedback] = useState<'play' | 'pause' | null>(null);
   const [progressPct, setProgressPct] = useState(0);
   const [errorMap, setErrorMap] = useState<Record<string, boolean>>({});
   const [reactionMap, setReactionMap] = useState<Record<string, 'like' | 'dislike' | null>>({});
@@ -131,10 +117,10 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
   const srvCommentsRef = useRef<VideoComment[]>([]);
   const commentInputRef = useRef<HTMLInputElement | null>(null);
 
+  const feedRef = useRef<HTMLDivElement | null>(null);
+  const slideRefs = useRef<(HTMLDivElement | null)[]>([]);
   const videoRefs = useRef<(HTMLVideoElement | null)[]>([]);
-  const hideTimerRef = useRef<number | null>(null);
-  const touchStartYRef = useRef<number | null>(null);
-  const wheelLockRef = useRef<number>(0);
+  const tapTimerRef = useRef<number | null>(null);
 
   const current = shorts[activeIdx];
   const isBn = lang === 'bn';
@@ -145,35 +131,75 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
     }
   }, [activeIdx, current, initialId]);
 
-  const clearHideTimer = useCallback(() => {
-    if (hideTimerRef.current !== null) {
-      window.clearTimeout(hideTimerRef.current);
-      hideTimerRef.current = null;
+  const clearTapTimer = useCallback(() => {
+    if (tapTimerRef.current !== null) {
+      window.clearTimeout(tapTimerRef.current);
+      tapTimerRef.current = null;
     }
   }, []);
 
-  const revealControls = useCallback(
-    (autoHide = true) => {
-      setControlsVisible(true);
-      clearHideTimer();
-      if (autoHide && !paused) {
-        hideTimerRef.current = window.setTimeout(() => {
-          setControlsVisible(false);
-        }, 2600);
-      }
-    },
-    [clearHideTimer, paused]
-  );
+  useEffect(() => clearTapTimer, [clearTapTimer]);
 
+  const handleTogglePlayPause = useCallback(() => {
+    setPaused((prev) => {
+      const next = !prev;
+      setTapFeedback(next ? 'pause' : 'play');
+      clearTapTimer();
+      tapTimerRef.current = window.setTimeout(() => {
+        setTapFeedback(null);
+      }, 650);
+      return next;
+    });
+  }, [clearTapTimer]);
+
+  // Reset scroll position when initial short changes
   useEffect(() => {
-    if (paused) {
-      clearHideTimer();
-      setControlsVisible(true);
-    } else {
-      revealControls(true);
-    }
-    return clearHideTimer;
-  }, [activeIdx, clearHideTimer, paused, revealControls]);
+    if (!feedRef.current) return;
+    feedRef.current.scrollTop = 0;
+    setActiveIdx(0);
+    setPaused(false);
+    setProgressPct(0);
+  }, [initialId]);
+
+  // Track active short smoothly via IntersectionObserver as user scrolls the snap feed
+  useEffect(() => {
+    const root = feedRef.current;
+    if (!root || shorts.length === 0) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        let bestIdx = -1;
+        let bestRatio = 0;
+        for (const entry of entries) {
+          if (entry.intersectionRatio >= 0.6 && entry.intersectionRatio > bestRatio) {
+            const raw = (entry.target as HTMLElement).dataset.shortIdx;
+            const idx = raw !== undefined ? Number(raw) : -1;
+            if (Number.isInteger(idx) && idx >= 0 && idx < shorts.length) {
+              bestRatio = entry.intersectionRatio;
+              bestIdx = idx;
+            }
+          }
+        }
+        if (bestIdx >= 0) {
+          setActiveIdx((prev) => {
+            if (prev === bestIdx) return prev;
+            setPaused(false);
+            setTapFeedback(null);
+            setProgressPct(0);
+            setCommentsOpen(false);
+            setMoreOpen(false);
+            return bestIdx;
+          });
+        }
+      },
+      { root, threshold: [0.55, 0.65, 0.8, 0.95] }
+    );
+
+    slideRefs.current.forEach((el) => {
+      if (el) observer.observe(el);
+    });
+    return () => observer.disconnect();
+  }, [shorts.length]);
 
   useEffect(() => {
     const vid = current?.videoId;
@@ -221,21 +247,34 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
     setProgressPct(0);
   }, [activeIdx, paused, shorts.length]);
 
+  const scrollToShort = useCallback(
+    (targetIdx: number) => {
+      const clamped = Math.max(0, Math.min(shorts.length - 1, targetIdx));
+      const root = feedRef.current;
+      const slideEl = slideRefs.current[clamped];
+      setCommentsOpen(false);
+      setMoreOpen(false);
+      setPaused(false);
+      setTapFeedback(null);
+      if (slideEl) {
+        slideEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else if (root) {
+        root.scrollTo({ top: clamped * root.clientHeight, behavior: 'smooth' });
+      }
+      setActiveIdx(clamped);
+    },
+    [shorts.length]
+  );
+
   const goPrev = useCallback(() => {
     if (activeIdx <= 0) return;
-    setCommentsOpen(false);
-    setMoreOpen(false);
-    setPaused(false);
-    setActiveIdx((i) => Math.max(0, i - 1));
-  }, [activeIdx]);
+    scrollToShort(activeIdx - 1);
+  }, [activeIdx, scrollToShort]);
 
   const goNext = useCallback(() => {
     if (activeIdx >= shorts.length - 1) return;
-    setCommentsOpen(false);
-    setMoreOpen(false);
-    setPaused(false);
-    setActiveIdx((i) => Math.min(shorts.length - 1, i + 1));
-  }, [activeIdx, shorts.length]);
+    scrollToShort(activeIdx + 1);
+  }, [activeIdx, scrollToShort, shorts.length]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -249,12 +288,12 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
         goNext();
       } else if (e.key === ' ') {
         e.preventDefault();
-        setPaused((p) => !p);
+        handleTogglePlayPause();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [goNext, goPrev]);
+  }, [goNext, goPrev, handleTogglePlayPause]);
 
   const shortReactBusyRef = useRef(false);
   const countedShortIdsRef = useRef<Set<string>>(new Set());
@@ -581,37 +620,13 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
   };
 
   const handleSeek = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.stopPropagation();
     const el = videoRefs.current[activeIdx];
     if (!el || !Number.isFinite(el.duration) || el.duration <= 0) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
     el.currentTime = ratio * el.duration;
     setProgressPct(ratio * 100);
-  };
-
-  const handleTouchStart = (e: React.TouchEvent) => {
-    touchStartYRef.current = e.touches[0]?.clientY ?? null;
-  };
-
-  const handleTouchEnd = (e: React.TouchEvent) => {
-    const startY = touchStartYRef.current;
-    touchStartYRef.current = null;
-    if (startY === null || commentsOpen || moreOpen) return;
-    const endY = e.changedTouches[0]?.clientY ?? startY;
-    const delta = startY - endY;
-    if (Math.abs(delta) < 55) return;
-    if (delta > 0) goNext();
-    else goPrev();
-  };
-
-  const handleWheel = (e: React.WheelEvent) => {
-    if (commentsOpen || moreOpen) return;
-    const now = Date.now();
-    if (now - wheelLockRef.current < 450) return;
-    if (Math.abs(e.deltaY) < 40) return;
-    wheelLockRef.current = now;
-    if (e.deltaY > 0) goNext();
-    else goPrev();
   };
 
   if (shorts.length === 0) {
@@ -632,437 +647,420 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
     );
   }
 
-  const displayLikes = current ? Math.max(0, (current.likesCount || 0) + (likeDeltaMap[current.videoId] || 0)) : 0;
-  const displayComments = current
-    ? Math.max(
-        (current.commentsCount || 0) + (commentDeltaMap[current.videoId] || 0),
-        commentsOpen ? comments.length : 0
-      )
-    : 0;
-  const saved = current ? isSaved(current.videoId) : false;
-  const liked = current ? reactionMap[current.videoId] === 'like' : false;
-  const disliked = current ? reactionMap[current.videoId] === 'dislike' : false;
-  const subbed = current ? isSubscribed(current.ownerUid) : false;
-  const currentChannelMeta = current
-    ? resolveChannelMeta(current.ownerUid, {
-        name: current.channelName,
-        handle: current.channelHandle,
-        avatarUrl: current.channelAvatar,
-      })
-    : null;
-  const currentCreatorName = currentChannelMeta?.name || current?.channelName || 'Creator';
-  const currentCreatorAvatar = currentChannelMeta?.avatarUrl || current?.channelAvatar || '';
+  const currentDisliked = current ? reactionMap[current.videoId] === 'dislike' : false;
   const iconShadow = 'drop-shadow-[0_1.5px_4px_rgba(0,0,0,0.75)]';
 
   return (
     <div
-      onWheel={handleWheel}
       className={`relative bg-black text-white flex items-center justify-center overflow-hidden select-none ${
         isAdmin
           ? 'h-[calc(100dvh-5.15rem)] md:h-[calc(100vh-3.5rem)]'
           : 'h-[calc(100dvh-3.5rem)] md:h-[calc(100vh-3.5rem)]'
       }`}
     >
-      {/* Full-bleed vertical player on mobile, centered 9:16 card on desktop */}
-      <div
-        onTouchStart={handleTouchStart}
-        onTouchEnd={handleTouchEnd}
-        className="relative w-full h-full md:w-auto md:aspect-[9/16] md:h-[calc(100%-24px)] md:rounded-2xl overflow-hidden bg-neutral-950"
-      >
-        {current && (
-          <>
-            {current.thumbnailUrl && (
-              <img
-                src={current.thumbnailUrl}
-                alt=""
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 w-full h-full object-cover blur-2xl scale-110 opacity-35"
-              />
-            )}
+      {/* Full-bleed vertical scroll-snap feed on mobile, centered 9:16 card on desktop */}
+      <div className="relative w-full h-full md:w-auto md:aspect-[9/16] md:h-[calc(100%-24px)] md:rounded-2xl overflow-hidden bg-black">
+        <div
+          ref={feedRef}
+          className={`w-full h-full snap-y snap-mandatory overscroll-y-contain no-scrollbar ${
+            commentsOpen || moreOpen ? 'overflow-y-hidden' : 'overflow-y-scroll'
+          }`}
+        >
+          {shorts.map((item, idx) => {
+            const isActive = idx === activeIdx;
+            const shouldMountMedia = Math.abs(idx - activeIdx) <= 1;
+            const itemLikes = Math.max(0, (item.likesCount || 0) + (likeDeltaMap[item.videoId] || 0));
+            const itemComments = Math.max(
+              (item.commentsCount || 0) + (commentDeltaMap[item.videoId] || 0),
+              isActive && commentsOpen ? comments.length : 0
+            );
+            const itemSaved = isSaved(item.videoId);
+            const itemLiked = reactionMap[item.videoId] === 'like';
+            const itemSubbed = isSubscribed(item.ownerUid);
+            const chMeta = resolveChannelMeta(item.ownerUid, {
+              name: item.channelName,
+              handle: item.channelHandle,
+              avatarUrl: item.channelAvatar,
+            });
+            const creatorName = chMeta?.name || item.channelName || 'Creator';
+            const creatorAvatar = chMeta?.avatarUrl || item.channelAvatar || '';
+            const overlayText = metaMap[item.videoId]?.overlayText || item.overlayText;
+            const filterClass = getVideoFilterClass(metaMap[item.videoId]?.filterPreset || item.filterPreset);
 
-            {isYouTubeEmbedVideo(current) && getVideoYouTubeId(current) ? (
-              <iframe
-                key={current.videoId}
-                src={getYouTubeEmbedUrl(getVideoYouTubeId(current)!)}
-                title={current.title}
-                className="relative z-[1] w-full h-full border-0"
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                allowFullScreen
-                referrerPolicy="strict-origin-when-cross-origin"
-              />
-            ) : (
-              <video
-                key={current.videoId}
-                ref={(el) => {
-                  videoRefs.current[activeIdx] = el;
-                }}
-                src={current.videoUrl}
-                poster={current.thumbnailUrl || undefined}
-                loop={!autoAdvance || activeIdx >= shorts.length - 1}
-                muted={muted}
-                playsInline
-                autoPlay
-                onTimeUpdate={(e) => {
-                  const v = e.currentTarget;
-                  if (Number.isFinite(v.duration) && v.duration > 0) {
-                    setProgressPct((v.currentTime / v.duration) * 100);
-                  }
-                }}
-                onEnded={() => {
-                  markAnnouncementSeen(current.videoId);
-                  trackViralEvent(current.videoId, 'complete');
-                  if (autoAdvance && activeIdx < shorts.length - 1) {
-                    goNext();
-                  }
-                }}
-                onError={() => setErrorMap((prev) => ({ ...prev, [current.videoId]: true }))}
-                onCanPlay={() => setErrorMap((prev) => ({ ...prev, [current.videoId]: false }))}
-                onClick={() => revealControls(true)}
-                className={`relative z-[1] w-full h-full object-contain cursor-pointer ${getVideoFilterClass(
-                  metaMap[current.videoId]?.filterPreset || current.filterPreset
-                )}`}
-              />
-            )}
-
-            {/* Top subtle scrim for crisp white icons */}
-            <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/55 via-black/15 to-transparent z-[5]" />
-
-            {/* Optional Creator Overlay Text */}
-            {(metaMap[current.videoId]?.overlayText || current.overlayText) && !errorMap[current.videoId] && (
-              <div className="pointer-events-none absolute top-16 inset-x-4 flex justify-center z-10">
-                <span className="px-3 py-1 rounded-lg bg-black/55 backdrop-blur-sm text-white text-sm font-bold drop-shadow text-center max-w-[85%]">
-                  {metaMap[current.videoId]?.overlayText || current.overlayText}
-                </span>
-              </div>
-            )}
-
-            {/* Playback error overlay */}
-            {errorMap[current.videoId] && (
-              <div className="absolute inset-0 bg-neutral-950/90 flex flex-col items-center justify-center p-6 text-center gap-2 z-10">
-                <Clapperboard className="w-9 h-9 text-rose-500" />
-                <p className="text-sm font-semibold">
-                  {isBn ? 'শর্ট ভিডিও ফাইলটি সার্ভারে নেই' : 'Short video file is unavailable'}
-                </p>
-                <p className="text-xs text-neutral-300 max-w-xs">
-                  {isBn
-                    ? 'সার্ভার রিসেট হওয়ায় লোকাল ফাইলটি মুছে গেছে। অনুগ্রহ করে আবার আপলোড করুন।'
-                    : 'Please re-upload this short to restore playback.'}
-                </p>
-              </div>
-            )}
-
-            {/* Center vertical playback stack (Prev · Pause/Play · Next) matching reference */}
-            {!errorMap[current.videoId] && (
+            return (
               <div
-                className={`pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-4 z-10 transition-opacity duration-200 ${
-                  controlsVisible || paused ? 'opacity-100' : 'opacity-0'
-                }`}
-              >
-                <button
-                  type="button"
-                  disabled={activeIdx === 0}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    goPrev();
-                  }}
-                  aria-label={isBn ? 'আগের শর্ট' : 'Previous short'}
-                  className={`pointer-events-auto w-11 h-11 rounded-full bg-black/45 backdrop-blur-sm flex items-center justify-center text-white transition active:scale-95 cursor-pointer disabled:opacity-30 disabled:cursor-default ${
-                    !controlsVisible && !paused ? 'pointer-events-none' : ''
-                  }`}
-                >
-                  <SkipPrevIcon className="w-5 h-5" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setPaused((p) => !p);
-                  }}
-                  aria-label={paused ? (isBn ? 'চালু করুন' : 'Play') : isBn ? 'থামান' : 'Pause'}
-                  className={`pointer-events-auto w-14 h-14 rounded-full bg-black/50 backdrop-blur-sm flex items-center justify-center text-white transition active:scale-95 cursor-pointer ${
-                    !controlsVisible && !paused ? 'pointer-events-none' : ''
-                  }`}
-                >
-                  {paused ? (
-                    <Play className="w-7 h-7 ml-0.5" fill="currentColor" />
-                  ) : (
-                    <Pause className="w-7 h-7" fill="currentColor" />
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  disabled={activeIdx >= shorts.length - 1}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    goNext();
-                  }}
-                  aria-label={isBn ? 'পরের শর্ট' : 'Next short'}
-                  className={`pointer-events-auto w-11 h-11 rounded-full bg-black/45 backdrop-blur-sm flex items-center justify-center text-white transition active:scale-95 cursor-pointer disabled:opacity-30 disabled:cursor-default ${
-                    !controlsVisible && !paused ? 'pointer-events-none' : ''
-                  }`}
-                >
-                  <SkipNextIcon className="w-5 h-5" />
-                </button>
-              </div>
-            )}
-
-            {/* Top-Right Minimal White Overlay Icons matching reference */}
-            <div className="absolute top-3 right-3 flex items-center gap-1 z-20">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setMuted((m) => !m);
+                key={item.videoId}
+                data-short-idx={idx}
+                ref={(el) => {
+                  slideRefs.current[idx] = el;
                 }}
-                aria-label={muted ? (isBn ? 'সাউন্ড চালু' : 'Unmute') : isBn ? 'মিউট' : 'Mute'}
-                className="w-10 h-10 rounded-full flex items-center justify-center text-white hover:bg-black/25 active:scale-95 transition cursor-pointer"
+                className="relative w-full h-full shrink-0 snap-start snap-always overflow-hidden bg-black"
               >
-                {muted ? (
-                  <VolumeX className={`w-6 h-6 ${iconShadow}`} strokeWidth={2} />
-                ) : (
-                  <Volume2 className={`w-6 h-6 ${iconShadow}`} strokeWidth={2} />
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (!user) {
-                    openAuthModal();
-                    return;
-                  }
-                  setNotifOpen((v) => !v);
-                }}
-                aria-label={tr('notifications')}
-                className="relative w-10 h-10 rounded-full flex md:hidden items-center justify-center text-white hover:bg-black/25 active:scale-95 transition cursor-pointer"
-              >
-                <Bell className={`w-6 h-6 ${iconShadow}`} strokeWidth={2} />
-                {user && unreadNotifications > 0 && (
-                  <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                    {unreadNotifications > 99 ? '99+' : unreadNotifications}
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onNavigate('/search');
-                }}
-                aria-label={tr('searchBtn')}
-                className="w-10 h-10 rounded-full flex md:hidden items-center justify-center text-white hover:bg-black/25 active:scale-95 transition cursor-pointer"
-              >
-                <Search className={`w-6 h-6 ${iconShadow}`} strokeWidth={2.1} />
-              </button>
-
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setMoreOpen(true);
-                }}
-                aria-label={isBn ? 'আরও অপশন' : 'More options'}
-                className="w-10 h-10 rounded-full flex items-center justify-center text-white hover:bg-black/25 active:scale-95 transition cursor-pointer"
-              >
-                <MoreHorizontal className={`w-6 h-6 ${iconShadow}`} strokeWidth={2.2} />
-              </button>
-            </div>
-
-            {/* Right Engagement Rail (clean borderless white icons + counts) */}
-            <div className="absolute right-2.5 bottom-4 flex flex-col items-center gap-4 z-20">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void handleReact(current, 'like');
-                }}
-                className="flex flex-col items-center gap-1 active:scale-90 transition cursor-pointer"
-                aria-label={tr('like')}
-              >
-                <Heart
-                  className={`w-7 h-7 ${iconShadow} ${liked ? 'text-rose-500' : 'text-white'}`}
-                  fill={liked ? 'currentColor' : 'none'}
-                  strokeWidth={2}
-                />
-                <span className={`text-[11.5px] font-semibold leading-none text-white ${iconShadow}`}>
-                  {displayLikes > 0 ? formatCompactNumber(displayLikes) : isBn ? 'লাইক' : 'Like'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setCommentsOpen(true);
-                }}
-                className="flex flex-col items-center gap-1 active:scale-90 transition cursor-pointer"
-                aria-label={tr('comments')}
-              >
-                <MessageSquareText className={`w-7 h-7 text-white ${iconShadow}`} strokeWidth={1.9} />
-                <span className={`text-[11.5px] font-semibold leading-none text-white ${iconShadow}`}>
-                  {formatCompactNumber(displayComments)}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void toggleSave(current);
-                }}
-                className="flex flex-col items-center gap-1 active:scale-90 transition cursor-pointer"
-                aria-label={tr('save')}
-              >
-                <Bookmark
-                  className={`w-7 h-7 ${iconShadow} ${saved ? 'text-amber-300' : 'text-white'}`}
-                  fill={saved ? 'currentColor' : 'none'}
-                  strokeWidth={1.9}
-                />
-                <span className={`text-[11.5px] font-semibold leading-none text-white ${iconShadow}`}>
-                  {saved ? (isBn ? 'সেভড' : 'Saved') : isBn ? 'সেভ' : 'Save'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void handleShare();
-                }}
-                className="flex flex-col items-center gap-1 active:scale-90 transition cursor-pointer"
-                aria-label={tr('share')}
-              >
-                <Forward className={`w-7 h-7 text-white ${iconShadow}`} strokeWidth={2} />
-                <span className={`text-[11.5px] font-semibold leading-none text-white ${iconShadow}`}>
-                  {isBn ? 'শেয়ার' : 'Share'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setAutoAdvance((prev) => {
-                    const next = !prev;
-                    notify(
-                      next
-                        ? isBn
-                          ? 'অটো নেক্সট চালু হয়েছে'
-                          : 'Auto-advance enabled'
-                        : isBn
-                          ? 'লুপ মোড চালু হয়েছে'
-                          : 'Loop mode enabled',
-                      'info'
-                    );
-                    return next;
-                  });
-                }}
-                className="flex flex-col items-center gap-1 active:scale-90 transition cursor-pointer"
-                aria-label={isBn ? 'অটো নেক্সট / লুপ' : 'Auto-advance / Loop'}
-              >
-                <RefreshCw
-                  className={`w-6 h-6 ${iconShadow} ${autoAdvance ? 'text-rose-400' : 'text-white'}`}
-                  strokeWidth={2}
-                />
-                <span className={`text-[11.5px] font-semibold leading-none text-white ${iconShadow}`}>
-                  {autoAdvance ? (isBn ? 'অটো' : 'Auto') : isBn ? 'লুপ' : 'Loop'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onNavigate(`/channel/${encodeURIComponent(current.ownerUid)}`);
-                }}
-                aria-label={currentCreatorName}
-                className="w-9 h-9 rounded-lg overflow-hidden border-[1.5px] border-white/85 shadow-lg bg-rose-600 text-white font-bold text-xs flex items-center justify-center active:scale-95 transition cursor-pointer"
-              >
-                {currentCreatorAvatar || current.thumbnailUrl ? (
-                  <img
-                    src={currentCreatorAvatar || current.thumbnailUrl}
-                    alt={currentCreatorName}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  currentCreatorName.charAt(0).toUpperCase()
-                )}
-              </button>
-            </div>
-
-            {/* Bottom Creator Info & Title Overlay */}
-            <div className="absolute inset-x-0 bottom-0 pt-20 pb-4 pl-3.5 pr-16 bg-gradient-to-t from-black/85 via-black/45 to-transparent space-y-2 z-10 pointer-events-none">
-              <div className="flex items-center gap-2.5 pointer-events-auto">
-                <button
-                  type="button"
-                  onClick={() => onNavigate(`/channel/${encodeURIComponent(current.ownerUid)}`)}
-                  className="w-9 h-9 rounded-full overflow-hidden ring-1 ring-white/40 bg-rose-600 text-white font-bold text-sm flex items-center justify-center shrink-0 cursor-pointer"
-                >
-                  {currentCreatorAvatar ? (
-                    <img
-                      src={currentCreatorAvatar}
-                      alt={currentCreatorName}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
+                {/* Media layer (mount live video/iframe only for active + adjacent slides for smooth 60fps scrolling) */}
+                {shouldMountMedia ? (
+                  isYouTubeEmbedVideo(item) && getVideoYouTubeId(item) ? (
+                    <iframe
+                      src={getYouTubeEmbedUrl(getVideoYouTubeId(item)!)}
+                      title={item.title}
+                      className="relative z-[1] w-full h-full border-0"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                      allowFullScreen
+                      referrerPolicy="strict-origin-when-cross-origin"
                     />
                   ) : (
-                    currentCreatorName.charAt(0).toUpperCase()
-                  )}
-                </button>
+                    <video
+                      ref={(el) => {
+                        videoRefs.current[idx] = el;
+                      }}
+                      src={item.videoUrl}
+                      poster={item.thumbnailUrl || undefined}
+                      loop={!autoAdvance || idx >= shorts.length - 1}
+                      muted={muted}
+                      playsInline
+                      preload={isActive ? 'auto' : 'metadata'}
+                      autoPlay={isActive && !paused}
+                      onTimeUpdate={(e) => {
+                        if (!isActive) return;
+                        const v = e.currentTarget;
+                        if (Number.isFinite(v.duration) && v.duration > 0) {
+                          setProgressPct((v.currentTime / v.duration) * 100);
+                        }
+                      }}
+                      onEnded={() => {
+                        if (!isActive) return;
+                        markAnnouncementSeen(item.videoId);
+                        trackViralEvent(item.videoId, 'complete');
+                        if (autoAdvance && idx < shorts.length - 1) {
+                          goNext();
+                        }
+                      }}
+                      onError={() => setErrorMap((prev) => ({ ...prev, [item.videoId]: true }))}
+                      onCanPlay={() => setErrorMap((prev) => ({ ...prev, [item.videoId]: false }))}
+                      onClick={handleTogglePlayPause}
+                      className={`relative z-[1] w-full h-full object-cover cursor-pointer ${filterClass}`}
+                    />
+                  )
+                ) : item.thumbnailUrl ? (
+                  <img
+                    src={item.thumbnailUrl}
+                    alt={item.title}
+                    loading="lazy"
+                    className={`relative z-[1] w-full h-full object-cover ${filterClass}`}
+                  />
+                ) : (
+                  <div className="relative z-[1] w-full h-full bg-neutral-950" />
+                )}
 
-                <button
-                  type="button"
-                  onClick={() => onNavigate(`/channel/${encodeURIComponent(current.ownerUid)}`)}
-                  className={`font-bold text-[14px] text-white hover:underline cursor-pointer inline-flex items-center gap-1 min-w-0 truncate ${iconShadow}`}
-                >
-                  <span className="truncate">@{currentCreatorName}</span>
-                  {isChannelVerified(current.ownerUid) && <BadgeCheck className="w-4 h-4 text-sky-400 shrink-0" />}
-                </button>
+                {/* Top subtle scrim for crisp white icons */}
+                <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/50 via-black/15 to-transparent z-[5]" />
 
-                {user?.uid !== current.ownerUid && (
+                {/* Optional Creator Overlay Text */}
+                {overlayText && !errorMap[item.videoId] && (
+                  <div className="pointer-events-none absolute top-16 inset-x-4 flex justify-center z-10">
+                    <span className="px-3 py-1 rounded-lg bg-black/55 backdrop-blur-sm text-white text-sm font-bold drop-shadow text-center max-w-[85%]">
+                      {overlayText}
+                    </span>
+                  </div>
+                )}
+
+                {/* Playback error overlay */}
+                {errorMap[item.videoId] && (
+                  <div className="absolute inset-0 bg-neutral-950/90 flex flex-col items-center justify-center p-6 text-center gap-2 z-10">
+                    <Clapperboard className="w-9 h-9 text-rose-500" />
+                    <p className="text-sm font-semibold">
+                      {isBn ? 'শর্ট ভিডিও ফাইলটি সার্ভারে নেই' : 'Short video file is unavailable'}
+                    </p>
+                    <p className="text-xs text-neutral-300 max-w-xs">
+                      {isBn
+                        ? 'সার্ভার রিসেট হওয়ায় লোকাল ফাইলটি মুছে গেছে। অনুগ্রহ করে আবার আপলোড করুন।'
+                        : 'Please re-upload this short to restore playback.'}
+                    </p>
+                  </div>
+                )}
+
+                {/* Clean subtle center icon — ONLY visible while paused or briefly after tap */}
+                {isActive && !errorMap[item.videoId] && (paused || tapFeedback) && (
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-10">
+                    <div
+                      className={`w-16 h-16 rounded-full bg-black/45 backdrop-blur-sm flex items-center justify-center text-white transition-opacity duration-300 ${
+                        paused || tapFeedback ? 'opacity-100 scale-100' : 'opacity-0 scale-90'
+                      }`}
+                    >
+                      {paused || tapFeedback === 'pause' ? (
+                        <Play className="w-8 h-8 ml-1" fill="currentColor" />
+                      ) : (
+                        <Pause className="w-8 h-8" fill="currentColor" />
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Top-Right Minimal White Overlay Icons */}
+                <div className="absolute top-3 right-3 flex items-center gap-1 z-20">
                   <button
                     type="button"
-                    onClick={() =>
-                      void toggleSubscribe({
-                        uid: current.ownerUid,
-                        name: currentCreatorName,
-                        avatarUrl: currentCreatorAvatar || undefined,
-                      })
-                    }
-                    className={`shrink-0 whitespace-nowrap h-8 px-3.5 rounded-full text-xs font-semibold cursor-pointer transition ${
-                      subbed
-                        ? 'bg-white/20 backdrop-blur-md text-white border border-white/30'
-                        : 'bg-white text-neutral-950 hover:bg-neutral-100'
-                    }`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setMuted((m) => !m);
+                    }}
+                    aria-label={muted ? (isBn ? 'সাউন্ড চালু' : 'Unmute') : isBn ? 'মিউট' : 'Mute'}
+                    className="w-10 h-10 rounded-full flex items-center justify-center text-white hover:bg-black/25 active:scale-95 transition cursor-pointer"
                   >
-                    {subbed ? tr('subscribed') : tr('subscribe')}
+                    {muted ? (
+                      <VolumeX className={`w-6 h-6 ${iconShadow}`} strokeWidth={2} />
+                    ) : (
+                      <Volume2 className={`w-6 h-6 ${iconShadow}`} strokeWidth={2} />
+                    )}
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!user) {
+                        openAuthModal();
+                        return;
+                      }
+                      setNotifOpen((v) => !v);
+                    }}
+                    aria-label={tr('notifications')}
+                    className="relative w-10 h-10 rounded-full flex md:hidden items-center justify-center text-white hover:bg-black/25 active:scale-95 transition cursor-pointer"
+                  >
+                    <Bell className={`w-6 h-6 ${iconShadow}`} strokeWidth={2} />
+                    {user && unreadNotifications > 0 && (
+                      <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                        {unreadNotifications > 99 ? '99+' : unreadNotifications}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onNavigate('/search');
+                    }}
+                    aria-label={tr('searchBtn')}
+                    className="w-10 h-10 rounded-full flex md:hidden items-center justify-center text-white hover:bg-black/25 active:scale-95 transition cursor-pointer"
+                  >
+                    <Search className={`w-6 h-6 ${iconShadow}`} strokeWidth={2.1} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setMoreOpen(true);
+                    }}
+                    aria-label={isBn ? 'আরও অপশন' : 'More options'}
+                    className="w-10 h-10 rounded-full flex items-center justify-center text-white hover:bg-black/25 active:scale-95 transition cursor-pointer"
+                  >
+                    <MoreHorizontal className={`w-6 h-6 ${iconShadow}`} strokeWidth={2.2} />
+                  </button>
+                </div>
+
+                {/* Right Engagement Rail (clean borderless white icons + counts) */}
+                <div className="absolute right-2.5 bottom-4 flex flex-col items-center gap-4 z-20">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleReact(item, 'like');
+                    }}
+                    className="flex flex-col items-center gap-1 active:scale-90 transition cursor-pointer"
+                    aria-label={tr('like')}
+                  >
+                    <Heart
+                      className={`w-7 h-7 ${iconShadow} ${itemLiked ? 'text-rose-500' : 'text-white'}`}
+                      fill={itemLiked ? 'currentColor' : 'none'}
+                      strokeWidth={2}
+                    />
+                    <span className={`text-[11.5px] font-semibold leading-none text-white ${iconShadow}`}>
+                      {itemLikes > 0 ? formatCompactNumber(itemLikes) : isBn ? 'লাইক' : 'Like'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setCommentsOpen(true);
+                    }}
+                    className="flex flex-col items-center gap-1 active:scale-90 transition cursor-pointer"
+                    aria-label={tr('comments')}
+                  >
+                    <MessageSquareText className={`w-7 h-7 text-white ${iconShadow}`} strokeWidth={1.9} />
+                    <span className={`text-[11.5px] font-semibold leading-none text-white ${iconShadow}`}>
+                      {formatCompactNumber(itemComments)}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void toggleSave(item);
+                    }}
+                    className="flex flex-col items-center gap-1 active:scale-90 transition cursor-pointer"
+                    aria-label={tr('save')}
+                  >
+                    <Bookmark
+                      className={`w-7 h-7 ${iconShadow} ${itemSaved ? 'text-amber-300' : 'text-white'}`}
+                      fill={itemSaved ? 'currentColor' : 'none'}
+                      strokeWidth={1.9}
+                    />
+                    <span className={`text-[11.5px] font-semibold leading-none text-white ${iconShadow}`}>
+                      {itemSaved ? (isBn ? 'সেভড' : 'Saved') : isBn ? 'সেভ' : 'Save'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleShare();
+                    }}
+                    className="flex flex-col items-center gap-1 active:scale-90 transition cursor-pointer"
+                    aria-label={tr('share')}
+                  >
+                    <Forward className={`w-7 h-7 text-white ${iconShadow}`} strokeWidth={2} />
+                    <span className={`text-[11.5px] font-semibold leading-none text-white ${iconShadow}`}>
+                      {isBn ? 'শেয়ার' : 'Share'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setAutoAdvance((prev) => {
+                        const next = !prev;
+                        notify(
+                          next
+                            ? isBn
+                              ? 'অটো নেক্সট চালু হয়েছে'
+                              : 'Auto-advance enabled'
+                            : isBn
+                              ? 'লুপ মোড চালু হয়েছে'
+                              : 'Loop mode enabled',
+                          'info'
+                        );
+                        return next;
+                      });
+                    }}
+                    className="flex flex-col items-center gap-1 active:scale-90 transition cursor-pointer"
+                    aria-label={isBn ? 'অটো নেক্সট / লুপ' : 'Auto-advance / Loop'}
+                  >
+                    <RefreshCw
+                      className={`w-6 h-6 ${iconShadow} ${autoAdvance ? 'text-rose-400' : 'text-white'}`}
+                      strokeWidth={2}
+                    />
+                    <span className={`text-[11.5px] font-semibold leading-none text-white ${iconShadow}`}>
+                      {autoAdvance ? (isBn ? 'অটো' : 'Auto') : isBn ? 'লুপ' : 'Loop'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onNavigate(`/channel/${encodeURIComponent(item.ownerUid)}`);
+                    }}
+                    aria-label={creatorName}
+                    className="w-9 h-9 rounded-lg overflow-hidden border-[1.5px] border-white/85 shadow-lg bg-rose-600 text-white font-bold text-xs flex items-center justify-center active:scale-95 transition cursor-pointer"
+                  >
+                    {creatorAvatar || item.thumbnailUrl ? (
+                      <img
+                        src={creatorAvatar || item.thumbnailUrl}
+                        alt={creatorName}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      creatorName.charAt(0).toUpperCase()
+                    )}
+                  </button>
+                </div>
+
+                {/* Bottom Creator Info & Title Overlay */}
+                <div className="absolute inset-x-0 bottom-0 pt-20 pb-4 pl-3.5 pr-16 bg-gradient-to-t from-black/85 via-black/45 to-transparent space-y-2 z-10 pointer-events-none">
+                  <div className="flex items-center gap-2.5 pointer-events-auto">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onNavigate(`/channel/${encodeURIComponent(item.ownerUid)}`);
+                      }}
+                      className="w-9 h-9 rounded-full overflow-hidden ring-1 ring-white/40 bg-rose-600 text-white font-bold text-sm flex items-center justify-center shrink-0 cursor-pointer"
+                    >
+                      {creatorAvatar ? (
+                        <img
+                          src={creatorAvatar}
+                          alt={creatorName}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        creatorName.charAt(0).toUpperCase()
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onNavigate(`/channel/${encodeURIComponent(item.ownerUid)}`);
+                      }}
+                      className={`font-bold text-[14px] text-white hover:underline cursor-pointer inline-flex items-center gap-1 min-w-0 truncate ${iconShadow}`}
+                    >
+                      <span className="truncate">@{creatorName}</span>
+                      {isChannelVerified(item.ownerUid) && <BadgeCheck className="w-4 h-4 text-sky-400 shrink-0" />}
+                    </button>
+
+                    {user?.uid !== item.ownerUid && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void toggleSubscribe({
+                            uid: item.ownerUid,
+                            name: creatorName,
+                            avatarUrl: creatorAvatar || undefined,
+                          });
+                        }}
+                        className={`shrink-0 whitespace-nowrap h-8 px-3.5 rounded-full text-xs font-semibold cursor-pointer transition ${
+                          itemSubbed
+                            ? 'bg-white/20 backdrop-blur-md text-white border border-white/30'
+                            : 'bg-white text-neutral-950 hover:bg-neutral-100'
+                        }`}
+                      >
+                        {itemSubbed ? tr('subscribed') : tr('subscribe')}
+                      </button>
+                    )}
+                  </div>
+
+                  <p className={`text-[13.5px] font-medium text-white leading-snug line-clamp-2 ${iconShadow}`}>
+                    {item.title}
+                  </p>
+                </div>
+
+                {/* Thin Bottom Red Progress Bar */}
+                {isActive && (
+                  <div
+                    onClick={handleSeek}
+                    className="absolute inset-x-0 bottom-0 h-[3px] bg-white/25 z-30 cursor-pointer"
+                    aria-hidden="true"
+                  >
+                    <div
+                      className="h-full bg-[#ff0033] transition-[width] duration-150"
+                      style={{ width: `${Math.min(100, Math.max(0, progressPct))}%` }}
+                    />
+                  </div>
                 )}
               </div>
-
-              <p className={`text-[13.5px] font-medium text-white leading-snug line-clamp-2 ${iconShadow}`}>
-                {current.title}
-              </p>
-            </div>
-
-            {/* Thin Bottom Red Progress Bar matching reference */}
-            <div
-              onClick={handleSeek}
-              className="absolute inset-x-0 bottom-0 h-[3px] bg-white/25 z-30 cursor-pointer"
-              aria-hidden="true"
-            >
-              <div
-                className="h-full bg-[#ff0033] transition-[width] duration-150"
-                style={{ width: `${Math.min(100, Math.max(0, progressPct))}%` }}
-              />
-            </div>
-          </>
-        )}
+            );
+          })}
+        </div>
 
         {/* More Options Bottom Sheet */}
         {moreOpen && current && (
@@ -1092,8 +1090,8 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
                 }}
                 className="w-full px-3.5 py-2.5 rounded-xl hover:bg-white/10 flex items-center gap-3 text-left cursor-pointer"
               >
-                <ThumbsDown className={`w-5 h-5 ${disliked ? 'text-rose-400' : 'text-white/80'}`} />
-                <span>{disliked ? (isBn ? 'ডিসলাইক সরান' : 'Remove dislike') : isBn ? 'ডিসলাইক' : 'Dislike'}</span>
+                <ThumbsDown className={`w-5 h-5 ${currentDisliked ? 'text-rose-400' : 'text-white/80'}`} />
+                <span>{currentDisliked ? (isBn ? 'ডিসলাইক সরান' : 'Remove dislike') : isBn ? 'ডিসলাইক' : 'Dislike'}</span>
               </button>
               <button
                 type="button"
@@ -1150,7 +1148,12 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
             >
               <div className="flex items-center justify-between px-4 py-3 border-b border-neutral-800 shrink-0">
                 <span className="font-semibold text-sm text-white">
-                  {tr('comments')} {displayComments > 0 ? `(${formatCompactNumber(displayComments)})` : ''}
+                  {tr('comments')}{' '}
+                  {current && Math.max((current.commentsCount || 0) + (commentDeltaMap[current.videoId] || 0), comments.length) > 0
+                    ? `(${formatCompactNumber(
+                        Math.max((current.commentsCount || 0) + (commentDeltaMap[current.videoId] || 0), comments.length)
+                      )})`
+                    : ''}
                 </span>
                 <button
                   type="button"

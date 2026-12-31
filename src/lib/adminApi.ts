@@ -136,6 +136,21 @@ export interface ServerSecurityPayload {
   mandatory2fa: boolean;
 }
 
+export interface SuperAdminIdentityPayload {
+  ok: boolean;
+  phoneLocal: string;
+  phoneMasked: string;
+  email: string;
+  updatedAt: string;
+  updatedBy: string;
+  bulksmsConfigured?: boolean;
+  refreshedSession?: {
+    token: string;
+    maskedPhone: string;
+    expiresAt: number;
+  };
+}
+
 export interface ServerBackupMeta {
   backupId: string;
   label: string;
@@ -208,7 +223,9 @@ export interface ServerDirectoryUser {
   displayName: string;
   photoURL?: string;
   emailMasked?: string;
+  fullEmail?: string;
   maskedPhone?: string;
+  fullPhone?: string;
   phoneVerified: boolean;
   emailVerified: boolean;
   adminVerified?: boolean;

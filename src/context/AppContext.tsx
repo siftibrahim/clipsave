@@ -110,6 +110,7 @@ interface AppContextValue {
   refreshPhoneStatus: () => Promise<void>;
   sendOtp: (phone: string, purpose: 'verify' | 'super_admin_login') => Promise<{ maskedPhone: string; expiresInSec: number }>;
   verifyOtp: (phone: string, otp: string, purpose: 'verify' | 'super_admin_login') => Promise<{ role?: string; maskedPhone: string }>;
+  updateSuperAdminSession: (session: SuperAdminSession) => void;
   signOutSuperAdmin: () => Promise<void>;
   authModalOpen: boolean;
   openAuthModal: () => void;
@@ -2164,6 +2165,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [lang, myChannel?.handle, myChannel?.name, myChannel?.subscribersCount, myChannel?.videosCount, notify, profile?.displayName, tr]
   );
 
+  const updateSuperAdminSession = useCallback((nextSession: SuperAdminSession) => {
+    setSuperAdminSession(nextSession);
+  }, []);
+
   const signOutSuperAdmin = useCallback(async () => {
     const token = superAdminSession?.token;
     setSuperAdminSession(null);
@@ -2319,7 +2324,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             s.channelUid === user.uid ? { ...s, channelName: next.name, channelAvatar: next.avatarUrl } : s
           )
         );
-        if (profile && (patch.name !== undefined || patch.avatarUrl !== undefined)) {
+        if (patch.name !== undefined || patch.avatarUrl !== undefined) {
           setProfile((prev) =>
             prev
               ? {
@@ -3008,6 +3013,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         refreshPhoneStatus,
         sendOtp,
         verifyOtp,
+        updateSuperAdminSession,
         signOutSuperAdmin,
         authModalOpen,
         openAuthModal,

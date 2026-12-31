@@ -46,7 +46,6 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import defaultBanner from '../assets/images/channel_banner_art_1798189639962.jpg';
 import { ChannelSupportChatModal } from '../components/ChannelSupportChatModal';
 import { NotificationCenter } from '../components/NotificationCenter';
 import { VerificationGate } from '../components/VerificationGate';
@@ -1202,57 +1201,78 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
         )}
       </div>
 
-      {/* Inset Rounded Banner (instant gradient placeholder + eager high-priority fade-in) */}
-      <div className="px-4 sm:px-6 pt-1 md:pt-3">
-        <div className="relative h-28 sm:h-44 md:h-52 rounded-xl sm:rounded-2xl overflow-hidden bg-gradient-to-br from-rose-500/20 via-neutral-200 to-amber-500/20 dark:from-rose-950/50 dark:via-neutral-900 dark:to-neutral-800">
-          <img
-            src={channel.bannerUrl || defaultBanner}
-            alt={channel.name}
-            loading="eager"
-            decoding="async"
-            fetchPriority="high"
-            onLoad={() => setBannerLoaded(true)}
-            onError={() => setBannerLoaded(true)}
-            className={`w-full h-full object-cover transition-opacity duration-300 ${
-              bannerLoaded ? 'opacity-100' : 'opacity-0'
-            }`}
-          />
-          {isOwner && (
-            <>
-              <button
-                type="button"
-                disabled={uploadingAsset}
-                onClick={() => bannerRef.current?.click()}
-                className="w-8 h-8 rounded-full bg-black/55 hover:bg-black/75 text-white inline-flex items-center justify-center cursor-pointer transition absolute bottom-2 right-2"
-                aria-label={tr('uploadBanner')}
-                title={tr('uploadBanner')}
-              >
-                <Camera className="w-4 h-4" />
-              </button>
-              <input ref={bannerRef} type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleAssetUpload(f, 'banner'); }} />
-            </>
-          )}
+      {/* Inset Rounded Banner — NO default stock photo; matches a brand new YouTube channel */}
+      {(channel.bannerUrl || isOwner) && (
+        <div className="px-4 sm:px-6 pt-1 md:pt-3">
+          <div className="relative h-28 sm:h-44 md:h-52 rounded-xl sm:rounded-2xl overflow-hidden border border-neutral-200/80 dark:border-neutral-800 bg-neutral-100 dark:bg-neutral-900">
+            {channel.bannerUrl ? (
+              <img
+                src={channel.bannerUrl}
+                alt={channel.name}
+                loading="eager"
+                decoding="async"
+                fetchPriority="high"
+                onLoad={() => setBannerLoaded(true)}
+                onError={() => setBannerLoaded(true)}
+                className={`w-full h-full object-cover transition-opacity duration-300 ${
+                  bannerLoaded ? 'opacity-100' : 'opacity-0'
+                }`}
+              />
+            ) : (
+              isOwner && (
+                <button
+                  type="button"
+                  disabled={uploadingAsset}
+                  onClick={() => bannerRef.current?.click()}
+                  className="w-full h-full flex flex-col items-center justify-center gap-1.5 text-neutral-500 dark:text-neutral-400 hover:bg-neutral-200/60 dark:hover:bg-neutral-800/60 cursor-pointer transition"
+                >
+                  <Camera className="w-5 h-5" />
+                  <span className="text-xs font-semibold">{tr('uploadBanner')}</span>
+                </button>
+              )
+            )}
+            {isOwner && (
+              <>
+                {channel.bannerUrl && (
+                  <button
+                    type="button"
+                    disabled={uploadingAsset}
+                    onClick={() => bannerRef.current?.click()}
+                    className="w-8 h-8 rounded-full bg-black/55 hover:bg-black/75 text-white inline-flex items-center justify-center cursor-pointer transition absolute bottom-2 right-2"
+                    aria-label={tr('uploadBanner')}
+                    title={tr('uploadBanner')}
+                  >
+                    <Camera className="w-4 h-4" />
+                  </button>
+                )}
+                <input ref={bannerRef} type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleAssetUpload(f, 'banner'); }} />
+              </>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Clean Side-by-Side Avatar + Identity Section */}
       <div className="px-4 sm:px-6 pt-4">
         <div className="flex items-start gap-3.5 sm:gap-5">
-          <div className="relative w-[72px] h-[72px] sm:w-24 sm:h-24 rounded-full overflow-hidden bg-rose-600 text-white text-2xl sm:text-3xl font-bold flex items-center justify-center shrink-0 ring-1 ring-neutral-200/80 dark:ring-neutral-800">
-            {channel.avatarUrl ? (
-              <img src={channel.avatarUrl} alt={channel.name} className="w-full h-full object-cover" />
-            ) : (
-              channel.name.charAt(0).toUpperCase()
-            )}
+          <div className="relative w-[72px] h-[72px] sm:w-24 sm:h-24 shrink-0">
+            <div className="w-full h-full rounded-full overflow-hidden bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 text-2xl sm:text-3xl font-bold flex items-center justify-center ring-1 ring-neutral-200/80 dark:ring-neutral-800">
+              {channel.avatarUrl ? (
+                <img src={channel.avatarUrl} alt={channel.name} className="w-full h-full object-cover" />
+              ) : (
+                channel.name.charAt(0).toUpperCase()
+              )}
+            </div>
             {isOwner && (
               <button
                 type="button"
                 disabled={uploadingAsset}
                 onClick={() => avatarRef.current?.click()}
-                className="absolute inset-0 bg-black/40 opacity-0 hover:opacity-100 flex items-center justify-center text-white cursor-pointer transition"
+                className="absolute bottom-0 right-0 w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-neutral-900/85 hover:bg-neutral-950 text-white border-2 border-white dark:border-[#0F0F0F] flex items-center justify-center cursor-pointer transition shadow-sm"
                 aria-label={tr('uploadAvatar')}
+                title={tr('uploadAvatar')}
               >
-                <Camera className="w-5 h-5" />
+                <Camera className="w-3.5 h-3.5" />
               </button>
             )}
             <input ref={avatarRef} type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleAssetUpload(f, 'avatar'); }} />

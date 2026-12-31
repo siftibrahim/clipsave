@@ -30,7 +30,9 @@ export interface UserProfile {
   phoneVerified?: boolean;
   adminVerified?: boolean;
   emailMasked?: string;
+  fullEmail?: string;
   maskedPhone?: string;
+  fullPhone?: string;
   source?: 'firestore' | 'server_directory';
   language: AppLanguage;
   theme: AppTheme;

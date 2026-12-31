@@ -91,12 +91,15 @@ export const AdminUsersView: React.FC<Props> = ({
       if (accountTypeFilter === 'user' && u.isChannelOwner) return false;
       if (!q) return true;
       const ch = channelMap.get(u.uid);
-      const phone = maskedPhones[u.uid]?.maskedPhone || u.maskedPhone || '';
+      const phone = u.fullPhone || maskedPhones[u.uid]?.maskedPhone || u.maskedPhone || '';
+      const email = u.fullEmail || u.emailMasked || '';
       return (
         u.displayName.toLowerCase().includes(q) ||
         u.uid.toLowerCase().includes(q) ||
-        (u.emailMasked || '').toLowerCase().includes(q) ||
+        email.toLowerCase().includes(q) ||
         phone.toLowerCase().includes(q) ||
+        (u.lastIp || '').toLowerCase().includes(q) ||
+        (u.lastLocation || '').toLowerCase().includes(q) ||
         (ch?.handle || '').toLowerCase().includes(q) ||
         (ch?.name || '').toLowerCase().includes(q)
       );
@@ -359,13 +362,15 @@ export const AdminUsersView: React.FC<Props> = ({
             onClick={() =>
               exportToCsv(
                 'twingbox-users.csv',
-                ['UID', 'Name', 'Account Type', 'Email Masked', 'Phone Masked', 'Email Verified', 'Phone Verified', 'Suspended', 'Banned', 'Videos'],
+                ['UID', 'Name', 'Account Type', 'Email', 'Phone', 'Last IP', 'Last Location', 'Email Verified', 'Phone Verified', 'Suspended', 'Banned', 'Videos'],
                 filtered.map((u) => [
                   u.uid,
                   u.displayName,
                   u.isChannelOwner ? 'Channel Owner' : 'Regular User',
-                  u.emailMasked || '',
-                  maskedPhones[u.uid]?.maskedPhone || u.maskedPhone || '',
+                  u.fullEmail || u.emailMasked || '',
+                  u.fullPhone || maskedPhones[u.uid]?.maskedPhone || u.maskedPhone || '',
+                  u.lastIp || '',
+                  u.lastLocation || '',
                   Boolean(u.emailVerified),
                   Boolean(u.phoneVerified || maskedPhones[u.uid]?.verified),
                   Boolean(u.suspended),
@@ -480,12 +485,12 @@ export const AdminUsersView: React.FC<Props> = ({
                             : `${ch.name} (@${ch.handle})`
                           : '—'}
                       </div>
-                      <div className="font-mono text-neutral-500 mt-0.5 truncate">
-                        {phone || 'No phone'}
+                      <div className="font-mono text-neutral-600 dark:text-neutral-300 mt-0.5 truncate">
+                        {u.fullPhone || phone || 'No phone'}
                       </div>
-                      {u.emailMasked && (
-                        <div className="font-mono text-neutral-400 truncate">
-                          {u.emailMasked}
+                      {(u.fullEmail || u.emailMasked) && (
+                        <div className="font-mono text-neutral-500 dark:text-neutral-400 truncate">
+                          {u.fullEmail || u.emailMasked}
                         </div>
                       )}
                       {(u.lastIp || ch?.lastIp) && (
@@ -622,12 +627,20 @@ export const AdminUsersView: React.FC<Props> = ({
                   {selected.banned ? 'Banned' : selected.suspended ? 'Suspended' : 'Active'}
                 </div>
               </div>
-              <div className="rounded-lg border border-neutral-200 dark:border-neutral-800 p-3">
+              <div className="rounded-lg border border-neutral-200 dark:border-neutral-800 p-3 col-span-2 sm:col-span-2">
                 <div className="text-xs text-neutral-500">Phone / Email</div>
-                <div className="mt-1 font-mono text-xs">
-                  {maskedPhones[selected.uid]?.maskedPhone || selected.maskedPhone || 'No phone'}
-                  {selected.emailMasked ? ` · ${selected.emailMasked}` : ''}
+                <div className="mt-1 font-mono text-xs break-all">
+                  <div>{selected.fullPhone || maskedPhones[selected.uid]?.maskedPhone || selected.maskedPhone || 'No phone'}</div>
+                  {(selected.fullEmail || selected.emailMasked) && (
+                    <div className="text-neutral-500 mt-0.5">{selected.fullEmail || selected.emailMasked}</div>
+                  )}
                 </div>
+                {(selected.lastIp || selected.lastLocation) && (
+                  <div className="mt-1.5 font-mono text-[11px] text-sky-600 dark:text-sky-400 break-all">
+                    IP: {selected.lastIp || '—'}{selected.lastLocation ? ` · ${selected.lastLocation}` : ''}
+                    {selected.lastDevice ? ` · ${selected.lastDevice}` : ''}
+                  </div>
+                )}
               </div>
               <div className="rounded-lg border border-neutral-200 dark:border-neutral-800 p-3">
                 <div className="text-xs text-neutral-500">Videos / Joined</div>
@@ -694,13 +707,22 @@ export const AdminUsersView: React.FC<Props> = ({
               {selectedVideos.length === 0 ? (
                 <p className="text-xs text-neutral-500">No uploaded videos.</p>
               ) : (
-                <div className="divide-y divide-neutral-200 dark:divide-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-lg max-h-44 overflow-y-auto">
+                <div className="divide-y divide-neutral-200 dark:divide-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-lg max-h-56 overflow-y-auto">
                   {selectedVideos.map((v) => (
-                    <div key={v.videoId} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                      <span className="truncate font-medium">{v.title}</span>
-                      <span className="font-mono text-neutral-500 shrink-0">
-                        {formatInt(v.views)} views · {v.visibility}
-                      </span>
+                    <div key={v.videoId} className="px-3 py-2 space-y-0.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-medium">{v.title}</span>
+                        <span className="font-mono text-neutral-500 shrink-0">
+                          {formatInt(v.views)} views · {v.visibility}
+                        </span>
+                      </div>
+                      {v.publishOrigin && (
+                        <div className="font-mono text-[11px] text-sky-600 dark:text-sky-400 break-all">
+                          IP: {v.publishOrigin.ip}
+                          {v.publishOrigin.locationLabel ? ` · ${v.publishOrigin.locationLabel}` : ''}
+                          {v.publishOrigin.deviceType ? ` · ${v.publishOrigin.deviceType}` : ''}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>

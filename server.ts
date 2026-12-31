@@ -42,7 +42,9 @@ try {
   FIREBASE_WEB_API_KEY = String(process.env.FIREBASE_WEB_API_KEY || '').trim();
 }
 
-const ADMIN_EMAIL = 'siftibrahim@gmail.com';
+const DEFAULT_ADMIN_EMAIL =
+  String(process.env.SUPER_ADMIN_EMAIL || 'siftibrahim@gmail.com').trim().toLowerCase() ||
+  'siftibrahim@gmail.com';
 
 // BulkSMSBD & Super Admin configuration (API key & sender ID loaded strictly from server env)
 function getBulkSmsConfig() {
@@ -66,12 +68,18 @@ function normalizeBdPhone(raw: string): string | null {
   return null;
 }
 
+function formatBdPhoneLocal(normalized88: string): string {
+  const digits = String(normalized88 || '').replace(/[^\d]/g, '');
+  if (/^8801[3-9]\d{8}$/.test(digits)) return digits.slice(2);
+  return digits;
+}
+
 function maskPhone(normalized88: string): string {
   if (!normalized88 || normalized88.length < 6) return '****';
   return `${normalized88.slice(0, 5)}****${normalized88.slice(-3)}`;
 }
 
-const SUPER_ADMIN_PHONE =
+const DEFAULT_SUPER_ADMIN_PHONE =
   normalizeBdPhone(String(process.env.SUPER_ADMIN_PHONE || '01306908115')) || '8801306908115';
 
 // Optional external infrastructure detection (never leaks secret keys!)
@@ -84,6 +92,7 @@ const ADSENSE_CONFIGURED = Boolean(process.env.ADSENSE_CLIENT_ID);
 const UPLOAD_ROOT = path.resolve(ROOT_DIR, 'data', 'uploads');
 const DATA_ROOT = path.resolve(ROOT_DIR, 'data');
 const VERIFIED_PHONES_PATH = path.resolve(DATA_ROOT, 'verified_phones.json');
+const SUPER_ADMIN_IDENTITY_PATH = path.resolve(DATA_ROOT, 'super_admin_identity.json');
 const MEDIA_DIRS = {
   video: path.resolve(UPLOAD_ROOT, 'videos'),
   thumbnail: path.resolve(UPLOAD_ROOT, 'thumbnails'),
@@ -278,6 +287,57 @@ function saveVerifiedPhonesAtomic(): void {
   fs.renameSync(tmpPath, VERIFIED_PHONES_PATH);
 }
 
+// Persistent Super Admin identity store (phone & email managed from database/store via OTP verification)
+interface SuperAdminIdentity {
+  phone: string; // normalized 8801XXXXXXXXX
+  email: string; // lowercase email
+  updatedAt: string;
+  updatedBy: string;
+}
+
+function saveSuperAdminIdentityAtomic(next: SuperAdminIdentity): void {
+  const tmpPath = `${SUPER_ADMIN_IDENTITY_PATH}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmpPath, SUPER_ADMIN_IDENTITY_PATH);
+}
+
+function loadSuperAdminIdentity(): SuperAdminIdentity {
+  try {
+    if (fs.existsSync(SUPER_ADMIN_IDENTITY_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(SUPER_ADMIN_IDENTITY_PATH, 'utf8')) as Partial<SuperAdminIdentity>;
+      const validPhone = normalizeBdPhone(String(parsed.phone || ''));
+      const rawEmail = String(parsed.email || '').trim().toLowerCase();
+      const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail) ? rawEmail : '';
+      if (validPhone && validEmail) {
+        return {
+          phone: validPhone,
+          email: validEmail,
+          updatedAt: String(parsed.updatedAt || new Date().toISOString()),
+          updatedBy: String(parsed.updatedBy || 'system-seed'),
+        };
+      }
+    }
+  } catch {
+    // fall through to seed default identity
+  }
+  const seeded: SuperAdminIdentity = {
+    phone: DEFAULT_SUPER_ADMIN_PHONE,
+    email: DEFAULT_ADMIN_EMAIL,
+    updatedAt: new Date().toISOString(),
+    updatedBy: 'system-seed',
+  };
+  try {
+    saveSuperAdminIdentityAtomic(seeded);
+  } catch {
+    // ignore write failure on read-only FS
+  }
+  return seeded;
+}
+
+let superAdminIdentity: SuperAdminIdentity = loadSuperAdminIdentity();
+const getSuperAdminPhone = () => superAdminIdentity.phone;
+const getSuperAdminEmail = () => superAdminIdentity.email;
+
 function hashValue(val: string): string {
   return crypto.createHmac('sha256', SESSION_SIGNING_KEY).update(val).digest('hex');
 }
@@ -325,7 +385,7 @@ function timingSafeHexEqual(hexA: string, hexB: string): boolean {
 interface OtpEntry {
   key: string;
   otpHash: string;
-  purpose: 'verify' | 'super_admin_login';
+  purpose: 'verify' | 'super_admin_login' | 'super_admin_identity_change';
   uid?: string;
   email?: string;
   phone: string;
@@ -394,7 +454,7 @@ function verifySuperAdminToken(
     if (revokedAdminTokenJtis.has(payload.jti)) return null;
     return {
       jti: payload.jti,
-      phoneMasked: String(payload.phoneMasked || maskPhone(SUPER_ADMIN_PHONE)),
+      phoneMasked: String(payload.phoneMasked || maskPhone(getSuperAdminPhone())),
       expiresAt: payload.exp,
     };
   } catch {
@@ -603,7 +663,7 @@ async function verifyFirebaseIdToken(authHeader?: string): Promise<VerifiedUser>
     uid: payload.sub,
     email,
     emailVerified,
-    isAdmin: emailVerified && email === ADMIN_EMAIL,
+    isAdmin: emailVerified && email === getSuperAdminEmail(),
   };
 }
 
@@ -780,7 +840,7 @@ async function startServer() {
   app.get('/api/sms/status', (_req, res) => {
     res.json({
       configured: getBulkSmsConfig().configured,
-      superAdminMaskedPhone: maskPhone(SUPER_ADMIN_PHONE),
+      superAdminMaskedPhone: maskPhone(getSuperAdminPhone()),
     });
   });
 
@@ -1239,8 +1299,8 @@ async function startServer() {
 
   const adminSub = createAdminSubsystem({
     dataRoot: DATA_ROOT,
-    primaryAdminEmail: ADMIN_EMAIL,
-    superAdminMaskedPhone: maskPhone(SUPER_ADMIN_PHONE),
+    primaryAdminEmail: getSuperAdminEmail(),
+    superAdminMaskedPhone: maskPhone(getSuperAdminPhone()),
     getStorageStats: buildStorageStats,
     getVerifiedPhonesMap: () => verifiedPhones,
     verifySuperAdminToken,
@@ -1309,7 +1369,7 @@ async function startServer() {
       return;
     }
 
-    if (normalizedPhone === SUPER_ADMIN_PHONE || findAccountByPhone(normalizedPhone)) {
+    if (normalizedPhone === getSuperAdminPhone() || findAccountByPhone(normalizedPhone)) {
       res.status(409).json({
         ok: false,
         field: 'phone',
@@ -1351,7 +1411,7 @@ async function startServer() {
     }
 
     const existingOwner = findAccountByPhone(normalizedPhone);
-    if (normalizedPhone === SUPER_ADMIN_PHONE || (existingOwner && existingOwner.uid !== user.uid)) {
+    if (normalizedPhone === getSuperAdminPhone() || (existingOwner && existingOwner.uid !== user.uid)) {
       res.status(409).json({ error: 'This mobile number is already linked to another account. One mobile number can only create one account.' });
       return;
     }
@@ -1440,7 +1500,7 @@ async function startServer() {
     const asPhone = rawId.includes('@') ? null : normalizeBdPhone(rawId);
 
     // Server-side automatic Super Admin phone detection (no phone number exposed to client)
-    if (asPhone && asPhone === SUPER_ADMIN_PHONE) {
+    if (asPhone && asPhone === getSuperAdminPhone()) {
       const now = Date.now();
       const key = 'super_admin';
       const existing = otpStore.get(key);
@@ -1665,7 +1725,7 @@ async function startServer() {
       return;
     }
     const existingOwner = findAccountByPhone(normalizedPhone);
-    if (normalizedPhone === SUPER_ADMIN_PHONE || (existingOwner && existingOwner.uid !== challenge.uid)) {
+    if (normalizedPhone === getSuperAdminPhone() || (existingOwner && existingOwner.uid !== challenge.uid)) {
       res.status(409).json({ error: 'This mobile number is already linked to another account. One mobile number can only create one account.' });
       return;
     }
@@ -1831,7 +1891,7 @@ async function startServer() {
     let uid: string | undefined;
     let email: string | undefined;
     if (purpose === 'super_admin_login') {
-      if (normalizedPhone !== SUPER_ADMIN_PHONE) {
+      if (normalizedPhone !== getSuperAdminPhone()) {
         res.status(403).json({ error: 'This mobile number is not authorized for Super Admin access.' });
         return;
       }
@@ -1845,7 +1905,7 @@ async function startServer() {
         return;
       }
       const existingOwner = findAccountByPhone(normalizedPhone);
-      if (normalizedPhone === SUPER_ADMIN_PHONE || (existingOwner && existingOwner.uid !== uid)) {
+      if (normalizedPhone === getSuperAdminPhone() || (existingOwner && existingOwner.uid !== uid)) {
         res.status(409).json({ error: 'This mobile number is already linked to another account. One mobile number can only create one account.' });
         return;
       }
@@ -1944,7 +2004,7 @@ async function startServer() {
 
     let uid: string | undefined;
     if (purpose === 'super_admin_login') {
-      if (normalizedPhone !== SUPER_ADMIN_PHONE) {
+      if (normalizedPhone !== getSuperAdminPhone()) {
         res.status(403).json({ error: 'This mobile number is not authorized for Super Admin access.' });
         return;
       }
@@ -2023,7 +2083,7 @@ async function startServer() {
       // ignore
     }
     const existingOwnerAtVerify = findAccountByPhone(normalizedPhone);
-    if (normalizedPhone === SUPER_ADMIN_PHONE || (existingOwnerAtVerify && existingOwnerAtVerify.uid !== uid!)) {
+    if (normalizedPhone === getSuperAdminPhone() || (existingOwnerAtVerify && existingOwnerAtVerify.uid !== uid!)) {
       res.status(409).json({ error: 'This mobile number is already linked to another account.' });
       return;
     }
@@ -2095,12 +2155,278 @@ async function startServer() {
       r2Configured: R2_CONFIGURED,
       rtmpConfigured: RTMP_CONFIGURED,
       adsenseConfigured: ADSENSE_CONFIGURED,
-      superAdminMaskedPhone: maskPhone(SUPER_ADMIN_PHONE),
+      superAdminMaskedPhone: maskPhone(getSuperAdminPhone()),
       activeSessionsCount: adminSub.getActiveSessionsCount(),
       securityAlertsCount: adminSub.getSecurityAlertsCount(),
       backupsCount: adminSub.getBackupsCount(),
       uptimeSec: Math.round(process.uptime()),
       controls: adminSub.getPlatformState().controls,
+    });
+  });
+
+  // Helper: Require strictly authenticated Super Admin (OTP session OR verified primary Firebase admin)
+  const requireSuperAdminIdentityAuth = async (
+    req: express.Request,
+    res: express.Response
+  ): Promise<{ id: string; label: string; via: 'otp_session' | 'firebase'; jti?: string } | null> => {
+    const sa = verifySuperAdminToken(req.headers.authorization);
+    if (sa) {
+      return {
+        id: 'primary-super-admin',
+        label: `Super Admin (${sa.phoneMasked})`,
+        via: 'otp_session',
+        jti: sa.jti,
+      };
+    }
+    try {
+      const fbUser = await verifyFirebaseIdToken(req.headers.authorization);
+      if (!fbUser.isAdmin || !fbUser.emailVerified) {
+        res.status(403).json({ error: 'Primary Super Admin access required.' });
+        return null;
+      }
+      return {
+        id: fbUser.uid,
+        label: fbUser.email || 'Primary Super Admin',
+        via: 'firebase',
+      };
+    } catch {
+      res.status(401).json({ error: 'Authentication required.' });
+      return null;
+    }
+  };
+
+  // Read current persisted Super Admin identity (mobile & email) — strictly Super Admin only
+  app.get('/api/admin/identity', rateLimit(30), async (req, res) => {
+    const actor = await requireSuperAdminIdentityAuth(req, res);
+    if (!actor) return;
+    res.json({
+      ok: true,
+      phoneLocal: formatBdPhoneLocal(superAdminIdentity.phone),
+      phoneMasked: maskPhone(superAdminIdentity.phone),
+      email: superAdminIdentity.email,
+      updatedAt: superAdminIdentity.updatedAt,
+      updatedBy: superAdminIdentity.updatedBy,
+      bulksmsConfigured: getBulkSmsConfig().configured,
+    });
+  });
+
+  // Step 1: Send 6-digit SMS OTP to the CURRENT Super Admin mobile number before updating phone/email
+  app.post('/api/admin/identity/send-otp', rateLimit(10), async (req, res) => {
+    const actor = await requireSuperAdminIdentityAuth(req, res);
+    if (!actor) return;
+
+    const body = (req.body || {}) as { newPhone?: string; newEmail?: string };
+    const rawNewPhone = String(body.newPhone || '').trim();
+    const rawNewEmail = String(body.newEmail || '').trim().toLowerCase();
+
+    if (!rawNewPhone && !rawNewEmail) {
+      res.status(400).json({ error: 'Enter a new mobile number or new email address first.' });
+      return;
+    }
+    if (rawNewPhone) {
+      const normNew = normalizeBdPhone(rawNewPhone);
+      if (!normNew) {
+        res.status(400).json({ error: 'Invalid Bangladesh mobile number format (use 01XXXXXXXXX).' });
+        return;
+      }
+      const existingOwner = findAccountByPhone(normNew);
+      if (existingOwner && normNew !== getSuperAdminPhone()) {
+        res.status(409).json({ error: 'This mobile number is already registered to a regular account.' });
+        return;
+      }
+    }
+    if (rawNewEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawNewEmail)) {
+      res.status(400).json({ error: 'Invalid email address format.' });
+      return;
+    }
+
+    const currentPhone = getSuperAdminPhone();
+    const now = Date.now();
+    const key = 'super_admin_identity_change';
+    const existing = otpStore.get(key);
+    if (existing && now - existing.lastSentAt < 60_000) {
+      const waitSec = Math.ceil((60_000 - (now - existing.lastSentAt)) / 1000);
+      res.status(429).json({ error: `Please wait ${waitSec}s before requesting another OTP.` });
+      return;
+    }
+    const recentSends = (otpSendHistory.get(currentPhone) || []).filter((t) => now - t < 15 * 60_000);
+    if (recentSends.length >= 5) {
+      res.status(429).json({ error: 'OTP limit reached for this number. Please try again in 15 minutes.' });
+      return;
+    }
+    if (!getBulkSmsConfig().configured) {
+      res.status(503).json({
+        error:
+          'BulkSMSBD SMS gateway is not configured on the server. Add BULKSMSBD_API_KEY and BULKSMSBD_SENDER_ID in Secrets.',
+      });
+      return;
+    }
+
+    const otpCode = String(crypto.randomInt(100000, 1000000));
+    try {
+      const smsRes = await sendBulkSmsBd(
+        currentPhone,
+        `Your TWING BOX Super Admin change OTP is ${otpCode}. Do not share it.`
+      );
+      if (!smsRes.ok) {
+        res.status(502).json({ error: smsRes.error || 'Failed to send SMS OTP.' });
+        return;
+      }
+    } catch {
+      res.status(502).json({ error: 'Could not reach BulkSMSBD SMS service.' });
+      return;
+    }
+
+    otpStore.set(key, {
+      key,
+      otpHash: hashValue(`${key}:${otpCode}`),
+      purpose: 'super_admin_identity_change',
+      phone: currentPhone,
+      expiresAt: now + 5 * 60_000,
+      attempts: 0,
+      lastSentAt: now,
+    });
+    otpSendHistory.set(currentPhone, [...recentSends, now]);
+
+    res.json({
+      ok: true,
+      sentToMaskedPhone: maskPhone(currentPhone),
+      expiresInSec: 300,
+    });
+  });
+
+  // Step 2: Verify OTP sent to current Super Admin mobile and atomically update persisted phone/email
+  app.post('/api/admin/identity/update', rateLimit(10), async (req, res) => {
+    const actor = await requireSuperAdminIdentityAuth(req, res);
+    if (!actor) return;
+
+    const body = (req.body || {}) as { otp?: string; newPhone?: string; newEmail?: string };
+    const otp = String(body.otp || '').trim();
+    const rawNewPhone = String(body.newPhone || '').trim();
+    const rawNewEmail = String(body.newEmail || '').trim().toLowerCase();
+
+    if (!/^\d{6}$/.test(otp)) {
+      res.status(400).json({ error: 'Please enter a valid 6-digit OTP code.' });
+      return;
+    }
+    if (!rawNewPhone && !rawNewEmail) {
+      res.status(400).json({ error: 'Provide a new mobile number or email to update.' });
+      return;
+    }
+
+    let nextPhone = superAdminIdentity.phone;
+    if (rawNewPhone) {
+      const normNew = normalizeBdPhone(rawNewPhone);
+      if (!normNew) {
+        res.status(400).json({ error: 'Invalid Bangladesh mobile number format (use 01XXXXXXXXX).' });
+        return;
+      }
+      const existingOwner = findAccountByPhone(normNew);
+      if (existingOwner && normNew !== getSuperAdminPhone()) {
+        res.status(409).json({ error: 'This mobile number is already registered to a regular account.' });
+        return;
+      }
+      nextPhone = normNew;
+    }
+
+    let nextEmail = superAdminIdentity.email;
+    if (rawNewEmail) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawNewEmail)) {
+        res.status(400).json({ error: 'Invalid email address format.' });
+        return;
+      }
+      nextEmail = rawNewEmail;
+    }
+
+    const key = 'super_admin_identity_change';
+    const entry = otpStore.get(key);
+    if (!entry) {
+      res.status(401).json({ error: 'No active OTP found. Please request a new OTP first.' });
+      return;
+    }
+    if (Date.now() > entry.expiresAt) {
+      otpStore.delete(key);
+      res.status(401).json({ error: 'OTP expired. Please request a new OTP.' });
+      return;
+    }
+    if (entry.attempts >= 5) {
+      otpStore.delete(key);
+      res.status(429).json({ error: 'Too many wrong OTP attempts. Please request a new OTP.' });
+      return;
+    }
+
+    const candidateHash = hashValue(`${key}:${otp}`);
+    if (!timingSafeHexEqual(entry.otpHash, candidateHash)) {
+      entry.attempts += 1;
+      const clientIp =
+        (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || 'local';
+      adminSub.recordFailedLogin(
+        `identity-change:${maskPhone(superAdminIdentity.phone)}`,
+        clientIp,
+        'Invalid OTP on Super Admin phone/email update'
+      );
+      if (entry.attempts >= 5) {
+        otpStore.delete(key);
+        res.status(401).json({ error: 'Wrong OTP. Maximum attempts reached; request a new OTP.' });
+        return;
+      }
+      res.status(401).json({ error: `Invalid OTP code. ${5 - entry.attempts} attempts left.` });
+      return;
+    }
+
+    // Consume OTP immediately to prevent replay
+    otpStore.delete(key);
+
+    const prevPhoneMasked = maskPhone(superAdminIdentity.phone);
+    const prevEmail = superAdminIdentity.email;
+    const updated: SuperAdminIdentity = {
+      phone: nextPhone,
+      email: nextEmail,
+      updatedAt: new Date().toISOString(),
+      updatedBy: actor.label,
+    };
+    saveSuperAdminIdentityAtomic(updated);
+    superAdminIdentity = updated;
+
+    const nextPhoneMasked = maskPhone(nextPhone);
+    adminSub.updatePrimaryStaffIdentity(nextEmail, nextPhoneMasked);
+
+    const clientIp =
+      (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || 'local';
+    adminSub.appendAudit({
+      actorId: actor.id,
+      actorRole: 'super_admin',
+      actorLabel: actor.label,
+      action: 'super_admin.identity_updated',
+      targetType: 'super_admin',
+      targetId: 'primary-super-admin',
+      previousValue: `${prevPhoneMasked} / ${prevEmail}`,
+      newValue: `${nextPhoneMasked} / ${nextEmail}`,
+      ip: clientIp,
+      status: 'success',
+    });
+
+    // If caller was using an OTP session token, issue a fresh token with the new masked phone
+    let refreshedSession: { token: string; maskedPhone: string; expiresAt: number } | undefined;
+    if (actor.via === 'otp_session') {
+      const fresh = createSuperAdminToken(nextPhone);
+      adminSub.recordSessionStart(fresh.jti, nextPhoneMasked, req);
+      if (actor.jti) revokedAdminTokenJtis.add(actor.jti);
+      refreshedSession = {
+        token: fresh.token,
+        maskedPhone: nextPhoneMasked,
+        expiresAt: fresh.expiresAt,
+      };
+    }
+
+    res.json({
+      ok: true,
+      phoneLocal: formatBdPhoneLocal(updated.phone),
+      phoneMasked: nextPhoneMasked,
+      email: updated.email,
+      updatedAt: updated.updatedAt,
+      updatedBy: updated.updatedBy,
+      refreshedSession,
     });
   });
 

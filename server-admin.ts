@@ -150,7 +150,9 @@ export interface DirectoryUserRecord {
   displayName: string;
   photoURL?: string;
   emailMasked?: string;
+  fullEmail?: string;
   maskedPhone?: string;
+  fullPhone?: string;
   phoneVerified: boolean;
   emailVerified: boolean;
   adminVerified?: boolean;
@@ -625,7 +627,7 @@ export interface AdminSubsystemDeps {
   primaryAdminEmail: string;
   superAdminMaskedPhone: string;
   getStorageStats: () => Record<string, unknown>;
-  getVerifiedPhonesMap: () => Record<string, { uid: string; maskedPhone: string; verifiedAt: string; verified?: boolean; email?: string }>;
+  getVerifiedPhonesMap: () => Record<string, { uid: string; phone?: string; maskedPhone: string; verifiedAt: string; verified?: boolean; email?: string }>;
   verifySuperAdminToken: (authHeader?: string) => { jti: string; phoneMasked: string; expiresAt: number } | null;
   verifyFirebaseIdToken: (authHeader?: string) => Promise<{ uid: string; email: string; emailVerified: boolean; isAdmin: boolean }>;
   revokeAdminJti: (jti: string) => void;
@@ -858,6 +860,7 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
     uid: string;
     maskedPhone: string;
     email?: string;
+    phone?: string;
     verified?: boolean;
     verifiedAt?: string;
     channelName?: string;
@@ -898,7 +901,9 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
       displayName: finalDisplayName,
       photoURL: prevUser?.photoURL || '',
       emailMasked,
+      fullEmail: rec.email || prevUser?.fullEmail || '',
       maskedPhone: rec.maskedPhone || prevUser?.maskedPhone || '',
+      fullPhone: rec.phone || prevUser?.fullPhone || '',
       phoneVerified,
       emailVerified,
       adminVerified,
@@ -1338,7 +1343,16 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
           upsertDirectoryFromPhone(rec);
         }
       }
-      const userList = Object.values(directory.users).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+      const userList = Object.values(directory.users)
+        .map((u) => {
+          const pRec = phonesMap[u.uid];
+          return {
+            ...u,
+            fullPhone: u.fullPhone || pRec?.phone || '',
+            fullEmail: u.fullEmail || pRec?.email || '',
+          };
+        })
+        .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
       const channelList = Object.values(directory.channels).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
       const videoList = Object.values(directory.videos).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
       const verifiedChannelOwners = userList.filter((u) => u.isChannelOwner).length;
@@ -1936,7 +1950,9 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
         displayName,
         photoURL: sanitizeUrlOrEmpty(body.photoURL ?? prevUser?.photoURL ?? ''),
         emailMasked: maskEmailAddress(callerUser.email) || prevUser?.emailMasked || '',
+        fullEmail: callerUser.email || prevUser?.fullEmail || '',
         maskedPhone: phoneRec?.maskedPhone || prevUser?.maskedPhone || '',
+        fullPhone: phoneRec?.phone || prevUser?.fullPhone || '',
         phoneVerified,
         emailVerified: callerUser.emailVerified,
         adminVerified,
@@ -3116,5 +3132,16 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
     },
     getVideoOwnerUid: (videoId: string): string | null => directory.videos[videoId]?.ownerUid || null,
     getChannelRecord: (uid: string) => directory.channels[uid] || null,
+    updatePrimaryStaffIdentity: (email: string, phoneMasked: string) => {
+      const cleanEmail = String(email || '').trim().toLowerCase();
+      const now = new Date().toISOString();
+      const primary = staff.find((s) => s.isPrimary);
+      if (primary) {
+        if (cleanEmail) primary.email = cleanEmail;
+        if (phoneMasked) primary.phoneMasked = phoneMasked;
+        primary.updatedAt = now;
+        saveStaff();
+      }
+    },
   };
 }

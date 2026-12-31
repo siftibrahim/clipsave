@@ -337,10 +337,6 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
       setErrorMsg(tr('verifyEmailBanner'));
       return;
     }
-    if (!isAdmin && !phoneVerified) {
-      setErrorMsg(tr('creatorVerifyDesc'));
-      return;
-    }
     const cleanTitle = title.trim() || videoFile.name.replace(/\.[^.]+$/, '').slice(0, MAX_TITLE_LEN);
     if (!cleanTitle) {
       setErrorMsg(isBn ? 'ভিডিওর শিরোনাম লিখুন।' : 'Please enter a video title.');
@@ -504,41 +500,37 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
     );
   }
 
-  if (!isAdmin && !myChannel) {
-    return (
-      <div className="max-w-lg mx-auto px-4 pt-12 pb-24">
-        <div className="rounded-3xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#171717] p-7 text-center space-y-4">
-          <div className="w-12 h-12 mx-auto rounded-2xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center justify-center">
-            <UserCircle2 className="w-6 h-6" />
-          </div>
-          <h1 className="text-xl font-bold text-neutral-900 dark:text-white">
-            {isBn ? 'ভিডিও আপলোডের আগে চ্যানেল খুলুন' : 'Create an approved channel first'}
-          </h1>
-          <p className="text-sm text-neutral-600 dark:text-neutral-300 leading-relaxed">
-            {isBn
-              ? 'আপনি বর্তমানে দর্শক হিসেবে লগইন আছেন। ভিডিও আপলোড করতে জিমেইল ও মোবাইল নাম্বার (OTP) ভেরিফাই করে প্রয়োজনীয় ডকুমেন্ট জমা দিয়ে চ্যানেল অনুমোদন নিন।'
-              : 'You are currently signed in as a viewer. To upload videos, verify your Gmail and mobile number via OTP, submit your identity documents, and get your channel approved.'}
-          </p>
-          <button
-            type="button"
-            onClick={() => onNavigate(`/channel/${encodeURIComponent(user.uid)}`)}
-            className="inline-flex items-center justify-center h-11 px-6 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold cursor-pointer"
-          >
-            {isBn ? 'চ্যানেল আবেদনের পেজে যান' : 'Go to Channel Verification'}
-          </button>
-        </div>
-      </div>
-    );
-  }
+  const needsChannelVerifyBanner = Boolean(!isAdmin && (!user.emailVerified || !phoneVerified || !myChannel));
 
   // ── STEP 0: SELECT VIDEO FILE ───────────────────────────────────────────
   if (!videoFile || step === 'select') {
     return (
       <div className="max-w-4xl mx-auto px-4 pt-6 sm:pt-12 pb-24">
         {sharedInputs}
-        {!isAdmin && (
-          <div className="mb-4">
-            <VerificationGate />
+        {needsChannelVerifyBanner && (
+          <div className="mb-4 rounded-2xl border border-sky-200 dark:border-sky-800/70 bg-sky-50/75 dark:bg-sky-950/25 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="text-xs sm:text-[13px] text-sky-900 dark:text-sky-100 leading-relaxed">
+              {!user.emailVerified ? (
+                <span>
+                  {isBn
+                    ? 'ভিডিও ও শর্টস আপলোড করতে আপনার জিমেইল/ইমেইল ভেরিফাই করুন।'
+                    : 'Please verify your email to publish videos and Shorts.'}
+                </span>
+              ) : (
+                <span>
+                  {isBn
+                    ? 'আপনি এখনই সাধারণ দর্শক হিসেবে ভিডিও ও শর্টস পাবলিশ করতে পারবেন! চ্যানেলের মালিক হতে চাইলে ইমেইল ও মোবাইল নাম্বার ভেরিফাই করুন।'
+                    : 'You can publish regular videos & Shorts right now as a viewer! To become a verified Channel Owner, verify your email and mobile number.'}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate(`/channel/${encodeURIComponent(user.uid)}`)}
+              className="shrink-0 h-8 px-3.5 rounded-full bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              {isBn ? 'চ্যানেল ও ভেরিফিকেশন' : 'Verify for Channel'}
+            </button>
           </div>
         )}
 
@@ -893,7 +885,7 @@ export const UploadPage: React.FC<UploadPageProps> = ({ defaultShort = false, on
     <div className="max-w-3xl mx-auto pb-32 lg:pb-12">
       {sharedInputs}
 
-      {!isAdmin && (
+      {!isAdmin && !user.emailVerified && (
         <div className="px-3 pt-3">
           <VerificationGate />
         </div>

@@ -481,15 +481,93 @@ export function getAutoFilterSuggestions(
     });
   }
 
-  return suggestions.slice(0, 5);
+  // Matching video tags & years (e.g. "নিউ নাটক", "নিউ গান", "2026", "২০২৭")
+  const normQ = normalizeUnicode(q);
+  if (normQ.length >= 2) {
+    const tagCounts = new Map<string, number>();
+    videos.forEach((v) => {
+      v.tags.forEach((t) => {
+        const clean = t.trim().replace(/^#/, '');
+        if (!clean) return;
+        const normTag = normalizeUnicode(clean);
+        if (normTag.includes(normQ) || normQ.includes(normTag) || fuzzyTokenScore(normQ, normTag) >= 0.72) {
+          tagCounts.set(clean, (tagCounts.get(clean) || 0) + 1);
+        }
+      });
+    });
+    Array.from(tagCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .forEach(([tag, count]) => {
+        const id = `tag-match-${normalizeUnicode(tag)}`;
+        if (!suggestions.some((s) => s.id === id)) {
+          suggestions.push({
+            id,
+            label: `#${tag}`,
+            sublabel: isBn ? `ট্যাগ · ${count}টি ভিডিও` : `Tag · ${count} video${count === 1 ? '' : 's'}`,
+            kind: 'tag',
+            url: `/search?tag=${encodeURIComponent(tag)}`,
+          });
+        }
+      });
+
+    if (/^(?:19|20)\d{2}$/.test(normQ)) {
+      const yearHits = videos.filter((v) =>
+        normalizeUnicode(`${v.title} ${v.description} ${v.tags.join(' ')}`).includes(normQ)
+      ).length;
+      if (yearHits > 0) {
+        suggestions.unshift({
+          id: `year-${normQ}`,
+          label: isBn ? `${normQ} সালের ভিডিও (${yearHits}টি)` : `Videos from ${normQ} (${yearHits})`,
+          sublabel: isBn ? 'সাল অনুযায়ী সার্চ' : 'Year match',
+          kind: 'tag',
+          url: `/search?q=${encodeURIComponent(normQ)}`,
+        });
+      }
+    }
+  }
+
+  return suggestions.slice(0, 6);
 }
 
 const COMPACT_STRIP_RE = /[\s\-_@#.,:;!?()[\]{}"'\/\\|]+/g;
 const TOKEN_SPLIT_RE = /[\s\-_@#.,:;!?()[\]{}"'\/\\|।]+/g;
+const BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+
+function normalizeBnDigits(raw: string): string {
+  return raw.replace(/[০-৯]/g, (d) => String(BN_DIGITS.indexOf(d)));
+}
+
+const BILINGUAL_SYNONYMS: string[][] = [
+  ['new', 'নতুন', 'নিউ', 'latest', 'সর্বশেষ'],
+  ['video', 'videos', 'ভিডিও'],
+  ['natok', 'natak', 'drama', 'নাটক'],
+  ['song', 'songs', 'gan', 'gaan', 'music', 'গান', 'মিউজিক'],
+  ['waz', 'waj', 'waaz', 'mahfil', 'bayan', 'ওয়াজ', 'ওয়াজ', 'মাহফিল', 'বয়ান', 'বয়ান'],
+  ['news', 'khobor', 'নিউজ', 'খবর', 'সংবাদ'],
+  ['funny', 'comedy', 'hasir', 'কমেডি', 'হাসির', 'ফানি'],
+  ['vlog', 'ভ্লগ'],
+  ['short', 'shorts', 'reel', 'reels', 'শর্ট', 'শর্টস', 'রিল'],
+  ['movie', 'movies', 'film', 'cinema', 'সিনেমা', 'মুভি', 'ছবি'],
+  ['game', 'gaming', 'গেম', 'গেমিং'],
+  ['sport', 'sports', 'cricket', 'football', 'খেলা', 'ক্রিকেট', 'ফুটবল'],
+  ['live', 'লাইভ'],
+];
+
+const SYNONYM_LOOKUP = new Map<string, string[]>();
+for (const group of BILINGUAL_SYNONYMS) {
+  for (const term of group) {
+    SYNONYM_LOOKUP.set(term, group);
+  }
+}
+
+function expandSearchToken(tok: string): string[] {
+  const syn = SYNONYM_LOOKUP.get(tok);
+  return syn ? syn : [tok];
+}
 
 function normalizeUnicode(raw: string): string {
-  return String(raw || '')
-    .normalize('NFC')
+  return normalizeBnDigits(String(raw || '').normalize('NFC'))
     .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .trim()
     .replace(/\s+/g, ' ')
@@ -729,9 +807,15 @@ export function scoreVideoMatch(
   let matchedCount = 0;
   let weightedSum = 0;
   for (const tok of qTokens) {
-    const tScore = fuzzyBestTokenScore(tok, titleTokens);
-    const mScore = tScore < 1 ? fuzzyBestTokenScore(tok, metaTokens) : 0;
-    const best = Math.max(tScore, mScore * 0.85);
+    const candidates = expandSearchToken(tok);
+    let best = 0;
+    for (const c of candidates) {
+      const tScore = fuzzyBestTokenScore(c, titleTokens);
+      const mScore = tScore < 1 ? fuzzyBestTokenScore(c, metaTokens) : 0;
+      const s = Math.max(tScore, mScore * 0.88);
+      if (s > best) best = s;
+      if (best === 1) break;
+    }
     if (best >= 0.56) {
       matchedCount += 1;
       weightedSum += best;

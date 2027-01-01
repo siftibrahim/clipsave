@@ -47,9 +47,20 @@ const DEFAULT_ADMIN_EMAIL =
   'siftibrahim@gmail.com';
 
 // BulkSMSBD & Super Admin configuration (API key & sender ID loaded strictly from server env)
+function cleanEnvSecret(raw: string | undefined): string {
+  const trimmed = String(raw || '').trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 function getBulkSmsConfig() {
-  const apiKey = String(process.env.BULKSMSBD_API_KEY || '').trim();
-  const senderId = String(process.env.BULKSMSBD_SENDER_ID || '').trim();
+  const apiKey = cleanEnvSecret(process.env.BULKSMSBD_API_KEY);
+  const senderId = cleanEnvSecret(process.env.BULKSMSBD_SENDER_ID);
   return {
     apiKey,
     senderId,
@@ -463,6 +474,28 @@ function verifySuperAdminToken(
   }
 }
 
+const BULKSMSBD_ERROR_HINTS: Record<number, string> = {
+  1001: 'Invalid mobile number.',
+  1002: 'Sender ID is incorrect or disabled on BulkSMSBD.',
+  1003: 'Missing required SMS parameters (check API key, Sender ID, and message).',
+  1005: 'BulkSMSBD internal server error. Please try again.',
+  1006: 'Balance validity is not available on BulkSMSBD.',
+  1007: 'Insufficient SMS balance in BulkSMSBD account.',
+  1011: 'BulkSMSBD user ID not found.',
+  1012: 'Masking SMS must be sent in Bengali.',
+  1013: 'Sender ID has no valid gateway.',
+  1014: 'Sender type name not found for this Sender ID.',
+  1015: 'Sender ID has no valid gateway on BulkSMSBD.',
+  1016: 'Sender type active price info not found.',
+  1017: 'Sender type price info not found.',
+  1018: 'BulkSMSBD account owner is disabled.',
+  1019: 'BulkSMSBD sender price is disabled.',
+  1020: 'BulkSMSBD parent account not found.',
+  1021: 'BulkSMSBD parent active price not found.',
+  1031: 'BulkSMSBD account is not verified.',
+  1032: 'Server IP is not whitelisted in BulkSMSBD panel (disable IP whitelist or allow server IP).',
+};
+
 async function sendBulkSmsBd(
   normalizedPhone: string,
   message: string
@@ -472,18 +505,22 @@ async function sendBulkSmsBd(
     return {
       ok: false,
       error:
-        'BulkSMSBD SMS gateway is not configured on the server. Set BULKSMSBD_API_KEY and BULKSMSBD_SENDER_ID in Secrets.',
+        'BulkSMSBD SMS gateway is not configured on the live server. Set BULKSMSBD_API_KEY and BULKSMSBD_SENDER_ID in your deployment Secrets/Environment Variables.',
     };
   }
-  const params = new URLSearchParams({
+  const body = new URLSearchParams({
     api_key: smsCfg.apiKey,
     type: 'text',
     number: normalizedPhone,
     senderid: smsCfg.senderId,
     message,
   });
-  const url = `https://bulksmsbd.net/api/smsapi?${params.toString()}`;
-  const resp = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(10_000) });
+  const resp = await fetch('https://bulksmsbd.net/api/smsapi', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString(),
+    signal: AbortSignal.timeout(12_000),
+  });
   const text = await resp.text();
   if (!resp.ok) {
     console.warn(`[BulkSMSBD] HTTP ${resp.status} for ${maskPhone(normalizedPhone)}`);
@@ -505,7 +542,8 @@ async function sendBulkSmsBd(
       );
       return { ok: true, messageId, responseCode: code };
     }
-    const errText = String(parsed.error_message || '').trim().slice(0, 140);
+    const hint = Number.isFinite(code) ? BULKSMSBD_ERROR_HINTS[code] || '' : '';
+    const errText = String(parsed.error_message || '').trim().slice(0, 140) || hint;
     console.warn(
       `[BulkSMSBD] Rejected (code=${Number.isFinite(code) ? code : 'unknown'}) for ${maskPhone(normalizedPhone)}: ${errText}`
     );
@@ -809,6 +847,9 @@ async function startServer() {
   const defaultJsonParser = express.json({ limit: '1mb' });
   const kycJsonParser = express.json({ limit: '10mb' });
   app.use((req, res, next) => {
+    if (req.path.startsWith('/__/')) {
+      return next();
+    }
     if (req.path === '/api/channel-applications' && req.method === 'POST') {
       return kycJsonParser(req, res, next);
     }
@@ -3612,9 +3653,14 @@ async function startServer() {
           redirect: 'manual',
           signal: AbortSignal.timeout(15_000),
         };
-        if (req.method === 'POST' && req.body !== undefined) {
-          init.body = typeof req.body === 'string' ? req.body : JSON.stringify(req.body);
-          if (!headers['content-type']) headers['content-type'] = 'application/json';
+        if (req.method === 'POST') {
+          const chunks: Buffer[] = [];
+          for await (const chunk of req) {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          }
+          if (chunks.length > 0) {
+            init.body = Buffer.concat(chunks);
+          }
         }
         const upstream = await fetch(targetUrl.toString(), init);
         res.status(upstream.status);

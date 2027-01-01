@@ -1729,6 +1729,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
+      if (code === 'auth/network-request-failed' || rawMsg.includes('network-request-failed')) {
+        const msg =
+          lang === 'bn'
+            ? 'নেটওয়ার্ক সমস্যার কারণে Google লগইন সম্পন্ন হয়নি। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।'
+            : 'Network error during Google sign-in. Please check your connection and try again.';
+        notify(msg, 'error');
+        throw new Error(msg);
+      }
+
+      if (code === 'auth/web-storage-unsupported' || rawMsg.includes('web-storage-unsupported')) {
+        const msg =
+          lang === 'bn'
+            ? 'ব্রাউজারের কুকি/স্টোরেজ বন্ধ রয়েছে। Chrome Settings-এ Cookies চালু করে আবার চেষ্টা করুন।'
+            : 'Browser cookies or storage are disabled. Please enable cookies and try again.';
+        notify(msg, 'error');
+        throw new Error(msg);
+      }
+
       const msg = rawMsg || (lang === 'bn' ? 'Google লগইন সম্পন্ন হয়নি।' : 'Google sign-in failed.');
       notify(msg, 'error');
       throw new Error(msg);
@@ -2302,8 +2320,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await runTransaction(db, async (tx) => {
           const handleRef = doc(db, 'channelHandles', next.handle);
           const channelRef = doc(db, 'channels', user.uid);
+          const oldHandleRef = prevHandle && handleChanged ? doc(db, 'channelHandles', prevHandle) : null;
+
+          // Firestore requires ALL reads (tx.get) to execute before ANY writes (tx.set/update/delete)
           const existingHandleSnap = await tx.get(handleRef);
           const existingChannelSnap = await tx.get(channelRef);
+          const oldHandleSnap = oldHandleRef ? await tx.get(oldHandleRef) : null;
 
           if (existingHandleSnap.exists()) {
             const holderUid = String((existingHandleSnap.data() as { uid?: string }).uid || '');
@@ -2344,12 +2366,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             });
           }
 
-          if (prevHandle && handleChanged) {
-            const oldHandleRef = doc(db, 'channelHandles', prevHandle);
-            const oldSnap = await tx.get(oldHandleRef);
-            if (oldSnap.exists() && (oldSnap.data() as { uid?: string }).uid === user.uid) {
-              tx.delete(oldHandleRef);
-            }
+          if (oldHandleRef && oldHandleSnap?.exists() && (oldHandleSnap.data() as { uid?: string }).uid === user.uid) {
+            tx.delete(oldHandleRef);
           }
         });
 

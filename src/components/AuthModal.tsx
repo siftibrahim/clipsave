@@ -140,6 +140,16 @@ export const AuthModal: React.FC = () => {
         ? 'এই ইমেইল দিয়ে আগেই অ্যাকাউন্ট খোলা হয়েছে।'
         : 'An account with this email already exists.';
     }
+    if (msg.toLowerCase().includes('bulksmsbd sms gateway is not configured')) {
+      return lang === 'bn'
+        ? 'লাইভ সার্ভারে SMS কী (BULKSMSBD_API_KEY ও BULKSMSBD_SENDER_ID) সেট করা নেই। ডিপ্লয়মেন্টের Secrets/Environment Variables-এ যোগ করে পুনরায় ডিপ্লয় করুন।'
+        : msg;
+    }
+    if (msg.includes('(1032)') || msg.toLowerCase().includes('whitelisted')) {
+      return lang === 'bn'
+        ? 'BulkSMSBD প্যানেলে IP Whitelist চালু থাকায় সার্ভার থেকে SMS ব্লক হয়েছে। BulkSMSBD ড্যাশবোর্ডে গিয়ে IP Whitelist বন্ধ করুন।'
+        : msg;
+    }
     return msg.replace(/^Firebase:\s*/i, '');
   };
 

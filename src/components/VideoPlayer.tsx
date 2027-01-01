@@ -74,9 +74,13 @@ function pickAdaptiveSource(sortedAsc: VideoQualitySource[]): VideoQualitySource
   return candidates.length > 0 ? candidates[candidates.length - 1] : sortedAsc[0];
 }
 
+export type VideoQualityStatus = 'idle' | 'processing' | 'ready' | 'failed' | 'unavailable';
+
 interface VideoPlayerProps {
   src: string;
   sources?: VideoQualitySource[];
+  qualityStatus?: VideoQualityStatus;
+  onRetryQualities?: () => void;
   poster?: string;
   title: string;
   channelName?: string;
@@ -129,6 +133,8 @@ function loadSavedSeekStep(): 5 | 10 {
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   src,
   sources,
+  qualityStatus = 'idle',
+  onRetryQualities,
   poster,
   title,
   channelName,
@@ -219,12 +225,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [selectedQuality, setSelectedQuality] = useState<string>('auto');
   const [autoQualityLabel, setAutoQualityLabel] = useState<string>('');
   const [detectedHeight, setDetectedHeight] = useState<number>(0);
+  const [qualityToast, setQualityToast] = useState<string | null>(null);
+  const qualityToastTimerRef = useRef<number | null>(null);
 
   const realSources = [...(sources || [])]
     .filter((s) => s.src && s.height > 0)
     .sort((a, b) => a.height - b.height);
   const hasMultipleRealSources = realSources.length >= 2;
   const detectedQualityLabel = autoQualityLabel || formatQualityLabel(detectedHeight);
+
+  const showQualityToast = useCallback((label: string) => {
+    if (qualityToastTimerRef.current) window.clearTimeout(qualityToastTimerRef.current);
+    setQualityToast(label);
+    qualityToastTimerRef.current = window.setTimeout(() => {
+      setQualityToast(null);
+    }, 1800);
+  }, []);
 
   useEffect(() => {
     const onResize = () => setIsMobileViewport(window.innerWidth < 640);
@@ -329,11 +345,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const picked = pickAdaptiveSource(realSources);
       if (picked) {
         setAutoQualityLabel(picked.label);
+        showQualityToast(`${lang === 'bn' ? 'অটো' : 'Auto'} (${picked.label})`);
         switchSourceSmoothly(picked.src);
         return;
       }
     }
     setAutoQualityLabel('');
+    if (nextLabel === 'auto') {
+      showQualityToast(lang === 'bn' ? 'অটো' : 'Auto');
+    } else {
+      showQualityToast(nextLabel);
+    }
     switchSourceSmoothly(nextSrc);
   };
 
@@ -377,6 +399,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [seekRequest]);
 
   const diagnoseMediaFailure = useCallback(async (videoEl: HTMLVideoElement | null) => {
+    // Graceful fallback: if a manually or automatically chosen quality rendition fails,
+    // immediately revert to the primary video source instead of showing a fatal error.
+    if (src && activeSrc && activeSrc !== src) {
+      if (videoEl && Number.isFinite(videoEl.currentTime) && videoEl.currentTime > 0) {
+        pendingResumeTimeRef.current = videoEl.currentTime;
+        pendingShouldPlayRef.current = true;
+      }
+      setSelectedQuality('auto');
+      setAutoQualityLabel('');
+      setBuffering(true);
+      setActiveSrc(src);
+      showQualityToast(lang === 'bn' ? 'মূল কোয়ালিটিতে ফিরে গেছে' : 'Switched to original quality');
+      return;
+    }
+
     setPlaying(false);
     setBuffering(false);
     if (!activeSrc) {
@@ -426,7 +463,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     } else {
       setMediaError('decode');
     }
-  }, [activeSrc]);
+  }, [activeSrc, lang, showQualityToast, src]);
 
   const bumpControls = useCallback(() => {
     setShowControls(true);
@@ -460,6 +497,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current);
       if (autoRetryTimerRef.current) window.clearTimeout(autoRetryTimerRef.current);
       if (stallTimerRef.current) window.clearTimeout(stallTimerRef.current);
+      if (qualityToastTimerRef.current) window.clearTimeout(qualityToastTimerRef.current);
     };
   }, []);
 
@@ -733,7 +771,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             className="w-full px-3 py-2.5 mb-1 border-b border-white/10 flex items-center gap-2 text-white font-semibold text-[13px] hover:bg-white/10 rounded-t-lg cursor-pointer"
           >
             <ChevronLeft className="w-4 h-4 shrink-0" />
-            <span>{lang === 'bn' ? 'কোয়ালিটি' : 'Quality'}</span>
+            <span>{lang === 'bn' ? 'ভিডিও কোয়ালিটি' : 'Video quality'}</span>
           </button>
           <div className="space-y-0.5 py-1">
             <button
@@ -750,10 +788,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   {detectedQualityLabel ? ` (${detectedQualityLabel})` : ''}
                 </span>
               </span>
+              <span className="text-[10.5px] text-white/50">
+                {lang === 'bn' ? 'নেট স্পিড অনুযায়ী' : 'Recommended'}
+              </span>
             </button>
-            {hasMultipleRealSources ? (
+
+            {realSources.length > 0 ? (
               [...realSources].reverse().map((item) => {
                 const sizeHint = formatMbHint(item.sizeBytes);
+                const isHd = item.height >= 680;
                 return (
                   <button
                     key={`${item.label}-${item.src}`}
@@ -768,6 +811,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       <span className={selectedQuality === item.label ? 'font-semibold text-white' : 'text-white/85'}>
                         {item.label}
                       </span>
+                      {isHd && (
+                        <span className="rounded bg-rose-500/20 px-1 py-0.2 text-[9px] font-bold text-rose-300 leading-tight">
+                          HD
+                        </span>
+                      )}
                     </span>
                     {sizeHint && (
                       <span className="text-[11px] text-white/50 tabular-nums">{sizeHint}</span>
@@ -775,11 +823,54 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   </button>
                 );
               })
-            ) : (
-              <p className="px-3.5 py-2 text-[11px] text-white/55 leading-relaxed">
-                {lang === 'bn'
-                  ? 'এই ভিডিওটি মূল রেজুলেশনে স্ট্রিম হচ্ছে। অটো-কোয়ালিটি তৈরি হলে এখানে ২৪০p–১০৮০p দেখাবে।'
-                  : 'This video streams at its original resolution. Adaptive qualities (240p–1080p) appear automatically once ready.'}
+            ) : detectedQualityLabel && qualityStatus !== 'processing' ? (
+              <div className="px-3.5 py-2 flex items-center justify-between text-[12px] text-white/80">
+                <span className="flex items-center gap-2.5">
+                  <span className="w-4 flex items-center justify-center">
+                    <Check className="w-3.5 h-3.5 text-white/50" />
+                  </span>
+                  <span>
+                    {detectedQualityLabel} ({lang === 'bn' ? 'মূল' : 'Original'})
+                  </span>
+                </span>
+              </div>
+            ) : null}
+
+            {qualityStatus === 'processing' && (
+              <div className="px-3.5 py-2 flex items-center gap-2 text-[11.5px] text-amber-300/90">
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span>
+                  {lang === 'bn'
+                    ? 'আরও কোয়ালিটি (২৪০p–১০৮০p) তৈরি হচ্ছে, কিছুক্ষণের মধ্যেই দেখাবে...'
+                    : 'Preparing more qualities (240p–1080p)...'}
+                </span>
+              </div>
+            )}
+
+            {qualityStatus === 'failed' && onRetryQualities && (
+              <div className="px-3.5 py-2 flex items-center justify-between gap-2 text-[11.5px] text-white/70">
+                <span>
+                  {lang === 'bn' ? 'কোয়ালিটি তৈরি হতে সমস্যা হয়েছে' : 'Could not prepare qualities'}
+                </span>
+                <button
+                  type="button"
+                  onClick={onRetryQualities}
+                  className="px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 text-white text-[11px] font-semibold cursor-pointer shrink-0"
+                >
+                  {lang === 'bn' ? 'আবার চেষ্টা' : 'Retry'}
+                </button>
+              </div>
+            )}
+
+            {!hasMultipleRealSources && qualityStatus !== 'processing' && qualityStatus !== 'failed' && (
+              <p className="px-3.5 py-1.5 text-[11px] text-white/50 leading-relaxed">
+                {qualityStatus === 'ready' && realSources.length <= 1
+                  ? lang === 'bn'
+                    ? 'এই ভিডিওটির মূল রেজুলেশনই সবচেয়ে উপযোগী কোয়ালিটিতে চলছে।'
+                    : 'This video is already streaming at its best available resolution.'
+                  : lang === 'bn'
+                    ? 'এই ভিডিওটি মূল রেজুলেশনে স্ট্রিম হচ্ছে। অটো-কোয়ালিটি তৈরি হলে এখানে ২৪০p–১০৮০p দেখাবে।'
+                    : 'This video streams at its original resolution. Adaptive qualities (240p–1080p) appear automatically once ready.'}
               </p>
             )}
           </div>
@@ -1136,6 +1227,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
+      {/* Brief quality change feedback badge */}
+      {qualityToast && !mediaError && (
+        <div className="pointer-events-none absolute top-3 right-3 z-20 px-2.5 py-1 rounded-full bg-black/75 backdrop-blur-sm text-white text-[11px] font-semibold shadow-lg">
+          {lang === 'bn' ? `কোয়ালিটি: ${qualityToast}` : `Quality: ${qualityToast}`}
+        </div>
+      )}
+
       {/* Double-tap seek feedback indicator */}
       {skipBadge && !mediaError && (
         <div
@@ -1369,6 +1467,27 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 <Captions className="w-4 h-4" />
               </button>
             )}
+            {hasMultipleRealSources && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const rect = settingsBtnRef.current?.getBoundingClientRect();
+                  if (rect && typeof window !== 'undefined') {
+                    const right = Math.max(12, window.innerWidth - rect.right);
+                    const bottom = Math.max(16, window.innerHeight - rect.top + 10);
+                    setPopoverPos({ right, bottom });
+                  }
+                  setSettingsView('quality');
+                  setSettingsOpen(true);
+                }}
+                className="hidden sm:inline-flex items-center h-7 px-2 rounded-lg hover:bg-white/15 font-mono text-[10.5px] font-bold text-white/95 tabular-nums cursor-pointer"
+                title={lang === 'bn' ? 'ভিডিও কোয়ালিটি' : 'Video quality'}
+                aria-label="Video quality"
+              >
+                {selectedQuality === 'auto' ? (detectedQualityLabel || 'AUTO') : selectedQuality}
+              </button>
+            )}
             <button
               ref={settingsBtnRef}
               type="button"
@@ -1438,7 +1557,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       </div>
 
-      {/* Portal-rendered YouTube-style Settings Menu (bottom sheet on mobile, anchored popover on desktop — never clipped!) */}
+      {/* Portal-rendered YouTube-style Settings Menu (mounts inside fullscreen container when active so it is never hidden behind fullscreen video!) */}
       {settingsOpen &&
         typeof document !== 'undefined' &&
         createPortal(
@@ -1470,7 +1589,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               </div>
             </div>
           ),
-          document.body
+          isFullscreen && containerRef.current && document.fullscreenElement === containerRef.current
+            ? containerRef.current
+            : document.body
         )}
     </div>
   );

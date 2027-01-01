@@ -88,6 +88,7 @@
         "visibility": { "type": "string", "enum": ["public", "unlisted", "private"] },
         "allowDownload": { "type": "boolean" },
         "views": { "type": "number" },
+        "watchSeconds": { "type": "number" },
         "likesCount": { "type": "number" },
         "dislikesCount": { "type": "number" },
         "commentsCount": { "type": "number" },

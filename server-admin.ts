@@ -3376,6 +3376,7 @@ export function createAdminSubsystem(deps: AdminSubsystemDeps) {
       return Math.max(10, Math.min(102400, mb)) * 1024 * 1024;
     },
     getVideoOwnerUid: (videoId: string): string | null => directory.videos[videoId]?.ownerUid || null,
+    getUserRecord: (uid: string) => directory.users[uid] || null,
     getChannelRecord: (uid: string) => directory.channels[uid] || null,
     updatePrimaryStaffIdentity: (email: string, phoneMasked: string) => {
       const cleanEmail = String(email || '').trim().toLowerCase();

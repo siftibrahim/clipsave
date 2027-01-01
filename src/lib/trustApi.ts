@@ -211,6 +211,7 @@ export async function reportViewProgress(payload: {
   isShort: boolean;
   durationSec: number;
   deltaSec: number;
+  playSessionId?: string;
 }): Promise<ViewProgressResponse | null> {
   try {
     const authHeaders = await getOptionalAuthHeader();

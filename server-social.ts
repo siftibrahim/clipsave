@@ -151,6 +151,7 @@ export interface SocialSubsystemDeps {
   ) => { jti: string; phoneMasked: string; expiresAt: number } | null;
   rateLimit: (maxPerMinute: number) => RequestHandler;
   getVideoOwnerUid?: (videoId: string) => string | null;
+  canUserComment?: (uid: string, isAdmin: boolean) => { ok: boolean; error?: string };
   appendAudit?: (entry: SocialAuditEntry) => unknown;
 }
 
@@ -370,6 +371,13 @@ export function createSocialSubsystem(deps: SocialSubsystemDeps) {
         res.status(400).json({ error: 'Invalid video ID.' });
         return;
       }
+      if (deps.canUserComment) {
+        const perm = deps.canUserComment(user.uid, user.isAdmin);
+        if (!perm.ok) {
+          res.status(403).json({ error: perm.error || 'Commenting is currently restricted for your account.' });
+          return;
+        }
+      }
       const body = (req.body || {}) as {
         commentId?: string;
         parentId?: string;
@@ -573,6 +581,13 @@ export function createSocialSubsystem(deps: SocialSubsystemDeps) {
       if (!SAFE_ID_RE.test(streamId)) {
         res.status(400).json({ error: 'Invalid stream ID.' });
         return;
+      }
+      if (deps.canUserComment) {
+        const perm = deps.canUserComment(user.uid, user.isAdmin);
+        if (!perm.ok) {
+          res.status(403).json({ error: perm.error || 'Chat is currently restricted for your account.' });
+          return;
+        }
       }
       const body = (req.body || {}) as {
         msgId?: string;

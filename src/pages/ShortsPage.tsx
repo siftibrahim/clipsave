@@ -38,8 +38,6 @@ import {
 } from 'firebase/firestore';
 import { useApp } from '../context/AppContext';
 import {
-  canCountViewForViewer,
-  markViewCountedForViewer,
   recordCommentPosted,
   validateCommentSubmission,
 } from '../lib/commentSpam';
@@ -47,6 +45,7 @@ import { db } from '../lib/firebase';
 import { formatChannelDisplayLabel, formatCompactNumber } from '../lib/format';
 import { fetchServerComments, postServerComment } from '../lib/socialApi';
 import { fetchVideoTrustStats } from '../lib/trustApi';
+import { flushVideoAnalytics } from '../lib/videoAnalytics';
 import { applyVideoSeo } from '../lib/seo';
 import { getVideoFilterClass } from '../lib/videoFilters';
 import { trackViralEvent } from '../lib/viralApi';
@@ -302,37 +301,73 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
   }, [goNext, goPrev, handleTogglePlayPause]);
 
   const shortReactBusyRef = useRef(false);
-  const countedShortIdsRef = useRef<Set<string>>(new Set());
+  const shortWatchStartRef = useRef<{ videoId: string; ownerUid: string; startedAtMs: number; counted: boolean } | null>(null);
+  const shortCountedKeyRef = useRef<string>('');
+  const shortAttemptedKeyRef = useRef<string>('');
 
-  // Real-time 3-second view counter with 30-min viewer dedupe (no pause/resume or refresh inflation)
+  // Real-time Short view & watch-time counter (counts once per visit after 3s; pause/resume never double-counts)
   useEffect(() => {
     if (!current || paused) return;
     if (current.visibility !== 'public' && current.visibility !== 'unlisted') return;
     const targetVideoId = current.videoId;
-    if (countedShortIdsRef.current.has(targetVideoId)) return;
-    if (!canCountViewForViewer(targetVideoId, user?.uid)) {
-      countedShortIdsRef.current.add(targetVideoId);
-      return;
-    }
-    const currentViews = current.views || 0;
-    const minMs = current.durationSec > 0 && current.durationSec < 6 ? Math.max(1000, current.durationSec * 500) : 3000;
-    const timer = window.setTimeout(() => {
-      if (countedShortIdsRef.current.has(targetVideoId)) return;
-      countedShortIdsRef.current.add(targetVideoId);
-      markViewCountedForViewer(targetVideoId, user?.uid);
-      patchVideoCounts(targetVideoId, { views: currentViews + 1 });
-      updateDoc(doc(db, 'videos', targetVideoId), {
-        views: increment(1),
-        updatedAt: serverTimestamp(),
-      }).catch((err) => {
-        console.warn('Short view count update failed:', targetVideoId, err);
-        countedShortIdsRef.current.delete(targetVideoId);
-        patchVideoCounts(targetVideoId, { views: currentViews });
-      });
-    }, minMs);
-    return () => window.clearTimeout(timer);
+    const targetOwnerUid = current.ownerUid;
+    const visitKey = `${activeIdx}:${targetVideoId}`;
+    const alreadyCountedForVisit = shortCountedKeyRef.current === visitKey;
+    const startedAtMs = Date.now();
+    const visit = {
+      videoId: targetVideoId,
+      ownerUid: targetOwnerUid,
+      startedAtMs,
+      counted: alreadyCountedForVisit,
+    };
+    shortWatchStartRef.current = visit;
+
+    const minMs = current.durationSec > 0 && current.durationSec < 6 ? Math.max(1500, current.durationSec * 500) : 3000;
+    const timer =
+      alreadyCountedForVisit || shortAttemptedKeyRef.current === visitKey
+        ? null
+        : window.setTimeout(() => {
+            if (visit.counted || shortCountedKeyRef.current === visitKey) return;
+            visit.counted = true;
+            shortAttemptedKeyRef.current = visitKey;
+            void flushVideoAnalytics({
+              videoId: targetVideoId,
+              ownerUid: targetOwnerUid,
+              countView: true,
+              deltaWatchSec: Math.max(3, Math.round(minMs / 1000)),
+            })
+              .then((res) => {
+                if (res) {
+                  shortCountedKeyRef.current = visitKey;
+                  patchVideoCounts(targetVideoId, { views: res.views });
+                }
+              })
+              .catch((err) => {
+                console.warn('Short view count update failed:', targetVideoId, err);
+              });
+          }, minMs);
+
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      const elapsedSec = Math.round((Date.now() - visit.startedAtMs) / 1000);
+      const extraSec =
+        visit.counted && !alreadyCountedForVisit
+          ? Math.max(0, elapsedSec - Math.round(minMs / 1000))
+          : elapsedSec;
+      if (extraSec >= 2) {
+        void flushVideoAnalytics({
+          videoId: targetVideoId,
+          ownerUid: targetOwnerUid,
+          countView: false,
+          deltaWatchSec: Math.min(60, extraSec),
+        }).catch(() => {});
+      }
+      if (shortWatchStartRef.current === visit) {
+        shortWatchStartRef.current = null;
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeIdx, current?.videoId, paused, user?.uid]);
+  }, [activeIdx, current?.videoId, paused]);
 
   useEffect(() => {
     setEmojiPickerForId(null);

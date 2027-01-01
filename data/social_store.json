@@ -1,0 +1,217 @@
+{
+  "comments": {},
+  "liveChat": {},
+  "subscriptions": {},
+  "engagement": {
+    "vid_46808ad2f1b94512": {
+      "impressions": 32,
+      "clicks": 2,
+      "totalWatchSec": 108,
+      "watchSamples": 36,
+      "completions": 0,
+      "earlySkips": 0,
+      "shares": 0,
+      "saves": 0,
+      "recentEvents": [
+        {
+          "t": 1798810508083,
+          "k": "click"
+        },
+        {
+          "t": 1798810512152,
+          "k": "watch"
+        },
+        {
+          "t": 1798810512152,
+          "k": "watch"
+        },
+        {
+          "t": 1798810518530,
+          "k": "watch"
+        },
+        {
+          "t": 1798810518530,
+          "k": "watch"
+        },
+        {
+          "t": 1798810524895,
+          "k": "watch"
+        },
+        {
+          "t": 1798810524895,
+          "k": "watch"
+        },
+        {
+          "t": 1798810531269,
+          "k": "watch"
+        },
+        {
+          "t": 1798810531269,
+          "k": "watch"
+        },
+        {
+          "t": 1798810537660,
+          "k": "watch"
+        },
+        {
+          "t": 1798810537660,
+          "k": "watch"
+        },
+        {
+          "t": 1798810544035,
+          "k": "watch"
+        },
+        {
+          "t": 1798810544035,
+          "k": "watch"
+        },
+        {
+          "t": 1798810548671,
+          "k": "watch"
+        },
+        {
+          "t": 1798819078029,
+          "k": "click"
+        },
+        {
+          "t": 1798819082682,
+          "k": "watch"
+        },
+        {
+          "t": 1798819082682,
+          "k": "watch"
+        },
+        {
+          "t": 1798819089042,
+          "k": "watch"
+        },
+        {
+          "t": 1798819089042,
+          "k": "watch"
+        },
+        {
+          "t": 1798819095463,
+          "k": "watch"
+        },
+        {
+          "t": 1798819095463,
+          "k": "watch"
+        },
+        {
+          "t": 1798819101791,
+          "k": "watch"
+        },
+        {
+          "t": 1798819101791,
+          "k": "watch"
+        },
+        {
+          "t": 1798819108257,
+          "k": "watch"
+        },
+        {
+          "t": 1798819108257,
+          "k": "watch"
+        },
+        {
+          "t": 1798819114600,
+          "k": "watch"
+        },
+        {
+          "t": 1798819114600,
+          "k": "watch"
+        },
+        {
+          "t": 1798819120935,
+          "k": "watch"
+        },
+        {
+          "t": 1798819120935,
+          "k": "watch"
+        },
+        {
+          "t": 1798819127322,
+          "k": "watch"
+        },
+        {
+          "t": 1798819127322,
+          "k": "watch"
+        },
+        {
+          "t": 1798819133689,
+          "k": "watch"
+        },
+        {
+          "t": 1798819140250,
+          "k": "watch"
+        },
+        {
+          "t": 1798819140250,
+          "k": "watch"
+        },
+        {
+          "t": 1798819146496,
+          "k": "watch"
+        },
+        {
+          "t": 1798819146496,
+          "k": "watch"
+        },
+        {
+          "t": 1798819152865,
+          "k": "watch"
+        },
+        {
+          "t": 1798819152865,
+          "k": "watch"
+        }
+      ],
+      "updatedAtMs": 1798819152865
+    },
+    "vid_7a158f24eaea435c": {
+      "impressions": 32,
+      "clicks": 0,
+      "totalWatchSec": 0,
+      "watchSamples": 0,
+      "completions": 0,
+      "earlySkips": 0,
+      "shares": 0,
+      "saves": 0,
+      "recentEvents": [],
+      "updatedAtMs": 1798818653338
+    },
+    "vid_44517dbc0e4b475e": {
+      "impressions": 32,
+      "clicks": 0,
+      "totalWatchSec": 0,
+      "watchSamples": 0,
+      "completions": 0,
+      "earlySkips": 0,
+      "shares": 0,
+      "saves": 0,
+      "recentEvents": [],
+      "updatedAtMs": 1798818653338
+    },
+    "vid_294a48bf188c40a7": {
+      "impressions": 32,
+      "clicks": 0,
+      "totalWatchSec": 0,
+      "watchSamples": 0,
+      "completions": 0,
+      "earlySkips": 0,
+      "shares": 0,
+      "saves": 0,
+      "recentEvents": [],
+      "updatedAtMs": 1798818653338
+    }
+  },
+  "seenAnnouncements": {},
+  "promotions": {},
+  "promotionConfig": {
+    "enabled": true,
+    "bkashNumber": "",
+    "nagadNumber": "",
+    "rocketNumber": "",
+    "updatedAtMs": 1798808346166
+  }
+}

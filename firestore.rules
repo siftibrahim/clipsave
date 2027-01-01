@@ -14,6 +14,20 @@ service cloud.firestore {
       return handle is string && handle.size() >= 2 && handle.size() <= 40 && handle.matches('^[a-z0-9_\\-]+$');
     }
 
+    function isValidDateKey(dateKey) {
+      return dateKey is string && dateKey.size() == 10 && dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidDailyVideoStats(data, dateKey) {
+      return data.keys().hasAll(['dateKey', 'ownerUid', 'views', 'watchSeconds', 'updatedAt'])
+        && data.keys().hasOnly(['dateKey', 'ownerUid', 'views', 'watchSeconds', 'updatedAt'])
+        && data.dateKey is string && data.dateKey == dateKey && isValidDateKey(data.dateKey)
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && data.views is number && data.views >= 0 && data.views <= 10000000000
+        && data.watchSeconds is number && data.watchSeconds >= 0 && data.watchSeconds <= 10000000000
+        && data.updatedAt is timestamp;
+    }
+
     function isValidHandleLock(data, handle) {
       return data.keys().hasAll(['handle', 'uid', 'updatedAt'])
         && data.keys().hasOnly(['handle', 'uid', 'updatedAt'])
@@ -116,7 +130,7 @@ service cloud.firestore {
 
     function isValidVideo(data, videoId) {
       return data.keys().hasAll(['videoId', 'ownerUid', 'channelName', 'title', 'description', 'category', 'tags', 'videoFileId', 'videoUrl', 'thumbnailUrl', 'durationSec', 'fileSizeBytes', 'mimeType', 'visibility', 'allowDownload', 'views', 'likesCount', 'commentsCount', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['videoId', 'ownerUid', 'channelName', 'channelHandle', 'channelAvatar', 'title', 'description', 'category', 'tags', 'videoFileId', 'videoUrl', 'thumbnailFileId', 'thumbnailUrl', 'subtitleFileId', 'subtitleUrl', 'isShort', 'scheduledAt', 'durationSec', 'fileSizeBytes', 'mimeType', 'visibility', 'allowDownload', 'views', 'likesCount', 'dislikesCount', 'commentsCount', 'pinnedCommentId', 'softDeleted', 'moderationNote', 'ageRestricted', 'contentWarning', 'safetyVerdict', 'safetyScore', 'filterPreset', 'location', 'madeForKids', 'overlayText', 'sourceType', 'externalVideoId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['videoId', 'ownerUid', 'channelName', 'channelHandle', 'channelAvatar', 'title', 'description', 'category', 'tags', 'videoFileId', 'videoUrl', 'thumbnailFileId', 'thumbnailUrl', 'subtitleFileId', 'subtitleUrl', 'isShort', 'scheduledAt', 'durationSec', 'fileSizeBytes', 'mimeType', 'visibility', 'allowDownload', 'views', 'watchSeconds', 'likesCount', 'dislikesCount', 'commentsCount', 'pinnedCommentId', 'softDeleted', 'moderationNote', 'ageRestricted', 'contentWarning', 'safetyVerdict', 'safetyScore', 'filterPreset', 'location', 'madeForKids', 'overlayText', 'sourceType', 'externalVideoId', 'createdAt', 'updatedAt'])
         && data.videoId is string && data.videoId == videoId && isValidId(data.videoId)
         && data.ownerUid is string && isValidId(data.ownerUid)
         && data.channelName is string && data.channelName.size() >= 1 && data.channelName.size() <= 80
@@ -152,6 +166,7 @@ service cloud.firestore {
         && data.visibility in ['public', 'unlisted', 'private']
         && data.allowDownload is bool
         && data.views is number && data.views >= 0 && data.views <= 10000000000
+        && (!('watchSeconds' in data) || (data.watchSeconds is number && data.watchSeconds >= 0 && data.watchSeconds <= 10000000000))
         && data.likesCount is number && data.likesCount >= 0 && data.likesCount <= 1000000000
         && (!('dislikesCount' in data) || (data.dislikesCount is number && data.dislikesCount >= 0 && data.dislikesCount <= 1000000000))
         && data.commentsCount is number && data.commentsCount >= 0 && data.commentsCount <= 100000000
@@ -551,7 +566,8 @@ service cloud.firestore {
         allow create: if isVerified() && isValidId(uid) && isValidId(notifId)
           && isValidNotification(incoming(), notifId)
           && incoming().read == false
-          && incoming().createdAt == request.time;
+          && incoming().createdAt == request.time
+          && (isAdmin() || incoming().type in ['subscribe', 'comment', 'reply', 'like', 'upload']);
         allow update: if isVerified() && isValidId(uid) && isValidId(notifId) && (isOwner(uid) || isAdmin())
           && isValidNotification(incoming(), notifId)
           && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
@@ -704,11 +720,24 @@ service cloud.firestore {
           ) ||
           (
             (existing().visibility == 'public' || existing().visibility == 'unlisted')
-            && incoming().diff(existing()).affectedKeys().hasOnly(['views', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['views', 'watchSeconds', 'updatedAt'])
             && incoming().views is number
-            && incoming().views >= 0
+            && incoming().views >= (('views' in existing() && existing().views is number) ? existing().views : 0)
+            && incoming().views <= (('views' in existing() && existing().views is number) ? existing().views : 0) + 1
             && incoming().views <= 10000000000
-            && incoming().views == (('views' in existing() && existing().views is number) ? existing().views : 0) + 1
+            && (
+              !('watchSeconds' in incoming().diff(existing()).affectedKeys()) ||
+              (
+                incoming().watchSeconds is number
+                && incoming().watchSeconds >= (('watchSeconds' in existing() && existing().watchSeconds is number) ? existing().watchSeconds : 0)
+                && incoming().watchSeconds <= (('watchSeconds' in existing() && existing().watchSeconds is number) ? existing().watchSeconds : 0) + 60
+                && incoming().watchSeconds <= 10000000000
+              )
+            )
+            && (
+              ('views' in incoming().diff(existing()).affectedKeys()) ||
+              ('watchSeconds' in incoming().diff(existing()).affectedKeys())
+            )
           ) ||
           (
             isSignedIn()
@@ -734,6 +763,33 @@ service cloud.firestore {
                 && incoming().dislikesCount <= (('dislikesCount' in existing() && existing().dislikesCount is number) ? existing().dislikesCount : 0) + 1
               )
             )
+            && (
+              (
+                incoming().likesCount == (('likesCount' in existing() && existing().likesCount is number) ? existing().likesCount : 0) + 1
+                && existsAfter(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid))
+                && (!('reaction' in getAfter(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)).data) || getAfter(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)).data.reaction != 'dislike')
+                && (
+                  !exists(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)) ||
+                  ('reaction' in get(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)).data && get(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)).data.reaction == 'dislike')
+                )
+              ) ||
+              (
+                incoming().likesCount == (('likesCount' in existing() && existing().likesCount is number) ? existing().likesCount : 0) - 1
+                && exists(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid))
+                && (!('reaction' in get(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)).data) || get(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)).data.reaction != 'dislike')
+                && (
+                  !existsAfter(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)) ||
+                  ('reaction' in getAfter(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)).data && getAfter(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)).data.reaction == 'dislike')
+                )
+              ) ||
+              (
+                incoming().likesCount == (('likesCount' in existing() && existing().likesCount is number) ? existing().likesCount : 0)
+                && (
+                  exists(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)) ||
+                  existsAfter(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid))
+                )
+              )
+            )
           ) ||
           (
             isVerified()
@@ -741,11 +797,44 @@ service cloud.firestore {
             && incoming().commentsCount is number
             && incoming().commentsCount >= 0
             && incoming().commentsCount <= 100000000
-            && incoming().commentsCount >= (('commentsCount' in existing() && existing().commentsCount is number) ? existing().commentsCount : 0) - 50
             && incoming().commentsCount <= (('commentsCount' in existing() && existing().commentsCount is number) ? existing().commentsCount : 0) + 1
+            && (
+              incoming().commentsCount >= (('commentsCount' in existing() && existing().commentsCount is number) ? existing().commentsCount : 0) - 1 ||
+              (
+                (isOwner(existing().ownerUid) || isAdmin())
+                && incoming().commentsCount >= (('commentsCount' in existing() && existing().commentsCount is number) ? existing().commentsCount : 0) - 50
+              )
+            )
           )
         );
       allow delete: if isVerified() && isValidId(videoId) && (isOwner(existing().ownerUid) || isAdmin());
+
+      match /dailyStats/{dateKey} {
+        allow get: if isValidId(videoId) && isValidDateKey(dateKey)
+          && ((isSignedIn() && resource.data.ownerUid == request.auth.uid) || isAdmin());
+        allow list: if isValidId(videoId)
+          && ((isSignedIn() && resource.data.ownerUid == request.auth.uid) || isAdmin());
+        allow create: if isValidId(videoId) && isValidDateKey(dateKey)
+          && isValidDailyVideoStats(incoming(), dateKey)
+          && incoming().views >= 0 && incoming().views <= 1
+          && incoming().watchSeconds >= 0 && incoming().watchSeconds <= 60
+          && incoming().updatedAt == request.time
+          && (
+            get(/databases/$(database)/documents/videos/$(videoId)).data.visibility == 'public' ||
+            get(/databases/$(database)/documents/videos/$(videoId)).data.visibility == 'unlisted'
+          )
+          && incoming().ownerUid == get(/databases/$(database)/documents/videos/$(videoId)).data.ownerUid;
+        allow update: if isValidId(videoId) && isValidDateKey(dateKey)
+          && isValidDailyVideoStats(incoming(), dateKey)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().dateKey == existing().dateKey
+          && incoming().views >= existing().views
+          && incoming().views <= existing().views + 1
+          && incoming().watchSeconds >= existing().watchSeconds
+          && incoming().watchSeconds <= existing().watchSeconds + 60
+          && incoming().updatedAt == request.time;
+        allow delete: if isValidId(videoId) && isValidDateKey(dateKey) && isAdmin();
+      }
 
       match /likes/{uid} {
         allow get: if isValidId(videoId) && isValidId(uid);
@@ -875,6 +964,9 @@ service cloud.firestore {
           (
             incoming().diff(existing()).affectedKeys().hasOnly(['viewersCount', 'likesCount', 'updatedAt'])
             && incoming().viewersCount >= 0
+            && incoming().viewersCount <= 100000000
+            && incoming().viewersCount >= existing().viewersCount - 5
+            && incoming().viewersCount <= existing().viewersCount + 5
             && incoming().likesCount >= existing().likesCount
             && incoming().likesCount <= existing().likesCount + 1
           )
@@ -920,7 +1012,15 @@ service cloud.firestore {
               (
                 incoming().diff(existing()).affectedKeys().hasOnly(['pollCounts'])
                 && 'pollOptions' in existing()
+                && 'pollCounts' in existing()
+                && incoming().pollCounts is list
                 && incoming().pollCounts.size() == existing().pollOptions.size()
+                && (incoming().pollCounts.size() < 1 || (incoming().pollCounts[0] is number && incoming().pollCounts[0] >= existing().pollCounts[0] && incoming().pollCounts[0] <= existing().pollCounts[0] + 1))
+                && (incoming().pollCounts.size() < 2 || (incoming().pollCounts[1] is number && incoming().pollCounts[1] >= existing().pollCounts[1] && incoming().pollCounts[1] <= existing().pollCounts[1] + 1))
+                && (incoming().pollCounts.size() < 3 || (incoming().pollCounts[2] is number && incoming().pollCounts[2] >= existing().pollCounts[2] && incoming().pollCounts[2] <= existing().pollCounts[2] + 1))
+                && (incoming().pollCounts.size() < 4 || (incoming().pollCounts[3] is number && incoming().pollCounts[3] >= existing().pollCounts[3] && incoming().pollCounts[3] <= existing().pollCounts[3] + 1))
+                && (incoming().pollCounts.size() < 5 || (incoming().pollCounts[4] is number && incoming().pollCounts[4] >= existing().pollCounts[4] && incoming().pollCounts[4] <= existing().pollCounts[4] + 1))
+                && (incoming().pollCounts.size() < 6 || (incoming().pollCounts[5] is number && incoming().pollCounts[5] >= existing().pollCounts[5] && incoming().pollCounts[5] <= existing().pollCounts[5] + 1))
               )
             )
           ) ||

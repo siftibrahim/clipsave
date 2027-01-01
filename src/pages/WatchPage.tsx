@@ -36,12 +36,10 @@ import {
 import { ReportModal } from '../components/ReportModal';
 import { SaveToPlaylistModal } from '../components/SaveToPlaylistModal';
 import { VideoCard } from '../components/VideoCard';
-import { VideoPlayer, type VideoQualitySource } from '../components/VideoPlayer';
+import { VideoPlayer, type VideoQualitySource, type VideoQualityStatus } from '../components/VideoPlayer';
 import { mapChannelDoc, mapVideoDoc, tsToMs, useApp } from '../context/AppContext';
 import { formatChapterTime, parseTimestampSec, parseVideoChapters } from '../lib/chapters';
 import {
-  canCountViewForViewer,
-  markViewCountedForViewer,
   recordCommentPosted,
   validateCommentSubmission,
 } from '../lib/commentSpam';
@@ -57,6 +55,7 @@ import {
   toggleServerCommentLike,
 } from '../lib/socialApi';
 import { fetchVideoTrustStats, reportViewProgress } from '../lib/trustApi';
+import { createPlaySessionId, flushVideoAnalytics } from '../lib/videoAnalytics';
 import { applyVideoSeo } from '../lib/seo';
 import { trackViralEvent } from '../lib/viralApi';
 import {
@@ -144,8 +143,14 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   const [reportModalOpen, setReportModalOpen] = useState(false);
   const [bellOpen, setBellOpen] = useState(false);
   const viewCountedRef = useRef<boolean>(false);
+  const viewAttemptsRef = useRef<number>(0);
   const viewVisitIdRef = useRef<number>(0);
   const watchAccumRef = useRef<number>(0);
+  const pendingWatchSecRef = useRef<number>(0);
+  const playSessionIdRef = useRef<string>(createPlaySessionId());
+  const confirmedMinViewsRef = useRef<number>(0);
+  const videoOwnerRef = useRef<string>('');
+  const analyticsFlushingRef = useRef<boolean>(false);
   const reactBusyRef = useRef<boolean>(false);
   const fsCommentsRef = useRef<VideoComment[]>([]);
   const srvCommentsRef = useRef<VideoComment[]>([]);
@@ -155,6 +160,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   const [seekRequest, setSeekRequest] = useState<{ sec: number; nonce: number } | null>(null);
   const [liveRelated, setLiveRelated] = useState<VideoRecord[]>([]);
   const [qualitySources, setQualitySources] = useState<VideoQualitySource[]>([]);
+  const [qualityStatus, setQualityStatus] = useState<VideoQualityStatus>('idle');
+  const [qualityRetryNonce, setQualityRetryNonce] = useState(0);
   const isLiveApiVideo = isLiveYouTubeVideoId(videoId);
 
   useEffect(() => {
@@ -170,36 +177,49 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   // Fetch real adaptive multi-quality renditions for native uploaded videos
   useEffect(() => {
     setQualitySources([]);
-    const fileId = video?.videoFileId;
-    if (!video || !fileId || isYouTubeEmbedVideo(video) || isLiveYouTubeVideoId(video.videoId)) {
+    setQualityStatus('idle');
+    if (!video || isYouTubeEmbedVideo(video) || isLiveYouTubeVideoId(video.videoId)) {
       return;
     }
+    const rawFid = video.videoFileId && !video.videoFileId.startsWith('yt_') ? video.videoFileId.trim() : '';
+    const urlMatch = String(video.videoUrl || '').match(
+      /(?:\/api\/media\/video\/|\/videos\/)([a-zA-Z0-9_-]{8,64})(?:\.(?:mp4|webm|mov|m4v|mkv)|\/|$|\?)/i
+    );
+    const fileId = rawFid || (urlMatch ? urlMatch[1] : '');
+    if (!fileId) return;
+
     let cancelled = false;
     let pollTimer: number | null = null;
     let attempts = 0;
 
-    const loadQualities = () => {
-      fetch(`/api/media/video/${encodeURIComponent(fileId)}/qualities`, { cache: 'no-store' })
+    const loadQualities = (isManualRetry = false) => {
+      const qs = isManualRetry ? '?retry=1' : '';
+      fetch(`/api/media/video/${encodeURIComponent(fileId)}/qualities${qs}`, { cache: 'no-store' })
         .then((r) => (r.ok ? r.json() : null))
-        .then((data: { status?: string; sources?: VideoQualitySource[] } | null) => {
+        .then((data: { status?: VideoQualityStatus; sources?: VideoQualitySource[] } | null) => {
           if (cancelled || !data) return;
-          if (Array.isArray(data.sources) && data.sources.length >= 2) {
+          if (Array.isArray(data.sources) && data.sources.length > 0) {
             setQualitySources(data.sources);
           }
-          if (data.status === 'processing' && attempts < 6) {
+          const st: VideoQualityStatus = data.status || 'idle';
+          setQualityStatus(st);
+          if (st === 'processing' && attempts < 24) {
             attempts += 1;
-            pollTimer = window.setTimeout(loadQualities, 15_000);
+            const delayMs = attempts <= 4 ? 5_000 : 10_000;
+            pollTimer = window.setTimeout(() => loadQualities(false), delayMs);
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          if (!cancelled) setQualityStatus('failed');
+        });
     };
 
-    loadQualities();
+    loadQualities(qualityRetryNonce > 0);
     return () => {
       cancelled = true;
       if (pollTimer) window.clearTimeout(pollTimer);
     };
-  }, [video?.videoId, video?.videoFileId]);
+  }, [video?.videoId, video?.videoFileId, video?.videoUrl, qualityRetryNonce]);
 
   const mergeComments = () => {
     const map = new Map<string, VideoComment>();
@@ -298,8 +318,14 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     setReaction(getVideoReaction(videoId));
     setReplyTo(null);
     watchAccumRef.current = 0;
+    pendingWatchSecRef.current = 0;
     viewCountedRef.current = false;
+    viewAttemptsRef.current = 0;
+    analyticsFlushingRef.current = false;
     viewVisitIdRef.current += 1;
+    playSessionIdRef.current = createPlaySessionId();
+    confirmedMinViewsRef.current = hit?.views || 0;
+    videoOwnerRef.current = hit?.ownerUid || '';
     window.scrollTo({ top: 0, behavior: 'auto' });
 
     // Live API embed video: blocked unless explicitly enabled
@@ -359,9 +385,14 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
           return;
         }
         const loaded = mapVideoDoc(snap.id, snap.data() as Record<string, unknown>);
-        setVideo(loaded);
+        videoOwnerRef.current = loaded.ownerUid;
+        // Keep views monotonic within the active watch visit so stale snapshots never revert 4 -> 3
+        const safeViews = Math.max(loaded.views || 0, confirmedMinViewsRef.current);
+        confirmedMinViewsRef.current = safeViews;
+        const mergedLoaded = safeViews !== loaded.views ? { ...loaded, views: safeViews } : loaded;
+        setVideo(mergedLoaded);
         patchVideoCounts(loaded.videoId, {
-          views: loaded.views,
+          views: safeViews,
           likesCount: loaded.likesCount,
           dislikesCount: loaded.dislikesCount,
           commentsCount: loaded.commentsCount,
@@ -556,34 +587,83 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   const isOwner = Boolean(user && video && user.uid === video.ownerUid);
   const currentSub = subscriptions.find((s) => s.channelUid === video?.ownerUid);
 
+  // Flush any remaining watched seconds when leaving the video page
+  useEffect(() => {
+    const flushRemaining = () => {
+      const rem = Math.round(pendingWatchSecRef.current);
+      const ownerUid = videoOwnerRef.current;
+      if (rem >= 2 && ownerUid && !isLiveApiVideo) {
+        pendingWatchSecRef.current = 0;
+        void flushVideoAnalytics({
+          videoId,
+          ownerUid,
+          countView: false,
+          deltaWatchSec: Math.min(60, rem),
+        }).catch(() => {});
+      }
+    };
+    window.addEventListener('pagehide', flushRemaining);
+    return () => {
+      window.removeEventListener('pagehide', flushRemaining);
+      flushRemaining();
+    };
+  }, [videoId, isLiveApiVideo]);
+
   const handleWatchDelta = (deltaSec: number, dur: number) => {
     if (!video || (video.visibility !== 'public' && video.visibility !== 'unlisted')) return;
     if (deltaSec >= 3) trackViralEvent(video.videoId, 'watch', deltaSec);
 
-    // Real view counting with 30-minute per-viewer dedupe so repeated refreshes do not inflate views
     watchAccumRef.current += deltaSec;
-    const minWatchSec = dur > 0 && dur < 6 ? Math.max(1, dur * 0.5) : 3;
-    if (watchAccumRef.current >= minWatchSec && !viewCountedRef.current) {
-      viewCountedRef.current = true;
-      if (canCountViewForViewer(video.videoId, user?.uid)) {
-        const visitId = viewVisitIdRef.current;
-        markViewCountedForViewer(video.videoId, user?.uid);
-        const prevViews = video.views || 0;
-        const nextViews = prevViews + 1;
-        setVideo((prev) => (prev ? { ...prev, views: nextViews } : prev));
-        patchVideoCounts(video.videoId, { views: nextViews });
-        updateDoc(doc(db, 'videos', video.videoId), {
-          views: increment(1),
-          updatedAt: serverTimestamp(),
-        }).catch((err) => {
-          console.warn('View count update failed:', video.videoId, err);
-          if (viewVisitIdRef.current === visitId) {
-            viewCountedRef.current = false;
-          }
-          setVideo((prev) => (prev && prev.videoId === video.videoId ? { ...prev, views: prevViews } : prev));
-          patchVideoCounts(video.videoId, { views: prevViews });
-        });
+    pendingWatchSecRef.current += deltaSec;
+    // Count a view every time a viewer watches 10s+ (or 80% for videos shorter than 10s, min 3s)
+    const minWatchSec = dur > 0 && dur < 10 ? Math.max(3, dur * 0.8) : 10;
+    const shouldCountView =
+      !viewCountedRef.current &&
+      viewAttemptsRef.current < 2 &&
+      watchAccumRef.current >= minWatchSec;
+    const shouldFlushWatch = pendingWatchSecRef.current >= 10;
+
+    if ((shouldCountView || shouldFlushWatch) && !analyticsFlushingRef.current) {
+      const visitId = viewVisitIdRef.current;
+      const deltaToFlush = Math.min(60, Math.round(pendingWatchSecRef.current));
+      if (shouldCountView) {
+        // Lock immediately for this visit and wait for Firestore commit before displaying +1
+        viewCountedRef.current = true;
+        viewAttemptsRef.current += 1;
       }
+      pendingWatchSecRef.current = 0;
+      analyticsFlushingRef.current = true;
+
+      void flushVideoAnalytics({
+        videoId: video.videoId,
+        ownerUid: video.ownerUid,
+        countView: shouldCountView,
+        deltaWatchSec: deltaToFlush,
+      })
+        .then((res) => {
+          if (!res || viewVisitIdRef.current !== visitId) return;
+          const authoritativeViews = Math.max(res.views, confirmedMinViewsRef.current);
+          confirmedMinViewsRef.current = authoritativeViews;
+          setVideo((prev) =>
+            prev && prev.videoId === video.videoId
+              ? { ...prev, views: authoritativeViews, watchSeconds: res.watchSeconds }
+              : prev
+          );
+          patchVideoCounts(video.videoId, { views: authoritativeViews });
+        })
+        .catch((err) => {
+          console.warn('View analytics transaction failed:', video.videoId, err);
+          if (viewVisitIdRef.current === visitId) {
+            // Allow at most 1 retry if the transaction failed; never bump confirmedMinViewsRef on failure
+            if (shouldCountView && viewAttemptsRef.current < 2) {
+              viewCountedRef.current = false;
+            }
+            pendingWatchSecRef.current += deltaToFlush;
+          }
+        })
+        .finally(() => {
+          analyticsFlushingRef.current = false;
+        });
     }
 
     // Continue reporting qualified watch time to server analytics in background
@@ -593,9 +673,10 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
       isShort: Boolean(video.isShort),
       durationSec: dur || video.durationSec || 0,
       deltaSec,
+      playSessionId: playSessionIdRef.current,
     }).then((res) => {
       if (!res) return;
-      setQualifiedViews(res.qualifiedViews);
+      setQualifiedViews((prev) => Math.max(prev, res.qualifiedViews));
     });
   };
 
@@ -899,9 +980,12 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   };
 
   const handleDeleteComment = async (comment: VideoComment) => {
+    if (!user) return;
     try {
       const childReplies = comments.filter((c) => c.parentId === comment.commentId);
-      const deletableReplies = childReplies.slice(0, 49);
+      const deletableReplies = childReplies
+        .filter((r) => isOwner || r.authorUid === user.uid)
+        .slice(0, 49);
       const batch = writeBatch(db);
       batch.delete(doc(db, 'videos', videoId, 'comments', comment.commentId));
       deletableReplies.forEach((r) => {
@@ -919,7 +1003,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
       setVideo((prev) => (prev ? { ...prev, commentsCount: nextCount } : prev));
       patchVideoCounts(videoId, { commentsCount: nextCount });
       void updateDoc(doc(db, 'videos', videoId), {
-        commentsCount: nextCount,
+        commentsCount: increment(isOwner ? -removedCount : -1),
         updatedAt: serverTimestamp(),
       }).catch(() => {});
       void deleteServerComment(videoId, comment.commentId).catch(() => {});
@@ -1111,6 +1195,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
               key={video.videoId}
               src={video.videoUrl}
               sources={qualitySources}
+              qualityStatus={qualityStatus}
+              onRetryQualities={() => setQualityRetryNonce((n) => n + 1)}
               poster={video.thumbnailUrl}
               title={video.title}
               channelName={liveChannelName}
@@ -1197,6 +1283,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                   key={video.videoId}
                   src={video.videoUrl}
                   sources={qualitySources}
+                  qualityStatus={qualityStatus}
+                  onRetryQualities={() => setQualityRetryNonce((n) => n + 1)}
                   poster={video.thumbnailUrl}
                   title={video.title}
                   channelName={liveChannelName}

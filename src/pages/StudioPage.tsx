@@ -2,23 +2,20 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   DollarSign,
-  Eye,
   Film,
-  Heart,
   ImagePlus,
   LayoutDashboard,
   Loader2,
-  MessageSquare,
   Save,
   Trash2,
   TrendingUp,
-  Users,
   X,
 } from 'lucide-react';
 import {
   collection,
   getDocs,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -27,7 +24,7 @@ import {
 } from 'firebase/firestore';
 import { mapVideoDoc, tsToMs, useApp } from '../context/AppContext';
 import { db } from '../lib/firebase';
-import { formatBytes, formatRelativeTime } from '../lib/format';
+import { formatRelativeTime } from '../lib/format';
 import { deleteStoredFile, uploadMediaFile } from '../lib/storage';
 import {
   type ChannelMonetizationStatus,
@@ -36,6 +33,7 @@ import {
 } from '../lib/trustApi';
 import { StudioUploadsPanel } from '../components/BackgroundUploadBanner';
 import { StudioPromotionsTab } from '../components/StudioPromotionsTab';
+import { StudioAnalyticsTab } from '../components/studio/StudioAnalyticsTab';
 import { useUploadManager } from '../context/UploadContext';
 import type { PayoutRequest, VideoRecord, VideoVisibility } from '../types/media';
 
@@ -116,15 +114,17 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
     void fetchChannelMonetizationStatus(user.uid).then((st) => {
       if (st) setMonoStatus(st);
     });
-    getDocs(query(collection(db, 'videos'), where('ownerUid', '==', user.uid), limit(100)))
-      .then((snap) => {
+    const unsubscribeVideos = onSnapshot(
+      query(collection(db, 'videos'), where('ownerUid', '==', user.uid), limit(100)),
+      (snap) => {
         setMyVideos(
           snap.docs
             .map((d) => mapVideoDoc(d.id, d.data() as Record<string, unknown>))
             .sort((a, b) => b.views - a.views)
         );
-      })
-      .catch(() => {});
+      },
+      () => {}
+    );
 
     getDocs(query(collection(db, 'payoutRequests'), where('ownerUid', '==', user.uid), limit(40)))
       .then((snap) => {
@@ -148,14 +148,16 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
         );
       })
       .catch(() => {});
+
+    return () => {
+      unsubscribeVideos();
+    };
   }, [user]);
 
   const stats = useMemo(() => {
     const totalViews = myVideos.reduce((acc, v) => acc + v.views, 0);
-    const totalLikes = myVideos.reduce((acc, v) => acc + v.likesCount, 0);
-    const totalComments = myVideos.reduce((acc, v) => acc + v.commentsCount, 0);
     const totalBytes = myVideos.reduce((acc, v) => acc + v.fileSizeBytes, 0);
-    return { totalViews, totalLikes, totalComments, totalBytes };
+    return { totalViews, totalBytes };
   }, [myVideos]);
 
   if (!user) {
@@ -343,50 +345,15 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
       <StudioUploadsPanel onNavigate={onNavigate} />
 
       {tab === 'overview' && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            {[
-              { label: tr('totalViews'), value: stats.totalViews.toLocaleString(), icon: Eye },
-              { label: tr('subscribers'), value: (myChannel?.subscribersCount ?? 0).toLocaleString(), icon: Users },
-              { label: 'Total likes', value: stats.totalLikes.toLocaleString(), icon: Heart },
-              { label: tr('comments'), value: stats.totalComments.toLocaleString(), icon: MessageSquare },
-            ].map((card) => {
-              const Icon = card.icon;
-              return (
-                <div key={card.label} className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] p-4 space-y-2">
-                  <div className="flex items-center justify-between text-xs text-neutral-500">
-                    <span>{card.label}</span>
-                    <Icon className="w-4 h-4 text-rose-600" />
-                  </div>
-                  <p className="text-2xl font-bold font-mono tabular-nums">{card.value}</p>
-                </div>
-              );
-            })}
-          </div>
-
-          <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] p-5 space-y-3">
-            <h2 className="font-bold text-sm">Top performing uploads</h2>
-            {myVideos.length === 0 ? (
-              <p className="text-xs text-neutral-500">{tr('noMyVideos')}</p>
-            ) : (
-              <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
-                {myVideos.slice(0, 8).map((v) => (
-                  <div key={v.videoId} className="py-2.5 flex items-center justify-between gap-3 text-sm">
-                    <button type="button" onClick={() => onNavigate(`/watch/${encodeURIComponent(v.videoId)}`)} className="truncate hover:text-rose-600 font-medium cursor-pointer text-left">
-                      {v.title}
-                    </button>
-                    <span className="font-mono text-xs text-neutral-500 shrink-0 tabular-nums">
-                      {v.views} views · {v.likesCount} likes
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-          <p className="text-xs text-neutral-500">
-            Storage used by your channel: <strong>{formatBytes(stats.totalBytes)}</strong>. All figures above are computed directly from live Firestore records — no estimated or simulated earnings are displayed.
-          </p>
-        </div>
+        <StudioAnalyticsTab
+          ownerUid={user.uid}
+          videos={myVideos}
+          subscribersCount={myChannel?.subscribersCount ?? 0}
+          serverWatchHours={watchHours}
+          totalBytes={stats.totalBytes}
+          lang={lang}
+          onNavigate={onNavigate}
+        />
       )}
 
       {tab === 'content' && (

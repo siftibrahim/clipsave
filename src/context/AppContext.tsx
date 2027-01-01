@@ -293,6 +293,7 @@ export function mapVideoDoc(id: string, data: Record<string, unknown>): VideoRec
     visibility: vis,
     allowDownload: Boolean(data.allowDownload),
     views: Number(data.views || 0),
+    watchSeconds: Number(data.watchSeconds || 0),
     likesCount: Number(data.likesCount || 0),
     dislikesCount: Number(data.dislikesCount || 0),
     commentsCount: Number(data.commentsCount || 0),

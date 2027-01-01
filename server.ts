@@ -860,6 +860,11 @@ async function startServer() {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    if (IS_PROD) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     next();
   });
 
@@ -1362,6 +1367,25 @@ async function startServer() {
     verifySuperAdminToken,
     rateLimit,
     getVideoOwnerUid: adminSub.getVideoOwnerUid,
+    canUserComment: (uid, isAdmin) => {
+      if (isAdmin) return { ok: true };
+      const controls = adminSub.getPlatformState().controls;
+      if (controls.emergencyLockdown || controls.temporaryShutdown) {
+        return { ok: false, error: 'Platform actions are temporarily locked.' };
+      }
+      if (!controls.commentsEnabled) {
+        return { ok: false, error: 'Comments are currently disabled by the administrator.' };
+      }
+      const u = adminSub.getUserRecord(uid);
+      const ch = adminSub.getChannelRecord(uid);
+      if (u?.banned || u?.suspended || ch?.suspended) {
+        return { ok: false, error: 'Your account is restricted from commenting.' };
+      }
+      if (u?.commentsDisabled || ch?.commentsDisabled) {
+        return { ok: false, error: 'Commenting is disabled for your account.' };
+      }
+      return { ok: true };
+    },
     appendAudit: adminSub.appendAudit,
   });
   socialSub.registerRoutes(app);
@@ -1525,33 +1549,42 @@ async function startServer() {
       channelHandle,
     });
 
-    // Optionally send the initial 6-digit verification OTP right away if BulkSMSBD is configured
+    // Optionally send the initial 6-digit verification OTP right away (with cooldown & 15-min SMS cap)
     let otpSent = false;
     let otpWarning: string | undefined;
     if (getBulkSmsConfig().configured) {
+      const now = Date.now();
       const key = `verify:${user.uid}:${normalizedPhone}`;
-      const otpCode = String(crypto.randomInt(100000, 1000000));
-      try {
-        const smsRes = await sendBulkSmsBd(normalizedPhone, `Your TWING BOX OTP is ${otpCode}`);
-        if (smsRes.ok) {
-          const now = Date.now();
-          otpStore.set(key, {
-            key,
-            otpHash: hashValue(`${key}:${otpCode}`),
-            purpose: 'verify',
-            uid: user.uid,
-            email: user.email || undefined,
-            phone: normalizedPhone,
-            expiresAt: now + 5 * 60_000,
-            attempts: 0,
-            lastSentAt: now,
-          });
-          otpSent = true;
-        } else {
-          otpWarning = smsRes.error;
+      const existingOtp = otpStore.get(key);
+      const recentSends = (otpSendHistory.get(normalizedPhone) || []).filter((t) => now - t < 15 * 60_000);
+      if (existingOtp && now - existingOtp.lastSentAt < 60_000) {
+        otpWarning = `Please wait ${Math.ceil((60_000 - (now - existingOtp.lastSentAt)) / 1000)}s before requesting another OTP.`;
+      } else if (recentSends.length >= 5) {
+        otpWarning = 'OTP limit reached for this number. Please try again in 15 minutes.';
+      } else {
+        const otpCode = String(crypto.randomInt(100000, 1000000));
+        try {
+          const smsRes = await sendBulkSmsBd(normalizedPhone, `Your TWING BOX OTP is ${otpCode}`);
+          if (smsRes.ok) {
+            otpStore.set(key, {
+              key,
+              otpHash: hashValue(`${key}:${otpCode}`),
+              purpose: 'verify',
+              uid: user.uid,
+              email: user.email || undefined,
+              phone: normalizedPhone,
+              expiresAt: now + 5 * 60_000,
+              attempts: 0,
+              lastSentAt: now,
+            });
+            otpSendHistory.set(normalizedPhone, [...recentSends, now]);
+            otpSent = true;
+          } else {
+            otpWarning = smsRes.error;
+          }
+        } catch {
+          otpWarning = 'Could not reach SMS gateway right now.';
         }
-      } catch {
-        otpWarning = 'Could not reach SMS gateway right now.';
       }
     }
 
@@ -2578,6 +2611,14 @@ async function startServer() {
       res.status(503).json({ error: 'Platform uploads are temporarily locked by the administrator.' });
       return;
     }
+    if (!user.isAdmin) {
+      const dirUser = adminSub.getUserRecord(user.uid);
+      const dirCh = adminSub.getChannelRecord(user.uid);
+      if (dirUser?.banned || dirUser?.suspended || dirCh?.suspended) {
+        res.status(403).json({ error: 'Your account or channel is currently suspended from uploading.' });
+        return;
+      }
+    }
     if (kindParam === 'video' && !user.isAdmin && !liveControls.uploadEnabled) {
       res.status(403).json({ error: 'Video uploading is currently disabled by the administrator.' });
       return;
@@ -2690,6 +2731,10 @@ async function startServer() {
         : MAX_BYTES[pending.kind];
     const meta = await r2Storage.headObject(pending.objectKey);
     if (!meta || meta.sizeBytes <= 0 || meta.sizeBytes > maxSize) {
+      if (meta && meta.sizeBytes > maxSize) {
+        void r2Storage.deleteObject(pending.objectKey).catch(() => {});
+      }
+      pendingR2Uploads.delete(fileId);
       res.status(400).json({ error: 'Uploaded file could not be verified in Cloudflare R2.' });
       return;
     }
@@ -2756,6 +2801,14 @@ async function startServer() {
     if (!user.isAdmin && (liveControls.emergencyLockdown || liveControls.temporaryShutdown)) {
       res.status(503).json({ error: 'Platform uploads are temporarily locked by the administrator.' });
       return;
+    }
+    if (!user.isAdmin) {
+      const dirUser = adminSub.getUserRecord(user.uid);
+      const dirCh = adminSub.getChannelRecord(user.uid);
+      if (dirUser?.banned || dirUser?.suspended || dirCh?.suspended) {
+        res.status(403).json({ error: 'Your account or channel is currently suspended from uploading.' });
+        return;
+      }
     }
     if (kindParam === 'video' && !user.isAdmin && !liveControls.uploadEnabled) {
       res.status(403).json({ error: 'Video uploading is currently disabled by the administrator.' });
@@ -2921,6 +2974,10 @@ async function startServer() {
           : MAX_BYTES[pending.kind];
       const meta = await r2Storage.headObject(pending.objectKey);
       if (!meta || meta.sizeBytes <= 0 || meta.sizeBytes > maxSize) {
+        if (meta && meta.sizeBytes > maxSize) {
+          void r2Storage.deleteObject(pending.objectKey).catch(() => {});
+        }
+        pendingR2MultipartUploads.delete(fileId);
         res.status(400).json({ error: 'Uploaded multipart file could not be verified in Cloudflare R2.' });
         return;
       }
@@ -2997,6 +3054,14 @@ async function startServer() {
     if (!user.isAdmin && (liveControls.emergencyLockdown || liveControls.temporaryShutdown)) {
       res.status(503).json({ error: 'Platform uploads are temporarily locked by the administrator.' });
       return;
+    }
+    if (!user.isAdmin) {
+      const dirUser = adminSub.getUserRecord(user.uid);
+      const dirCh = adminSub.getChannelRecord(user.uid);
+      if (dirUser?.banned || dirUser?.suspended || dirCh?.suspended) {
+        res.status(403).json({ error: 'Your account or channel is currently suspended from uploading.' });
+        return;
+      }
     }
     if (kindParam === 'video' && !user.isAdmin && !liveControls.uploadEnabled) {
       res.status(403).json({ error: 'Video uploading is currently disabled by the administrator.' });
@@ -3241,7 +3306,8 @@ async function startServer() {
       }
     }
 
-    const meta = await videoOptimizer.getQualities(fileId, true);
+    const retryFailed = req.query.retry === '1';
+    const meta = await videoOptimizer.getQualities(fileId, true, retryFailed);
     if (!meta) {
       res.status(404).json({ error: 'Video not found.' });
       return;
@@ -3654,9 +3720,17 @@ async function startServer() {
           signal: AbortSignal.timeout(15_000),
         };
         if (req.method === 'POST') {
+          const MAX_AUTH_PROXY_BYTES = 1024 * 1024;
+          let totalBytes = 0;
           const chunks: Buffer[] = [];
           for await (const chunk of req) {
-            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            totalBytes += buf.length;
+            if (totalBytes > MAX_AUTH_PROXY_BYTES) {
+              res.status(413).send('Payload too large.');
+              return;
+            }
+            chunks.push(buf);
           }
           if (chunks.length > 0) {
             init.body = Buffer.concat(chunks);
@@ -3739,14 +3813,18 @@ async function startServer() {
       if (!controls.liveEnabled || controls.emergencyLockdown || controls.temporaryShutdown) {
         return false;
       }
+      const dirUser = adminSub.getUserRecord(uid);
+      if (dirUser?.banned || dirUser?.suspended || dirUser?.liveDisabled) {
+        return false;
+      }
       // Allow verified channels from server directory (and admin-approved users)
       const found = adminSub.getChannelRecord(uid);
       if (found) {
-        if (found.liveDisabled) return false;
+        if (found.suspended || found.liveDisabled) return false;
         return Boolean(found.verified || found.ownerVerified);
       }
-      // If directory hasn't hydrated yet on a fresh restart, don't hard-block known Firestore-verified hosts
-      return true;
+      // Require verified phone record as fallback if directory hasn't hydrated yet after restart
+      return Boolean(verifiedPhones[uid]?.verified);
     },
   });
   getLiveRoomStats = liveServer.getRoomStats;

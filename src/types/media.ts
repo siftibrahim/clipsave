@@ -134,6 +134,7 @@ export interface VideoRecord {
   visibility: VideoVisibility;
   allowDownload: boolean;
   views: number;
+  watchSeconds?: number;
   likesCount: number;
   dislikesCount: number;
   commentsCount: number;

@@ -985,6 +985,7 @@ export function createTrustSubsystem(deps: TrustSubsystemDeps) {
         durationSec?: number;
         deltaSec?: number;
         viewerId?: string;
+        playSessionId?: string;
       };
 
       const videoId = cleanText(body.videoId, 128);
@@ -998,6 +999,7 @@ export function createTrustSubsystem(deps: TrustSubsystemDeps) {
       const durationSec = Math.max(0, Math.min(86400, Number(body.durationSec || 0) || 0));
       const ownerUid = cleanText(body.ownerUid, 128);
       const isShort = Boolean(body.isShort);
+      const playSessionId = cleanText(body.playSessionId, 64).replace(/[^a-zA-Z0-9_-]/g, '');
 
       // Identify viewer by authenticated UID when available, otherwise stable hashed IP+UA+viewerId
       let viewerKey = '';
@@ -1021,9 +1023,12 @@ export function createTrustSubsystem(deps: TrustSubsystemDeps) {
       }
 
       const now = Date.now();
-      const sessionKey = `${viewerKey}:${videoId}`;
+      // Separate playSessionId allows repeat watches by the same viewer to each count after 10s of playback
+      const sessionKey = playSessionId
+        ? `${viewerKey}:${videoId}:ps:${playSessionId}`
+        : `${viewerKey}:${videoId}`;
       let session = store.viewSessions[sessionKey];
-      const isNewSession = !session || now - session.windowStartMs > DEDUPE_WINDOW_MS;
+      const isNewSession = !session || (!playSessionId && now - session.windowStartMs > DEDUPE_WINDOW_MS);
       if (isNewSession) {
         session = {
           watchedSec: 0,
@@ -1042,7 +1047,8 @@ export function createTrustSubsystem(deps: TrustSubsystemDeps) {
       session.watchedSec += allowedAdd;
       session.lastPingMs = now;
 
-      const minViewSeconds = store.monetizationPolicy.minViewSeconds || 30;
+      const policyViewSec = store.monetizationPolicy.minViewSeconds || 10;
+      const minViewSeconds = playSessionId ? Math.min(policyViewSec, 10) : policyViewSec;
       const requiredSeconds =
         durationSec > 0 && durationSec < minViewSeconds
           ? Math.max(3, Math.floor(durationSec * 0.8))

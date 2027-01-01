@@ -1315,56 +1315,114 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             </button>
 
             {/* 2. Higher picture quality */}
-            <button
-              type="button"
-              onClick={() => {
-                setQualityMode('higher');
-                if (highestSource) {
-                  handleSelectQuality(highestSource.label, highestSource.src);
-                } else {
-                  handleSelectQuality('auto', src);
-                }
-              }}
-              className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 active:bg-white/15 flex items-start gap-3 text-left transition-colors cursor-pointer"
-            >
-              <span className="w-5 pt-0.5 flex items-center justify-center shrink-0">
-                {qualityMode === 'higher' && <Check className="w-5 h-5 text-white" />}
-              </span>
-              <span className="min-w-0">
-                <span className="block text-[14px] font-semibold text-white">
-                  {lang === 'bn' ? 'উচ্চ কোয়ালিটি (HD)' : 'Higher picture quality'}
-                </span>
-                <span className="block text-[12px] text-white/60 leading-snug mt-0.5">
-                  {lang === 'bn' ? 'বেশি ডাটা খরচ হবে' : 'Uses more data'}
-                </span>
-              </span>
-            </button>
+            {(() => {
+              const hasHigher = Boolean(highestSource && realSources.length >= 2);
+              const maxLabel = highestSource?.label || detectedQualityLabel;
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (highestSource && hasHigher) {
+                      setQualityMode('higher');
+                      handleSelectQuality(highestSource.label, highestSource.src);
+                    } else {
+                      setQualityMode('higher');
+                      showQualityToast(
+                        maxLabel
+                          ? lang === 'bn'
+                            ? `সর্বোচ্চ ${maxLabel}`
+                            : `Max ${maxLabel}`
+                          : lang === 'bn'
+                            ? 'মূল কোয়ালিটি'
+                            : 'Original'
+                      );
+                      closeSettings();
+                    }
+                  }}
+                  className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 active:bg-white/15 flex items-start gap-3 text-left transition-colors cursor-pointer"
+                >
+                  <span className="w-5 pt-0.5 flex items-center justify-center shrink-0">
+                    {qualityMode === 'higher' && <Check className="w-5 h-5 text-white" />}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-[14px] font-semibold text-white">
+                      {lang === 'bn' ? 'উচ্চ কোয়ালিটি (HD)' : 'Higher picture quality'}
+                      {hasHigher && maxLabel ? (
+                        <span className="ml-1.5 text-[12px] font-normal text-white/60">• {maxLabel}</span>
+                      ) : null}
+                    </span>
+                    <span className="block text-[12px] text-white/60 leading-snug mt-0.5">
+                      {hasHigher
+                        ? lang === 'bn'
+                          ? 'বেশি ডাটা খরচ হবে'
+                          : 'Uses more data'
+                        : qualityStatus === 'processing'
+                          ? lang === 'bn'
+                            ? 'অন্যান্য কোয়ালিটি তৈরি হচ্ছে...'
+                            : 'Preparing higher/lower resolutions...'
+                          : lang === 'bn'
+                            ? `এই ভিডিওর মূল ফাইলটি সর্বোচ্চ ${maxLabel || 'বর্তমান রেজুলেশন'}-এ আছে`
+                            : `Original file max resolution is ${maxLabel || 'current'}`}
+                    </span>
+                  </span>
+                </button>
+              );
+            })()}
 
             {/* 3. Data saver */}
-            <button
-              type="button"
-              onClick={() => {
-                setQualityMode('saver');
-                if (lowestSource) {
-                  handleSelectQuality(lowestSource.label, lowestSource.src);
-                } else {
-                  handleSelectQuality('auto', src);
-                }
-              }}
-              className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 active:bg-white/15 flex items-start gap-3 text-left transition-colors cursor-pointer"
-            >
-              <span className="w-5 pt-0.5 flex items-center justify-center shrink-0">
-                {qualityMode === 'saver' && <Check className="w-5 h-5 text-white" />}
-              </span>
-              <span className="min-w-0">
-                <span className="block text-[14px] font-semibold text-white">
-                  {lang === 'bn' ? 'ডাটা সেভার' : 'Data saver'}
-                </span>
-                <span className="block text-[12px] text-white/60 leading-snug mt-0.5">
-                  {lang === 'bn' ? 'কম ডাটা ও কম রেজুলেশন' : 'Lower picture quality'}
-                </span>
-              </span>
-            </button>
+            {(() => {
+              const hasLower = Boolean(lowestSource && realSources.length >= 2);
+              const minLabel = lowestSource?.label || detectedQualityLabel;
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (lowestSource && hasLower) {
+                      setQualityMode('saver');
+                      handleSelectQuality(lowestSource.label, lowestSource.src);
+                    } else {
+                      setQualityMode('saver');
+                      showQualityToast(
+                        minLabel
+                          ? lang === 'bn'
+                            ? `${minLabel} (মূল)`
+                            : `${minLabel} (Original)`
+                          : lang === 'bn'
+                            ? 'মূল কোয়ালিটি'
+                            : 'Original'
+                      );
+                      closeSettings();
+                    }
+                  }}
+                  className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 active:bg-white/15 flex items-start gap-3 text-left transition-colors cursor-pointer"
+                >
+                  <span className="w-5 pt-0.5 flex items-center justify-center shrink-0">
+                    {qualityMode === 'saver' && <Check className="w-5 h-5 text-white" />}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-[14px] font-semibold text-white">
+                      {lang === 'bn' ? 'ডাটা সেভার' : 'Data saver'}
+                      {hasLower && minLabel ? (
+                        <span className="ml-1.5 text-[12px] font-normal text-white/60">• {minLabel}</span>
+                      ) : null}
+                    </span>
+                    <span className="block text-[12px] text-white/60 leading-snug mt-0.5">
+                      {hasLower
+                        ? lang === 'bn'
+                          ? 'কম ডাটা ও কম রেজুলেশন'
+                          : 'Lower picture quality'
+                        : qualityStatus === 'processing'
+                          ? lang === 'bn'
+                            ? 'লো-ডাটা কোয়ালিটি তৈরি হচ্ছে...'
+                            : 'Preparing data saver version...'
+                          : lang === 'bn'
+                            ? 'মূল ফাইলটিতেই চলছে'
+                            : 'Currently streaming original resolution'}
+                    </span>
+                  </span>
+                </button>
+              );
+            })()}
 
             {/* 4. Advanced */}
             <button
@@ -1458,15 +1516,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 );
               })
             ) : detectedQualityLabel && qualityStatus !== 'processing' ? (
-              <div className="px-3 py-2.5 flex items-center justify-between text-[14px] text-white/90">
-                <span className="flex items-center gap-3">
-                  <span className="w-5 flex items-center justify-center">
-                    <Check className="w-5 h-5 text-white" />
+              <div className="space-y-1.5">
+                <div className="px-3 py-2.5 flex items-center justify-between text-[14px] text-white/90">
+                  <span className="flex items-center gap-3">
+                    <span className="w-5 flex items-center justify-center">
+                      <Check className="w-5 h-5 text-white" />
+                    </span>
+                    <span>
+                      {detectedQualityLabel} ({lang === 'bn' ? 'মূল কোয়ালিটি' : 'Original'})
+                    </span>
                   </span>
-                  <span>
-                    {detectedQualityLabel} ({lang === 'bn' ? 'মূল কোয়ালিটি' : 'Original'})
-                  </span>
-                </span>
+                </div>
+                <p className="px-3 pb-1 text-[11.5px] text-white/55 leading-relaxed">
+                  {lang === 'bn'
+                    ? `এই ভিডিওটির মূল ফাইলে সর্বোচ্চ ${detectedQualityLabel} আছে। নতুন আপলোড করা 720p/1080p ভিডিওতে 144p থেকে 1080p সব কোয়ালিটি পাওয়া যাবে।`
+                    : `This video's original file only has ${detectedQualityLabel}. New 720p/1080p uploads include all qualities from 144p to 1080p.`}
+                </p>
               </div>
             ) : null}
 
@@ -1819,11 +1884,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             window.clearTimeout(stallTimerRef.current);
             stallTimerRef.current = null;
           }
-          if (e.currentTarget.videoHeight > 0) {
-            setDetectedHeight(e.currentTarget.videoHeight);
-          }
           if (e.currentTarget.videoWidth > 0 && e.currentTarget.videoHeight > 0) {
+            setDetectedHeight(Math.min(e.currentTarget.videoWidth, e.currentTarget.videoHeight));
             setVideoDims({ w: e.currentTarget.videoWidth, h: e.currentTarget.videoHeight });
+          } else if (e.currentTarget.videoHeight > 0) {
+            setDetectedHeight(e.currentTarget.videoHeight);
           }
           const d = e.currentTarget.duration;
           if (Number.isFinite(d) && d > 0) {
@@ -1846,11 +1911,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           const dur = Number.isFinite(v.duration) ? v.duration : 0;
           setDuration(dur);
           durationRef.current = dur;
-          if (v.videoHeight > 0) {
-            setDetectedHeight(v.videoHeight);
-          }
           if (v.videoWidth > 0 && v.videoHeight > 0) {
+            setDetectedHeight(Math.min(v.videoWidth, v.videoHeight));
             setVideoDims({ w: v.videoWidth, h: v.videoHeight });
+          } else if (v.videoHeight > 0) {
+            setDetectedHeight(v.videoHeight);
           }
           setMediaError(null);
           v.playbackRate = speed;

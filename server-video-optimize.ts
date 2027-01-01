@@ -244,38 +244,6 @@ export function createVideoOptimizer(opts: {
     }
   };
 
-  const computeSmartPrimaryPlan = (probe: ProbeResult, originalSizeBytes: number) => {
-    const shortEdge = Math.min(probe.width, probe.height);
-    const dur = Math.max(1, probe.durationSec || 0);
-    const MB = 1024 * 1024;
-    const targetBytes =
-      originalSizeBytes <= 8 * MB
-        ? Math.max(1.5 * MB, originalSizeBytes * 0.7)
-        : Math.min(18 * MB, Math.max(4 * MB, originalSizeBytes * 0.25));
-
-    const audioKbps = targetBytes <= 10 * MB || dur > 300 ? 64 : 96;
-    const totalBudgetKbps = (targetBytes * 8) / 1000 / dur;
-    const rawVideoKbps = Math.floor(totalBudgetKbps - (probe.hasAudio ? audioKbps : 0));
-
-    // Quality floor so very long videos stay clear and watchable instead of blurry
-    const videoKbps = Math.max(220, Math.min(1800, Number.isFinite(rawVideoKbps) ? rawVideoKbps : 900));
-    const maxShortEdge =
-      videoKbps >= 900 ? 720 : videoKbps >= 450 ? 480 : 360;
-    const primaryCap = Math.min(shortEdge, maxShortEdge);
-    const crf = originalSizeBytes > 20 * MB ? 28 : 27;
-    const capFps = probe.fps > 31;
-    const vf = `${buildScaleFilter(probe.width, probe.height, primaryCap)}${capFps ? ',fps=30' : ''}`;
-
-    return {
-      primaryCap,
-      vf,
-      crf,
-      maxrateKbps: videoKbps,
-      bufsizeKbps: videoKbps * 2,
-      audioKbps,
-    };
-  };
-
   const buildScaleFilter = (width: number, height: number, targetShortEdge: number): string => {
     // Keep exact aspect ratio for both landscape (16:9) and portrait (9:16) videos with even pixel dimensions
     if (width >= height) {
@@ -361,62 +329,60 @@ export function createVideoOptimizer(opts: {
       const shortEdge = Math.min(probe.width, probe.height);
       const isPortrait = probe.height > probe.width;
 
-      // 2. Smart full-duration adaptive compression (targets ~1-18 MB while keeping crisp quality and ZERO cuts)
+      // 2. NEVER downscale or overwrite an HD original down to 360p/480p!
+      // Only transcode the primary file to H.264 MP4 when its codec/container isn't browser-friendly,
+      // strictly preserving the FULL original width x height (so 1080p/720p HD stays crisp forever).
       let optimizedSize = originalSize;
-      const plan = computeSmartPrimaryPlan(probe, originalSize);
-      const optimizedPath = path.join(workDir, 'primary_opt.mp4');
-      const primaryAudioArgs = probe.hasAudio
-        ? ['-c:a', 'aac', '-b:a', `${plan.audioKbps}k`, '-ac', '2', '-ar', '44100']
-        : ['-an'];
-
-      await runFfmpeg([
-        '-i',
-        inputPath,
-        '-vf',
-        plan.vf,
-        '-c:v',
-        'libx264',
-        '-preset',
-        'veryfast',
-        '-crf',
-        String(plan.crf),
-        '-maxrate',
-        `${plan.maxrateKbps}k`,
-        '-bufsize',
-        `${plan.bufsizeKbps}k`,
-        '-pix_fmt',
-        'yuv420p',
-        '-movflags',
-        '+faststart',
-        ...primaryAudioArgs,
-        optimizedPath,
-      ]);
-
-      const optStat = fs.existsSync(optimizedPath) ? fs.statSync(optimizedPath).size : 0;
       const needsFormatUpgrade = entry.ext.toLowerCase() !== 'mp4' || probe.videoCodec !== 'h264';
-
-      if (optStat > 0 && (optStat < originalSize * 0.95 || (needsFormatUpgrade && optStat <= originalSize))) {
-        if (entry.storage === 'r2' && entry.objectKey) {
-          await r2Storage.putObjectFromFile({
-            objectKey: entry.objectKey,
-            filePath: optimizedPath,
-            mimeType: 'video/mp4',
-          });
-        } else {
-          const localDest = path.resolve(mediaVideoDir, `${entry.fileId}.${entry.ext}`);
-          fs.copyFileSync(optimizedPath, localDest);
+      if (needsFormatUpgrade) {
+        const optimizedPath = path.join(workDir, 'primary_h264.mp4');
+        const primaryAudioArgs = probe.hasAudio
+          ? ['-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '44100']
+          : ['-an'];
+        try {
+          await runFfmpeg([
+            '-i',
+            inputPath,
+            '-vf',
+            buildScaleFilter(probe.width, probe.height, shortEdge),
+            '-c:v',
+            'libx264',
+            '-preset',
+            'veryfast',
+            '-crf',
+            '23',
+            '-pix_fmt',
+            'yuv420p',
+            '-movflags',
+            '+faststart',
+            ...primaryAudioArgs,
+            optimizedPath,
+          ]);
+          const optStat = fs.existsSync(optimizedPath) ? fs.statSync(optimizedPath).size : 0;
+          if (optStat > 0) {
+            if (entry.storage === 'r2' && entry.objectKey) {
+              await r2Storage.putObjectFromFile({
+                objectKey: entry.objectKey,
+                filePath: optimizedPath,
+                mimeType: 'video/mp4',
+              });
+            } else {
+              const localDest = path.resolve(mediaVideoDir, `${entry.fileId}.${entry.ext}`);
+              fs.copyFileSync(optimizedPath, localDest);
+            }
+            optimizedSize = optStat;
+            onPrimaryOptimized?.(fileId, optimizedSize);
+          }
+        } finally {
+          fs.rmSync(optimizedPath, { force: true });
         }
-        optimizedSize = optStat;
-        onPrimaryOptimized?.(fileId, optimizedSize);
       }
-
-      // Free primary_opt.mp4 before creating renditions to keep temp disk usage low
-      fs.rmSync(optimizedPath, { force: true });
 
       const savedPct = originalSize > 0 ? Math.max(0, Math.round(((originalSize - optimizedSize) / originalSize) * 100)) : 0;
 
-      // 3. Build real multi-quality renditions from TRUE source (inputPath) so 720p/1080p stay crisp (never upscaled)
-      const targetTiers = QUALITY_TIERS.filter((tier) => tier.height <= shortEdge);
+      // 3. Build real lower adaptive renditions (144p..720p) strictly BELOW original resolution.
+      // The untouched original file is always added directly as the top selectable HD quality!
+      const targetTiers = QUALITY_TIERS.filter((tier) => tier.height < shortEdge - 25);
       const renditions: VideoRendition[] = [];
 
       const buildProgressMeta = (status: 'processing' | 'ready'): VideoQualityManifest => ({
@@ -510,8 +476,8 @@ export function createVideoOptimizer(opts: {
         }
       }
 
-      // Always include the optimized primary resolution as the top selectable option if distinct
-      const topIncluded = renditions.some((r) => Math.abs(r.height - shortEdge) <= 40);
+      // Always include the untouched full-resolution primary file as the top selectable HD quality
+      const topIncluded = renditions.some((r) => Math.abs(r.height - shortEdge) <= 25);
       if (!topIncluded && shortEdge > 0) {
         const primaryUrl =
           (entry.storage === 'r2' && entry.objectKey ? r2Storage.getPublicUrl(entry.objectKey) : null) ||

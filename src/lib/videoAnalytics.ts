@@ -1,14 +1,15 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   increment,
   limit,
   orderBy,
   query,
-  runTransaction,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import { db } from './firebase';
@@ -94,14 +95,16 @@ export function createPlaySessionId(): string {
  * Atomically records +1 view and/or watchSeconds delta into both:
  *   1. /videos/{videoId}
  *   2. /videos/{videoId}/dailyStats/{YYYY-MM-DD}
- * Uses Firestore runTransaction (all reads before writes) so concurrent viewers
- * or stale local snapshots never overwrite a higher view count back downwards.
+ * Uses atomic server-side FieldValue.increment() so concurrent viewers and
+ * mobile long-polling never abort or drop views, and never revert counts downward.
  */
 export async function flushVideoAnalytics(params: {
   videoId: string;
   ownerUid: string;
   countView: boolean;
   deltaWatchSec: number;
+  knownViews?: number;
+  knownWatchSeconds?: number;
 }): Promise<{ views: number; watchSeconds: number } | null> {
   const videoId = String(params.videoId || '').trim();
   const ownerUid = String(params.ownerUid || '').trim();
@@ -115,52 +118,49 @@ export async function flushVideoAnalytics(params: {
   const videoRef = doc(db, 'videos', videoId);
   const dailyRef = doc(db, 'videos', videoId, 'dailyStats', dateKey);
 
+  const videoPatch: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (viewDelta > 0) videoPatch.views = increment(viewDelta);
+  if (safeWatchDelta > 0) videoPatch.watchSeconds = increment(safeWatchDelta);
+
+  await updateDoc(videoRef, videoPatch);
+
+  // Read back authoritative server counts after the atomic write succeeded
   let resolvedOwnerUid = ownerUid;
-  const result = await runTransaction(db, async (tx) => {
-    // Only read/update the public video doc inside the transaction so guests and
-    // non-owner viewers never hit dailyStats read permissions.
-    const vSnap = await tx.get(videoRef);
-    if (!vSnap.exists()) return null;
-
-    const vData = vSnap.data() as Record<string, unknown>;
-    const vis = String(vData.visibility || 'public');
-    if (vis !== 'public' && vis !== 'unlisted') return null;
-
-    resolvedOwnerUid = String(vData.ownerUid || ownerUid);
-    const curViews = Math.max(0, Math.round(Number(vData.views || 0) || 0));
-    const curWatch = Math.max(0, Number(vData.watchSeconds || 0) || 0);
-    const nextViews = curViews + viewDelta;
-    const nextWatch = Math.min(10_000_000_000, curWatch + safeWatchDelta);
-
-    const videoPatch: Record<string, unknown> = {
-      updatedAt: serverTimestamp(),
-    };
-    if (viewDelta > 0) videoPatch.views = nextViews;
-    if (safeWatchDelta > 0) videoPatch.watchSeconds = nextWatch;
-    tx.update(videoRef, videoPatch);
-
-    return { views: nextViews, watchSeconds: nextWatch };
-  });
-
-  if (result) {
-    // Update private daily analytics bucket without reading it (keeps dailyStats
-    // strictly readable by channel owner & admin only while allowing atomic writes).
-    void setDoc(
-      dailyRef,
-      {
-        dateKey,
-        ownerUid: resolvedOwnerUid,
-        views: increment(viewDelta),
-        watchSeconds: increment(safeWatchDelta),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    ).catch((err) => {
-      console.warn('Daily video stats write failed:', videoId, dateKey, err);
-    });
+  let finalViews = Math.max(0, Math.round(Number(params.knownViews || 0) || 0)) + viewDelta;
+  let finalWatch = Math.max(0, Number(params.knownWatchSeconds || 0) || 0) + safeWatchDelta;
+  try {
+    const snap = await getDoc(videoRef);
+    if (snap.exists()) {
+      const vData = snap.data() as Record<string, unknown>;
+      resolvedOwnerUid = String(vData.ownerUid || ownerUid);
+      const srvViews = Math.max(0, Math.round(Number(vData.views || 0) || 0));
+      const srvWatch = Math.max(0, Number(vData.watchSeconds || 0) || 0);
+      finalViews = Math.max(srvViews, viewDelta > 0 ? finalViews : 0);
+      finalWatch = Math.max(srvWatch, safeWatchDelta > 0 ? finalWatch : 0);
+    }
+  } catch {
+    // Atomic updateDoc already succeeded; keep conservative incremented result
   }
 
-  return result;
+  // Update private daily analytics bucket without reading it (keeps dailyStats
+  // strictly readable by channel owner & admin only while allowing atomic writes).
+  void setDoc(
+    dailyRef,
+    {
+      dateKey,
+      ownerUid: resolvedOwnerUid,
+      views: increment(viewDelta),
+      watchSeconds: increment(safeWatchDelta),
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  ).catch((err) => {
+    console.warn('Daily video stats write failed:', videoId, dateKey, err);
+  });
+
+  return { views: finalViews, watchSeconds: finalWatch };
 }
 
 /**

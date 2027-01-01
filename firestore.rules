@@ -721,10 +721,15 @@ service cloud.firestore {
           (
             (existing().visibility == 'public' || existing().visibility == 'unlisted')
             && incoming().diff(existing()).affectedKeys().hasOnly(['views', 'watchSeconds', 'updatedAt'])
-            && incoming().views is number
-            && incoming().views >= (('views' in existing() && existing().views is number) ? existing().views : 0)
-            && incoming().views <= (('views' in existing() && existing().views is number) ? existing().views : 0) + 1
-            && incoming().views <= 10000000000
+            && (
+              !('views' in incoming().diff(existing()).affectedKeys()) ||
+              (
+                incoming().views is number
+                && incoming().views >= (('views' in existing() && existing().views is number) ? existing().views : 0)
+                && incoming().views <= (('views' in existing() && existing().views is number) ? existing().views : 0) + 1
+                && incoming().views <= 10000000000
+              )
+            )
             && (
               !('watchSeconds' in incoming().diff(existing()).affectedKeys()) ||
               (

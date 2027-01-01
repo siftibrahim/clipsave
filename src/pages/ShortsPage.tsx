@@ -335,6 +335,8 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
               ownerUid: targetOwnerUid,
               countView: true,
               deltaWatchSec: Math.max(3, Math.round(minMs / 1000)),
+              knownViews: current.views || 0,
+              knownWatchSeconds: current.watchSeconds || 0,
             })
               .then((res) => {
                 if (res) {
@@ -360,6 +362,8 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
           ownerUid: targetOwnerUid,
           countView: false,
           deltaWatchSec: Math.min(60, extraSec),
+          knownViews: current.views || 0,
+          knownWatchSeconds: current.watchSeconds || 0,
         }).catch(() => {});
       }
       if (shortWatchStartRef.current === visit) {

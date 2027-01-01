@@ -159,8 +159,11 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   const [ageConfirmedForId, setAgeConfirmedForId] = useState<string>('');
   const [seekRequest, setSeekRequest] = useState<{ sec: number; nonce: number } | null>(null);
   const [liveRelated, setLiveRelated] = useState<VideoRecord[]>([]);
-  const [qualitySources, setQualitySources] = useState<VideoQualitySource[]>([]);
-  const [qualityStatus, setQualityStatus] = useState<VideoQualityStatus>('idle');
+  const [qualitySourcesState, setQualitySourcesState] = useState<{
+    videoId: string;
+    sources: VideoQualitySource[];
+    status: VideoQualityStatus;
+  }>({ videoId: '', sources: [], status: 'idle' });
   const [qualityRetryNonce, setQualityRetryNonce] = useState(0);
   const [isPlayerRotated, setIsPlayerRotated] = useState(false);
   const isLiveApiVideo = isLiveYouTubeVideoId(videoId);
@@ -178,9 +181,9 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
 
   // Fetch real adaptive multi-quality renditions for native uploaded videos
   useEffect(() => {
-    setQualitySources([]);
-    setQualityStatus('idle');
-    if (!video || isYouTubeEmbedVideo(video) || isLiveYouTubeVideoId(video.videoId)) {
+    const activeVidId = video?.videoId || '';
+    if (!video || !activeVidId || isYouTubeEmbedVideo(video) || isLiveYouTubeVideoId(activeVidId)) {
+      setQualitySourcesState({ videoId: activeVidId, sources: [], status: 'idle' });
       return;
     }
     const rawFid = video.videoFileId && !video.videoFileId.startsWith('yt_') ? video.videoFileId.trim() : '';
@@ -188,8 +191,12 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
       /(?:\/api\/media\/video\/|\/videos\/)([a-zA-Z0-9_-]{8,64})(?:\.(?:mp4|webm|mov|m4v|mkv)|\/|$|\?)/i
     );
     const fileId = rawFid || (urlMatch ? urlMatch[1] : '');
-    if (!fileId) return;
+    if (!fileId) {
+      setQualitySourcesState({ videoId: activeVidId, sources: [], status: 'idle' });
+      return;
+    }
 
+    setQualitySourcesState({ videoId: activeVidId, sources: [], status: 'idle' });
     let cancelled = false;
     let pollTimer: number | null = null;
     let attempts = 0;
@@ -200,11 +207,13 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
         .then((r) => (r.ok ? r.json() : null))
         .then((data: { status?: VideoQualityStatus; sources?: VideoQualitySource[] } | null) => {
           if (cancelled || !data) return;
-          if (Array.isArray(data.sources) && data.sources.length > 0) {
-            setQualitySources(data.sources);
-          }
           const st: VideoQualityStatus = data.status || 'idle';
-          setQualityStatus(st);
+          const nextSources = Array.isArray(data.sources) ? data.sources : [];
+          setQualitySourcesState((prev) => ({
+            videoId: activeVidId,
+            sources: nextSources.length > 0 ? nextSources : prev.videoId === activeVidId ? prev.sources : [],
+            status: st,
+          }));
           if (st === 'processing' && attempts < 24) {
             attempts += 1;
             const delayMs = attempts <= 4 ? 5_000 : 10_000;
@@ -212,7 +221,13 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
           }
         })
         .catch(() => {
-          if (!cancelled) setQualityStatus('failed');
+          if (!cancelled) {
+            setQualitySourcesState((prev) => ({
+              videoId: activeVidId,
+              sources: prev.videoId === activeVidId ? prev.sources : [],
+              status: 'failed',
+            }));
+          }
         });
     };
 
@@ -222,6 +237,11 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
       if (pollTimer) window.clearTimeout(pollTimer);
     };
   }, [video?.videoId, video?.videoFileId, video?.videoUrl, qualityRetryNonce]);
+
+  const scopedQualitySources =
+    video && qualitySourcesState.videoId === video.videoId ? qualitySourcesState.sources : [];
+  const scopedQualityStatus: VideoQualityStatus =
+    video && qualitySourcesState.videoId === video.videoId ? qualitySourcesState.status : 'idle';
 
   const mergeComments = () => {
     const map = new Map<string, VideoComment>();
@@ -621,9 +641,9 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     const minWatchSec = dur > 0 && dur < 10 ? Math.max(3, dur * 0.8) : 10;
     const shouldCountView =
       !viewCountedRef.current &&
-      viewAttemptsRef.current < 2 &&
+      viewAttemptsRef.current < 3 &&
       watchAccumRef.current >= minWatchSec;
-    const shouldFlushWatch = pendingWatchSecRef.current >= 10;
+    const shouldFlushWatch = pendingWatchSecRef.current >= 8;
 
     if ((shouldCountView || shouldFlushWatch) && !analyticsFlushingRef.current) {
       const visitId = viewVisitIdRef.current;
@@ -641,6 +661,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
         ownerUid: video.ownerUid,
         countView: shouldCountView,
         deltaWatchSec: deltaToFlush,
+        knownViews: confirmedMinViewsRef.current || video.views || 0,
+        knownWatchSeconds: video.watchSeconds || 0,
       })
         .then((res) => {
           if (!res || viewVisitIdRef.current !== visitId) return;
@@ -654,10 +676,10 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
           patchVideoCounts(video.videoId, { views: authoritativeViews });
         })
         .catch((err) => {
-          console.warn('View analytics transaction failed:', video.videoId, err);
+          console.warn('View analytics update failed:', video.videoId, err);
           if (viewVisitIdRef.current === visitId) {
-            // Allow at most 1 retry if the transaction failed; never bump confirmedMinViewsRef on failure
-            if (shouldCountView && viewAttemptsRef.current < 2) {
+            // Allow retries up to 3 attempts on transient network errors; never bump confirmedMinViewsRef on failure
+            if (shouldCountView && viewAttemptsRef.current < 3) {
               viewCountedRef.current = false;
             }
             pendingWatchSecRef.current += deltaToFlush;
@@ -1196,8 +1218,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
             <VideoPlayer
               key={video.videoId}
               src={video.videoUrl}
-              sources={qualitySources}
-              qualityStatus={qualityStatus}
+              sources={scopedQualitySources}
+              qualityStatus={scopedQualityStatus}
               onRetryQualities={() => setQualityRetryNonce((n) => n + 1)}
               onRotatedChange={setIsPlayerRotated}
               poster={video.thumbnailUrl}
@@ -1285,8 +1307,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                 <VideoPlayer
                   key={video.videoId}
                   src={video.videoUrl}
-                  sources={qualitySources}
-                  qualityStatus={qualityStatus}
+                  sources={scopedQualitySources}
+                  qualityStatus={scopedQualityStatus}
                   onRetryQualities={() => setQualityRetryNonce((n) => n + 1)}
                   onRotatedChange={setIsPlayerRotated}
                   poster={video.thumbnailUrl}

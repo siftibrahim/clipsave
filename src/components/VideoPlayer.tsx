@@ -430,6 +430,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   // Apply adaptive Auto quality whenever real renditions arrive or network speed changes
   const realSourcesKey = realSources.map((s) => `${s.height}:${s.src}`).join('|');
   useEffect(() => {
+    if (realSources.length === 0) {
+      // If quality sources cleared (e.g. switching videos), never stay stuck on a stale rendition URL
+      if (src && activeSrc !== src) {
+        setActiveSrc(src);
+      }
+      return;
+    }
     if (selectedQuality !== 'auto' || realSources.length < 2) return;
     applyAdaptiveAutoQuality();
 
@@ -443,7 +450,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => {
       conn.removeEventListener?.('change', onConnChange);
     };
-  }, [applyAdaptiveAutoQuality, realSources.length, realSourcesKey, selectedQuality]);
+  }, [activeSrc, applyAdaptiveAutoQuality, realSources.length, realSourcesKey, selectedQuality, src]);
 
   const handleSelectQuality = (nextLabel: string, nextSrc: string) => {
     setSelectedQuality(nextLabel);
@@ -1869,8 +1876,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             }, 3500);
           }
         }}
-        onPlaying={() => {
+        onPlaying={(e) => {
           setBuffering(false);
+          lastTickTimeRef.current = e.currentTarget.currentTime;
           if (stallTimerRef.current) {
             window.clearTimeout(stallTimerRef.current);
             stallTimerRef.current = null;
@@ -1944,9 +1952,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           if (!v.paused && !v.seeking && !v.ended) {
             if (lastTickTimeRef.current !== null) {
               const dt = v.currentTime - lastTickTimeRef.current;
-              if (dt > 0 && dt <= 2.5 * Math.max(1, v.playbackRate)) {
+              if (dt > 0 && dt <= 3.0 * Math.max(1, v.playbackRate)) {
                 pendingWatchDeltaRef.current += dt;
-                if (pendingWatchDeltaRef.current >= 3) {
+                if (pendingWatchDeltaRef.current >= 2) {
                   flushWatchDelta();
                 }
               }

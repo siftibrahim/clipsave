@@ -79,6 +79,9 @@ function TwingBoxRouter() {
   const navigate = useCallback(
     (to: string) => {
       const url = new URL(to, window.location.origin);
+      if (url.pathname.startsWith('/watch/')) {
+        closeMiniPlayer();
+      }
       maybeAutoDockMiniPlayer(prevPathRef.current, url.pathname);
       prevPathRef.current = url.pathname;
       if (url.pathname + url.search !== window.location.pathname + window.location.search) {
@@ -87,7 +90,7 @@ function TwingBoxRouter() {
       setLoc({ pathname: url.pathname, search: url.search });
       window.scrollTo({ top: 0, behavior: 'auto' });
     },
-    [maybeAutoDockMiniPlayer]
+    [closeMiniPlayer, maybeAutoDockMiniPlayer]
   );
 
   useEffect(() => {
@@ -283,7 +286,8 @@ function TwingBoxRouter() {
 
   let content: React.ReactNode;
   if (watchMatch) {
-    content = <WatchPage videoId={decodeURIComponent(watchMatch[1])} onNavigate={navigate} />;
+    const watchVideoId = decodeURIComponent(watchMatch[1]);
+    content = <WatchPage key={watchVideoId} videoId={watchVideoId} onNavigate={navigate} />;
   } else if (channelMatch) {
     content = <ChannelPage channelUid={decodeURIComponent(channelMatch[1])} onNavigate={navigate} />;
   } else if (loc.pathname.startsWith('/shorts')) {

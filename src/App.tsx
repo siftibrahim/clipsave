@@ -17,6 +17,7 @@ import { SearchPage } from './pages/SearchPage';
 import { ShortsPage } from './pages/ShortsPage';
 import { StudioPage } from './pages/StudioPage';
 import { SubscriptionsPage } from './pages/SubscriptionsPage';
+import { TermsPage } from './pages/TermsPage';
 import { UploadPage } from './pages/UploadPage';
 import { WatchPage } from './pages/WatchPage';
 import { applyPageSeo } from './lib/seo';
@@ -143,6 +144,12 @@ function TwingBoxRouter() {
         title: `Privacy Policy | ${siteName}`,
         description: `Read the ${siteName} Privacy Policy to learn how we collect, use, and protect your account, uploaded content, and viewing data.`,
         path: '/privacy',
+      });
+    } else if (p === '/terms' || p === '/terms-of-service') {
+      applyPageSeo({
+        title: `Terms of Service | ${siteName}`,
+        description: `Read the ${siteName} Terms of Service covering account rules, community guidelines, content ownership, and platform safety.`,
+        path: '/terms',
       });
     } else if (p.startsWith('/search')) {
       const q = (new URLSearchParams(loc.search).get('q') || '').trim();
@@ -291,6 +298,8 @@ function TwingBoxRouter() {
     content = <PlaylistsPage onNavigate={navigate} />;
   } else if (loc.pathname === '/privacy' || loc.pathname === '/privacy-policy') {
     content = <PrivacyPolicyPage onNavigate={navigate} />;
+  } else if (loc.pathname === '/terms' || loc.pathname === '/terms-of-service') {
+    content = <TermsPage onNavigate={navigate} />;
   } else if (loc.pathname.startsWith('/studio')) {
     content = <StudioPage onNavigate={navigate} />;
   } else if (loc.pathname.startsWith('/upload')) {

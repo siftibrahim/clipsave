@@ -825,13 +825,28 @@ export const AppShell: React.FC<AppShellProps> = ({
                     <span className="flex-1 text-left truncate">{theme === 'dark' ? tr('lightMode') : tr('darkMode')}</span>
                   </button>
                   <div className="pt-2 px-3 pb-1 space-y-1">
-                    <button
-                      type="button"
-                      onClick={() => onNavigate('/privacy')}
-                      className="text-[12px] font-medium text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors cursor-pointer"
-                    >
-                      {lang === 'bn' ? 'প্রাইভেসি পলিসি' : 'Privacy Policy'}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <a
+                        href="/privacy"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          onNavigate('/privacy');
+                        }}
+                        className="text-[12px] font-medium text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors"
+                      >
+                        {lang === 'bn' ? 'প্রাইভেসি পলিসি' : 'Privacy Policy'}
+                      </a>
+                      <a
+                        href="/terms"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          onNavigate('/terms');
+                        }}
+                        className="text-[12px] font-medium text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors"
+                      >
+                        {lang === 'bn' ? 'শর্তাবলী' : 'Terms'}
+                      </a>
+                    </div>
                     <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
                       © {new Date().getFullYear()} TWING BOX
                     </p>

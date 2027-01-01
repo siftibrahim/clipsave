@@ -61,6 +61,7 @@ interface OptimizeManifestEntry {
 }
 
 const QUALITY_TIERS: { height: number; crf: number; maxrate: string; bufsize: string; audioBitrate: string }[] = [
+  { height: 144, crf: 32, maxrate: '220k', bufsize: '440k', audioBitrate: '48k' },
   { height: 240, crf: 30, maxrate: '400k', bufsize: '800k', audioBitrate: '64k' },
   { height: 360, crf: 29, maxrate: '750k', bufsize: '1500k', audioBitrate: '80k' },
   { height: 480, crf: 28, maxrate: '1300k', bufsize: '2600k', audioBitrate: '96k' },

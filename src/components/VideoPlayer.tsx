@@ -9,6 +9,7 @@ import {
   FastForward,
   Gauge,
   Loader2,
+  Lock,
   Maximize2,
   Minimize2,
   PanelBottomClose,
@@ -20,6 +21,8 @@ import {
   RotateCw,
   Settings,
   SlidersHorizontal,
+  Smartphone,
+  Unlock,
   Upload,
   Volume2,
   VolumeX,
@@ -81,6 +84,7 @@ interface VideoPlayerProps {
   sources?: VideoQualitySource[];
   qualityStatus?: VideoQualityStatus;
   onRetryQualities?: () => void;
+  onRotatedChange?: (rotated: boolean) => void;
   poster?: string;
   title: string;
   channelName?: string;
@@ -119,6 +123,7 @@ function formatQualityLabel(height: number): string {
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const SEEK_STEP_KEY = 'twingbox_seek_step';
+const AUTO_ROTATE_KEY = 'twingbox_auto_rotate';
 
 function loadSavedSeekStep(): 5 | 10 {
   try {
@@ -130,11 +135,55 @@ function loadSavedSeekStep(): 5 | 10 {
   return 10;
 }
 
+function loadSavedAutoRotate(): boolean {
+  try {
+    const raw = localStorage.getItem(AUTO_ROTATE_KEY);
+    if (raw === '0') return false;
+  } catch {
+    // ignore
+  }
+  return true;
+}
+
+type LockableScreenOrientation = ScreenOrientation & {
+  lock?: (orientation: string) => Promise<void>;
+  unlock?: () => void;
+};
+
+async function tryLockOrientation(target: 'landscape' | 'portrait'): Promise<boolean> {
+  try {
+    const orient = (typeof screen !== 'undefined' ? screen.orientation : undefined) as
+      | LockableScreenOrientation
+      | undefined;
+    if (orient && typeof orient.lock === 'function') {
+      await orient.lock(target);
+      return true;
+    }
+  } catch {
+    // unsupported on iOS Safari, desktop, or non-fullscreen contexts
+  }
+  return false;
+}
+
+function tryUnlockOrientation(): void {
+  try {
+    const orient = (typeof screen !== 'undefined' ? screen.orientation : undefined) as
+      | LockableScreenOrientation
+      | undefined;
+    if (orient && typeof orient.unlock === 'function') {
+      orient.unlock();
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   src,
   sources,
   qualityStatus = 'idle',
   onRetryQualities,
+  onRotatedChange,
   poster,
   title,
   channelName,
@@ -211,28 +260,82 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [speed, setSpeed] = useState(1);
   const [showControls, setShowControls] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [manualRotated, setManualRotated] = useState(false);
+  const [autoRotate, setAutoRotate] = useState<boolean>(() => loadSavedAutoRotate());
+  const [screenLocked, setScreenLocked] = useState(false);
+  const [unlockHintVisible, setUnlockHintVisible] = useState(false);
+  const unlockHintTimerRef = useRef<number | null>(null);
+  const [videoDims, setVideoDims] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [lockedOrientation, setLockedOrientation] = useState<'none' | 'landscape' | 'portrait'>('none');
+  const swipeStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const swipedGestureRef = useRef(false);
+  const manualOverrideRef = useRef(false);
+  // Pinch-to-zoom & pan state
+  const [zoomScale, setZoomScale] = useState(1);
+  const [zoomOffset, setZoomOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [zoomActive, setZoomActive] = useState(false);
+  const [zoomToast, setZoomToast] = useState<string | null>(null);
+  const zoomToastTimerRef = useRef<number | null>(null);
+  const pinchStartRef = useRef<{ dist: number; startZoom: number } | null>(null);
+  const panStartRef = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
+  const zoomGestureRef = useRef(false);
+  const zoomScaleRef = useRef(1);
+  zoomScaleRef.current = zoomScale;
+  const zoomOffsetRef = useRef({ x: 0, y: 0 });
+  zoomOffsetRef.current = zoomOffset;
   const [captionsOn, setCaptionsOn] = useState(Boolean(subtitleUrl));
   const [scrubbing, setScrubbing] = useState(false);
   const [seekStep, setSeekStep] = useState<5 | 10>(() => loadSavedSeekStep());
   const [skipBadge, setSkipBadge] = useState<{ side: 'left' | 'right'; label: string } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsView, setSettingsView] = useState<'main' | 'speed' | 'quality' | 'skip'>('main');
+  const [settingsView, setSettingsView] = useState<'main' | 'speed' | 'quality' | 'quality_advanced' | 'skip'>('main');
   const [popoverPos, setPopoverPos] = useState<{ right: number; bottom: number } | null>(null);
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : false
   );
   const [activeSrc, setActiveSrc] = useState(src);
   const [selectedQuality, setSelectedQuality] = useState<string>('auto');
+  const [qualityMode, setQualityMode] = useState<'auto' | 'higher' | 'saver' | 'manual'>('auto');
   const [autoQualityLabel, setAutoQualityLabel] = useState<string>('');
   const [detectedHeight, setDetectedHeight] = useState<number>(0);
   const [qualityToast, setQualityToast] = useState<string | null>(null);
   const qualityToastTimerRef = useRef<number | null>(null);
+
+  const isLandscapeVideo = videoDims.w === 0 || videoDims.w >= videoDims.h;
+  const isInFullscreenView = isFullscreen || manualRotated;
 
   const realSources = [...(sources || [])]
     .filter((s) => s.src && s.height > 0)
     .sort((a, b) => a.height - b.height);
   const hasMultipleRealSources = realSources.length >= 2;
   const detectedQualityLabel = autoQualityLabel || formatQualityLabel(detectedHeight);
+
+  const showZoomToast = useCallback((label: string) => {
+    if (zoomToastTimerRef.current) window.clearTimeout(zoomToastTimerRef.current);
+    setZoomToast(label);
+    zoomToastTimerRef.current = window.setTimeout(() => {
+      setZoomToast(null);
+    }, 1500);
+  }, []);
+
+  const resetZoom = useCallback((notify = false) => {
+    setZoomScale(1);
+    setZoomOffset({ x: 0, y: 0 });
+    setZoomActive(false);
+    pinchStartRef.current = null;
+    panStartRef.current = null;
+    if (notify) {
+      showZoomToast(lang === 'bn' ? 'মূল আকার (1x)' : 'Original (1x)');
+    }
+  }, [lang, showZoomToast]);
+
+  const revealUnlockHint = useCallback(() => {
+    setUnlockHintVisible(true);
+    if (unlockHintTimerRef.current) window.clearTimeout(unlockHintTimerRef.current);
+    unlockHintTimerRef.current = window.setTimeout(() => {
+      setUnlockHintVisible(false);
+    }, 2600);
+  }, []);
 
   const showQualityToast = useCallback((label: string) => {
     if (qualityToastTimerRef.current) window.clearTimeout(qualityToastTimerRef.current);
@@ -283,8 +386,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   useEffect(() => {
     setActiveSrc(src);
     setSelectedQuality('auto');
+    setQualityMode('auto');
     setAutoQualityLabel('');
     setDetectedHeight(0);
+    setVideoDims({ w: 0, h: 0 });
+    setScreenLocked(false);
+    resetZoom(false);
     closeSettings();
     autoRetryCountRef.current = 0;
     pendingResumeTimeRef.current = null;
@@ -297,7 +404,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       window.clearTimeout(stallTimerRef.current);
       stallTimerRef.current = null;
     }
-  }, [closeSettings, src]);
+  }, [closeSettings, resetZoom, src]);
 
   const switchSourceSmoothly = useCallback((nextSrc: string) => {
     if (!nextSrc || nextSrc === activeSrc) return;
@@ -407,6 +514,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         pendingShouldPlayRef.current = true;
       }
       setSelectedQuality('auto');
+      setQualityMode('auto');
       setAutoQualityLabel('');
       setBuffering(true);
       setActiveSrc(src);
@@ -488,10 +596,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [captionsOn, subtitleUrl]);
 
   useEffect(() => {
-    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onFs = () => {
+      const active = Boolean(document.fullscreenElement);
+      setIsFullscreen(active);
+      if (!active) {
+        tryUnlockOrientation();
+        setLockedOrientation('none');
+        manualOverrideRef.current = false;
+      }
+    };
     document.addEventListener('fullscreenchange', onFs);
     return () => {
       document.removeEventListener('fullscreenchange', onFs);
+      tryUnlockOrientation();
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
       if (skipTimerRef.current) window.clearTimeout(skipTimerRef.current);
       if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current);
@@ -500,6 +617,25 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (qualityToastTimerRef.current) window.clearTimeout(qualityToastTimerRef.current);
     };
   }, []);
+
+  // Notify parent wrapper & lock page scrolling while CSS-rotated fullscreen mode is active
+  useEffect(() => {
+    onRotatedChange?.(manualRotated);
+    if (!manualRotated || typeof document === 'undefined') return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [manualRotated, onRotatedChange]);
+
+  useEffect(() => {
+    return () => {
+      onRotatedChange?.(false);
+      if (zoomToastTimerRef.current) window.clearTimeout(zoomToastTimerRef.current);
+      if (unlockHintTimerRef.current) window.clearTimeout(unlockHintTimerRef.current);
+    };
+  }, [onRotatedChange]);
 
   // Auto-diagnose if a video stalls at 0:00 indefinitely (e.g. missing/unreachable media file on live server)
   useEffect(() => {
@@ -617,16 +753,366 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     bumpControls();
   }, [bumpControls, volume]);
 
-  const toggleFullscreen = useCallback(async () => {
-    const el = containerRef.current;
-    if (!el) return;
+  const updateAutoRotate = useCallback((next: boolean) => {
+    setAutoRotate(next);
     try {
-      if (!document.fullscreenElement) await el.requestFullscreen();
-      else await document.exitFullscreen();
+      localStorage.setItem(AUTO_ROTATE_KEY, next ? '1' : '0');
     } catch {
-      // ignore unsupported
+      // ignore
+    }
+    showQualityToast(
+      next
+        ? lang === 'bn'
+          ? 'অটো রোটেট চালু'
+          : 'Auto-rotate on'
+        : lang === 'bn'
+          ? 'অটো রোটেট বন্ধ'
+          : 'Auto-rotate off'
+    );
+  }, [lang, showQualityToast]);
+
+  const enterFullscreenSmart = useCallback(async (forceOrientation?: 'landscape' | 'portrait') => {
+    const el = containerRef.current;
+    const v = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
+    if (!el) return;
+    const targetOrient: 'landscape' | 'portrait' = forceOrientation || (isLandscapeVideo ? 'landscape' : 'portrait');
+    const isTouchLike =
+      typeof window !== 'undefined' &&
+      (window.matchMedia?.('(pointer: coarse)').matches || 'ontouchstart' in window || window.innerWidth < 1024);
+
+    if (typeof el.requestFullscreen === 'function') {
+      try {
+        if (!document.fullscreenElement) {
+          await el.requestFullscreen();
+        }
+        if (isTouchLike) {
+          const locked = await tryLockOrientation(targetOrient);
+          if (locked) {
+            setLockedOrientation(targetOrient);
+          }
+        }
+        return;
+      } catch {
+        // Fallback below for iOS Safari / restricted iframe contexts
+      }
+    }
+
+    if (targetOrient === 'landscape' && isTouchLike && window.innerHeight > window.innerWidth) {
+      setManualRotated(true);
+      setLockedOrientation('landscape');
+      return;
+    }
+
+    if (v && typeof v.webkitEnterFullscreen === 'function') {
+      try {
+        v.webkitEnterFullscreen();
+      } catch {
+        // ignore
+      }
+    }
+  }, [isLandscapeVideo]);
+
+  const exitFullscreenSmart = useCallback(async () => {
+    manualOverrideRef.current = false;
+    setManualRotated(false);
+    setLockedOrientation('none');
+    tryUnlockOrientation();
+    if (document.fullscreenElement) {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        // ignore
+      }
     }
   }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    if (manualRotated || document.fullscreenElement) {
+      await exitFullscreenSmart();
+    } else {
+      manualOverrideRef.current = false;
+      await enterFullscreenSmart();
+    }
+  }, [enterFullscreenSmart, exitFullscreenSmart, manualRotated]);
+
+  const rotateVideo = useCallback(async () => {
+    const isTouchLike =
+      typeof window !== 'undefined' &&
+      (window.matchMedia?.('(pointer: coarse)').matches || 'ontouchstart' in window || window.innerWidth < 1024);
+
+    // If already in CSS-rotated fullscreen, return cleanly to normal portrait
+    if (manualRotated) {
+      await exitFullscreenSmart();
+      showQualityToast(lang === 'bn' ? 'পোর্ট্রেট মোড' : 'Portrait mode');
+      return;
+    }
+
+    const currentlyLandscape =
+      lockedOrientation === 'landscape' ||
+      (typeof window !== 'undefined' && window.innerWidth > window.innerHeight);
+
+    const nextOrient: 'landscape' | 'portrait' = currentlyLandscape ? 'portrait' : 'landscape';
+    manualOverrideRef.current = true;
+
+    if (document.fullscreenElement) {
+      const locked = await tryLockOrientation(nextOrient);
+      if (locked) {
+        setLockedOrientation(nextOrient);
+        showQualityToast(
+          nextOrient === 'landscape'
+            ? lang === 'bn'
+              ? 'ল্যান্ডস্কেপ মোড'
+              : 'Landscape mode'
+            : lang === 'bn'
+              ? 'পোর্ট্রেট মোড'
+              : 'Portrait mode'
+        );
+        return;
+      }
+      if (nextOrient === 'portrait') {
+        await exitFullscreenSmart();
+        showQualityToast(lang === 'bn' ? 'পোর্ট্রেট মোড' : 'Portrait mode');
+        return;
+      }
+      // Browser won't let us lock orientation inside native fullscreen (e.g. iframe / iOS)
+      await document.exitFullscreen().catch(() => {});
+      if (isTouchLike && window.innerHeight > window.innerWidth) {
+        setManualRotated(true);
+        setLockedOrientation('landscape');
+        showQualityToast(lang === 'bn' ? 'ল্যান্ডস্কেপ মোড' : 'Landscape mode');
+      }
+      return;
+    }
+
+    // Not currently fullscreen: enter fullscreen and rotate to landscape
+    const el = containerRef.current;
+    if (el && typeof el.requestFullscreen === 'function') {
+      try {
+        await el.requestFullscreen();
+        const locked = await tryLockOrientation('landscape');
+        if (locked) {
+          setLockedOrientation('landscape');
+          showQualityToast(lang === 'bn' ? 'ল্যান্ডস্কেপ মোড' : 'Landscape mode');
+          return;
+        }
+        // Native fullscreen succeeded, but lock() isn't allowed on this browser/phone
+        if (isTouchLike && window.innerHeight > window.innerWidth) {
+          await document.exitFullscreen().catch(() => {});
+          setManualRotated(true);
+          setLockedOrientation('landscape');
+          showQualityToast(lang === 'bn' ? 'ল্যান্ডস্কেপ মোড' : 'Landscape mode');
+        }
+        return;
+      } catch {
+        // Fallback to CSS rotation below
+      }
+    }
+
+    if (isTouchLike) {
+      setManualRotated(true);
+      setLockedOrientation('landscape');
+      showQualityToast(lang === 'bn' ? 'ল্যান্ডস্কেপ মোড' : 'Landscape mode');
+    } else {
+      await enterFullscreenSmart('landscape');
+    }
+  }, [enterFullscreenSmart, exitFullscreenSmart, lang, lockedOrientation, manualRotated, showQualityToast]);
+
+  // YouTube-style automatic fullscreen rotation when a mobile user physically rotates their phone
+  useEffect(() => {
+    if (!autoRotate || typeof window === 'undefined') return;
+    const isTouchLike =
+      window.matchMedia?.('(pointer: coarse)').matches || 'ontouchstart' in window || window.innerWidth < 1024;
+    if (!isTouchLike) return;
+
+    const handleOrientationShift = () => {
+      const tag = (document.activeElement as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (manualOverrideRef.current) return;
+
+      const phoneIsLandscape =
+        window.matchMedia?.('(orientation: landscape)').matches || window.innerWidth > window.innerHeight;
+
+      if (phoneIsLandscape) {
+        if (manualRotated) {
+          setManualRotated(false);
+        }
+        if (videoRef.current && !videoRef.current.paused && !document.fullscreenElement) {
+          void enterFullscreenSmart('landscape');
+        }
+      } else if (document.fullscreenElement && isLandscapeVideo) {
+        void exitFullscreenSmart();
+      }
+    };
+
+    const mql = window.matchMedia?.('(orientation: landscape)');
+    mql?.addEventListener?.('change', handleOrientationShift);
+    window.addEventListener('orientationchange', handleOrientationShift);
+    return () => {
+      mql?.removeEventListener?.('change', handleOrientationShift);
+      window.removeEventListener('orientationchange', handleOrientationShift);
+    };
+  }, [autoRotate, enterFullscreenSmart, exitFullscreenSmart, isLandscapeVideo, manualRotated]);
+
+  const clampZoomOffset = useCallback((x: number, y: number, scale: number) => {
+    const el = containerRef.current;
+    if (!el || scale <= 1) return { x: 0, y: 0 };
+    const w = manualRotated ? el.clientHeight : el.clientWidth;
+    const h = manualRotated ? el.clientWidth : el.clientHeight;
+    const maxX = Math.max(0, (w * (scale - 1)) / 2);
+    const maxY = Math.max(0, (h * (scale - 1)) / 2);
+    return {
+      x: Math.max(-maxX, Math.min(maxX, x)),
+      y: Math.max(-maxY, Math.min(maxY, y)),
+    };
+  }, [manualRotated]);
+
+  // Non-passive touchmove listener so two-finger pinch-to-zoom works smoothly without browser page zoom
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const getDist = (t1: Touch, t2: Touch) =>
+      Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+    const onNativeTouchMove = (e: TouchEvent) => {
+      if (settingsOpen || scrubbing) return;
+      if (e.touches.length === 2) {
+        if (screenLocked) return;
+        e.preventDefault();
+        swipeStartRef.current = null;
+        panStartRef.current = null;
+        zoomGestureRef.current = true;
+        const dist = getDist(e.touches[0], e.touches[1]);
+        if (!pinchStartRef.current) {
+          pinchStartRef.current = { dist: Math.max(10, dist), startZoom: zoomScaleRef.current };
+          setZoomActive(true);
+          return;
+        }
+        const rawScale = pinchStartRef.current.startZoom * (dist / pinchStartRef.current.dist);
+        const clamped = Math.max(1, Math.min(4, Number(rawScale.toFixed(2))));
+        setZoomScale(clamped);
+        setZoomOffset((prev) => clampZoomOffset(prev.x, prev.y, clamped));
+        showZoomToast(
+          clamped <= 1.05
+            ? lang === 'bn'
+              ? 'মূল আকার (1x)'
+              : 'Original (1x)'
+            : lang === 'bn'
+              ? `জুম ${clamped.toFixed(1)}x`
+              : `Zoom ${clamped.toFixed(1)}x`
+        );
+      } else if (e.touches.length === 1 && zoomScaleRef.current > 1.05 && panStartRef.current && !screenLocked) {
+        e.preventDefault();
+        const t = e.touches[0];
+        const rawDx = t.clientX - panStartRef.current.x;
+        const rawDy = t.clientY - panStartRef.current.y;
+        const dx = manualRotated ? rawDy : rawDx;
+        const dy = manualRotated ? -rawDx : rawDy;
+        if (Math.abs(rawDx) > 4 || Math.abs(rawDy) > 4) {
+          zoomGestureRef.current = true;
+        }
+        setZoomOffset(
+          clampZoomOffset(panStartRef.current.ox + dx, panStartRef.current.oy + dy, zoomScaleRef.current)
+        );
+      }
+    };
+
+    el.addEventListener('touchmove', onNativeTouchMove, { passive: false });
+    return () => {
+      el.removeEventListener('touchmove', onNativeTouchMove);
+    };
+  }, [clampZoomOffset, lang, manualRotated, screenLocked, scrubbing, settingsOpen, showZoomToast]);
+
+  const handleContainerTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (screenLocked) {
+      revealUnlockHint();
+      return;
+    }
+    bumpControls();
+    if (scrubbing || settingsOpen) {
+      swipeStartRef.current = null;
+      pinchStartRef.current = null;
+      panStartRef.current = null;
+      return;
+    }
+    if (e.touches.length === 2) {
+      const dist = Math.hypot(
+        e.touches[1].clientX - e.touches[0].clientX,
+        e.touches[1].clientY - e.touches[0].clientY
+      );
+      pinchStartRef.current = { dist: Math.max(10, dist), startZoom: zoomScaleRef.current };
+      swipeStartRef.current = null;
+      panStartRef.current = null;
+      zoomGestureRef.current = true;
+      setZoomActive(true);
+      return;
+    }
+    if (e.touches.length !== 1) {
+      swipeStartRef.current = null;
+      return;
+    }
+    const t = e.touches[0];
+    if (zoomScaleRef.current > 1.05) {
+      panStartRef.current = {
+        x: t.clientX,
+        y: t.clientY,
+        ox: zoomOffsetRef.current.x,
+        oy: zoomOffsetRef.current.y,
+      };
+      swipeStartRef.current = null;
+      setZoomActive(true);
+      return;
+    }
+    swipeStartRef.current = { x: t.clientX, y: t.clientY, time: Date.now() };
+    swipedGestureRef.current = false;
+  };
+
+  const handleContainerTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (screenLocked || zoomScaleRef.current > 1.05 || pinchStartRef.current) return;
+    if (!swipeStartRef.current || e.touches.length !== 1 || scrubbing || settingsOpen) return;
+    const t = e.touches[0];
+    // Adjust swipe axis when container is CSS-rotated 90deg clockwise
+    const rawDx = t.clientX - swipeStartRef.current.x;
+    const rawDy = t.clientY - swipeStartRef.current.y;
+    const dx = manualRotated ? rawDy : rawDx;
+    const dy = manualRotated ? -rawDx : rawDy;
+    const elapsed = Date.now() - swipeStartRef.current.time;
+
+    if (elapsed > 600) {
+      swipeStartRef.current = null;
+      return;
+    }
+
+    if (Math.abs(dy) >= 58 && Math.abs(dy) > Math.abs(dx) * 1.45) {
+      swipedGestureRef.current = true;
+      swipeStartRef.current = null;
+      if (dy < 0 && !isInFullscreenView) {
+        void enterFullscreenSmart();
+      } else if (dy > 0 && isInFullscreenView) {
+        void exitFullscreenSmart();
+      }
+    }
+  };
+
+  const handleContainerTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    swipeStartRef.current = null;
+    if (e.touches.length < 2 && pinchStartRef.current) {
+      pinchStartRef.current = null;
+      if (zoomScaleRef.current < 1.08) {
+        resetZoom(true);
+      }
+    }
+    if (e.touches.length === 0) {
+      panStartRef.current = null;
+      setZoomActive(false);
+    }
+    if (swipedGestureRef.current || zoomGestureRef.current) {
+      window.setTimeout(() => {
+        swipedGestureRef.current = false;
+        zoomGestureRef.current = false;
+      }, 220);
+    }
+  };
 
   const togglePiP = useCallback(async () => {
     await toggleVideoPiP(videoRef.current);
@@ -645,13 +1131,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       const k = e.key.toLowerCase();
-      if (e.code === 'Space' || k === 'k') {
+      if (k === 'escape' && manualRotated) {
+        e.preventDefault();
+        void exitFullscreenSmart();
+      } else if (e.code === 'Space' || k === 'k') {
         e.preventDefault();
         togglePlay();
       } else if (k === 'm') {
         toggleMute();
       } else if (k === 'f') {
         void toggleFullscreen();
+      } else if (k === 'r') {
+        void rotateVideo();
       } else if (k === 't' && onToggleTheater) {
         onToggleTheater();
       } else if (k === 'c' && subtitleUrl) {
@@ -664,16 +1155,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onToggleTheater, seekBy, seekStep, subtitleUrl, toggleFullscreen, toggleMute, togglePlay]);
+  }, [exitFullscreenSmart, manualRotated, onToggleTheater, rotateVideo, seekBy, seekStep, subtitleUrl, toggleFullscreen, toggleMute, togglePlay]);
 
-  const seekFromClientX = (clientX: number) => {
+  const seekFromPointer = (clientX: number, clientY: number) => {
     const bar = seekBarRef.current;
     const v = videoRef.current;
     if (!bar || !v) return;
     const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : durationRef.current;
     if (!dur || dur <= 0) return;
     const rect = bar.getBoundingClientRect();
-    const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(1, rect.width)));
+    const ratio = manualRotated
+      ? Math.min(1, Math.max(0, (clientY - rect.top) / Math.max(1, rect.height)))
+      : Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(1, rect.width)));
     const target = ratio * dur;
     try {
       v.currentTime = target;
@@ -685,8 +1178,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   };
 
   const handleVideoSurfaceClick = (e: React.MouseEvent<HTMLVideoElement>) => {
+    if (screenLocked) {
+      revealUnlockHint();
+      return;
+    }
+    if (swipedGestureRef.current || zoomGestureRef.current) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+    const relX = manualRotated
+      ? (e.clientY - rect.top) / Math.max(1, rect.height)
+      : (e.clientX - rect.left) / Math.max(1, rect.width);
     const side: 'left' | 'right' = relX < 0.5 ? 'left' : 'right';
     const now = Date.now();
 
@@ -763,116 +1263,244 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
 
     if (settingsView === 'quality') {
+      const highestSource = realSources.length > 0 ? realSources[realSources.length - 1] : null;
+      const lowestSource = realSources.length > 0 ? realSources[0] : null;
+
       return (
-        <div>
-          <button
-            type="button"
-            onClick={() => setSettingsView('main')}
-            className="w-full px-3 py-2.5 mb-1 border-b border-white/10 flex items-center gap-2 text-white font-semibold text-[13px] hover:bg-white/10 rounded-t-lg cursor-pointer"
-          >
-            <ChevronLeft className="w-4 h-4 shrink-0" />
-            <span>{lang === 'bn' ? 'ভিডিও কোয়ালিটি' : 'Video quality'}</span>
-          </button>
-          <div className="space-y-0.5 py-1">
+        <div className="px-1">
+          <div className="px-3 pt-2 pb-2.5 mb-1 border-b border-white/10 flex items-center gap-2">
             <button
               type="button"
-              onClick={() => handleSelectQuality('auto', src)}
-              className={rowCls}
+              onClick={() => setSettingsView('main')}
+              className="w-7 h-7 -ml-1 rounded-full hover:bg-white/10 flex items-center justify-center text-white shrink-0 cursor-pointer"
+              aria-label="Back"
             >
-              <span className="flex items-center gap-2.5">
-                <span className="w-4 flex items-center justify-center">
-                  {selectedQuality === 'auto' && <Check className="w-4 h-4 text-rose-500" />}
-                </span>
-                <span className={selectedQuality === 'auto' ? 'font-semibold text-white' : 'text-white/85'}>
-                  {lang === 'bn' ? 'অটো' : 'Auto'}
-                  {detectedQualityLabel ? ` (${detectedQualityLabel})` : ''}
-                </span>
+              <ChevronLeft className="w-4.5 h-4.5" />
+            </button>
+            <div className="flex items-center gap-1.5 text-[14.5px] font-bold text-white min-w-0 truncate">
+              <span className="truncate">
+                {lang === 'bn' ? 'এই ভিডিওর কোয়ালিটি' : 'Quality for current video'}
               </span>
-              <span className="text-[10.5px] text-white/50">
-                {lang === 'bn' ? 'নেট স্পিড অনুযায়ী' : 'Recommended'}
+              {detectedQualityLabel && (
+                <span className="text-white/60 font-medium text-[13px] shrink-0">
+                  • {detectedQualityLabel}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-0.5 py-1">
+            {/* 1. Auto (recommended) */}
+            <button
+              type="button"
+              onClick={() => {
+                setQualityMode('auto');
+                handleSelectQuality('auto', src);
+              }}
+              className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 active:bg-white/15 flex items-start gap-3 text-left transition-colors cursor-pointer"
+            >
+              <span className="w-5 pt-0.5 flex items-center justify-center shrink-0">
+                {qualityMode === 'auto' && <Check className="w-5 h-5 text-white" />}
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[14px] font-semibold text-white">
+                  {lang === 'bn' ? 'অটো (প্রস্তাবিত)' : 'Auto (recommended)'}
+                </span>
+                <span className="block text-[12px] text-white/60 leading-snug mt-0.5">
+                  {lang === 'bn'
+                    ? 'আপনার ইন্টারনেট স্পিড অনুযায়ী সেরা কোয়ালিটি সেট হবে'
+                    : 'Adjusts to give you the best experience for your conditions'}
+                </span>
               </span>
             </button>
 
+            {/* 2. Higher picture quality */}
+            <button
+              type="button"
+              onClick={() => {
+                setQualityMode('higher');
+                if (highestSource) {
+                  handleSelectQuality(highestSource.label, highestSource.src);
+                } else {
+                  handleSelectQuality('auto', src);
+                }
+              }}
+              className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 active:bg-white/15 flex items-start gap-3 text-left transition-colors cursor-pointer"
+            >
+              <span className="w-5 pt-0.5 flex items-center justify-center shrink-0">
+                {qualityMode === 'higher' && <Check className="w-5 h-5 text-white" />}
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[14px] font-semibold text-white">
+                  {lang === 'bn' ? 'উচ্চ কোয়ালিটি (HD)' : 'Higher picture quality'}
+                </span>
+                <span className="block text-[12px] text-white/60 leading-snug mt-0.5">
+                  {lang === 'bn' ? 'বেশি ডাটা খরচ হবে' : 'Uses more data'}
+                </span>
+              </span>
+            </button>
+
+            {/* 3. Data saver */}
+            <button
+              type="button"
+              onClick={() => {
+                setQualityMode('saver');
+                if (lowestSource) {
+                  handleSelectQuality(lowestSource.label, lowestSource.src);
+                } else {
+                  handleSelectQuality('auto', src);
+                }
+              }}
+              className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 active:bg-white/15 flex items-start gap-3 text-left transition-colors cursor-pointer"
+            >
+              <span className="w-5 pt-0.5 flex items-center justify-center shrink-0">
+                {qualityMode === 'saver' && <Check className="w-5 h-5 text-white" />}
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[14px] font-semibold text-white">
+                  {lang === 'bn' ? 'ডাটা সেভার' : 'Data saver'}
+                </span>
+                <span className="block text-[12px] text-white/60 leading-snug mt-0.5">
+                  {lang === 'bn' ? 'কম ডাটা ও কম রেজুলেশন' : 'Lower picture quality'}
+                </span>
+              </span>
+            </button>
+
+            {/* 4. Advanced */}
+            <button
+              type="button"
+              onClick={() => setSettingsView('quality_advanced')}
+              className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 active:bg-white/15 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+            >
+              <span className="flex items-start gap-3 min-w-0">
+                <span className="w-5 pt-0.5 flex items-center justify-center shrink-0">
+                  {qualityMode === 'manual' && <Check className="w-5 h-5 text-white" />}
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[14px] font-semibold text-white">
+                    {lang === 'bn' ? 'অ্যাডভান্সড (নির্দিষ্ট কোয়ালিটি)' : 'Advanced'}
+                  </span>
+                  <span className="block text-[12px] text-white/60 leading-snug mt-0.5">
+                    {lang === 'bn' ? 'পছন্দের রেজুলেশন বেছে নিন' : 'Select a specific resolution'}
+                  </span>
+                </span>
+              </span>
+              <ChevronRight className="w-4 h-4 text-white/60 shrink-0" />
+            </button>
+          </div>
+
+          <div className="mt-1 pt-2.5 pb-1 px-3 border-t border-white/10 text-[11.5px] text-white/55 leading-relaxed">
+            {lang === 'bn'
+              ? 'এই নির্বাচন শুধু এই ভিডিওটির জন্য প্রযোজ্য।'
+              : 'This selection only applies to the current video.'}
+          </div>
+        </div>
+      );
+    }
+
+    if (settingsView === 'quality_advanced') {
+      return (
+        <div className="px-1">
+          <div className="px-3 pt-2 pb-2.5 mb-1 border-b border-white/10 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSettingsView('quality')}
+              className="w-7 h-7 -ml-1 rounded-full hover:bg-white/10 flex items-center justify-center text-white shrink-0 cursor-pointer"
+              aria-label="Back"
+            >
+              <ChevronLeft className="w-4.5 h-4.5" />
+            </button>
+            <div className="flex items-center gap-1.5 text-[14.5px] font-bold text-white min-w-0 truncate">
+              <span className="truncate">
+                {lang === 'bn' ? 'এই ভিডিওর কোয়ালিটি' : 'Quality for current video'}
+              </span>
+              {detectedQualityLabel && (
+                <span className="text-white/60 font-medium text-[13px] shrink-0">
+                  • {detectedQualityLabel}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-0.5 py-1">
             {realSources.length > 0 ? (
               [...realSources].reverse().map((item) => {
                 const sizeHint = formatMbHint(item.sizeBytes);
                 const isHd = item.height >= 680;
+                const isSelected = qualityMode === 'manual' && selectedQuality === item.label;
                 return (
                   <button
                     key={`${item.label}-${item.src}`}
                     type="button"
-                    onClick={() => handleSelectQuality(item.label, item.src)}
-                    className={rowCls}
+                    onClick={() => {
+                      setQualityMode('manual');
+                      handleSelectQuality(item.label, item.src);
+                    }}
+                    className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 active:bg-white/15 flex items-center justify-between gap-3 transition-colors cursor-pointer"
                   >
-                    <span className="flex items-center gap-2.5">
-                      <span className="w-4 flex items-center justify-center">
-                        {selectedQuality === item.label && <Check className="w-4 h-4 text-rose-500" />}
+                    <span className="flex items-center gap-3">
+                      <span className="w-5 flex items-center justify-center">
+                        {isSelected && <Check className="w-5 h-5 text-white" />}
                       </span>
-                      <span className={selectedQuality === item.label ? 'font-semibold text-white' : 'text-white/85'}>
+                      <span className={`text-[14px] ${isSelected ? 'font-bold text-white' : 'font-medium text-white/90'}`}>
                         {item.label}
                       </span>
                       {isHd && (
-                        <span className="rounded bg-rose-500/20 px-1 py-0.2 text-[9px] font-bold text-rose-300 leading-tight">
+                        <span className="rounded bg-white/15 px-1.5 py-0.5 text-[9.5px] font-bold text-white/90 leading-tight">
                           HD
                         </span>
                       )}
                     </span>
                     {sizeHint && (
-                      <span className="text-[11px] text-white/50 tabular-nums">{sizeHint}</span>
+                      <span className="text-[11.5px] text-white/50 tabular-nums">{sizeHint}</span>
                     )}
                   </button>
                 );
               })
             ) : detectedQualityLabel && qualityStatus !== 'processing' ? (
-              <div className="px-3.5 py-2 flex items-center justify-between text-[12px] text-white/80">
-                <span className="flex items-center gap-2.5">
-                  <span className="w-4 flex items-center justify-center">
-                    <Check className="w-3.5 h-3.5 text-white/50" />
+              <div className="px-3 py-2.5 flex items-center justify-between text-[14px] text-white/90">
+                <span className="flex items-center gap-3">
+                  <span className="w-5 flex items-center justify-center">
+                    <Check className="w-5 h-5 text-white" />
                   </span>
                   <span>
-                    {detectedQualityLabel} ({lang === 'bn' ? 'মূল' : 'Original'})
+                    {detectedQualityLabel} ({lang === 'bn' ? 'মূল কোয়ালিটি' : 'Original'})
                   </span>
                 </span>
               </div>
             ) : null}
 
             {qualityStatus === 'processing' && (
-              <div className="px-3.5 py-2 flex items-center gap-2 text-[11.5px] text-amber-300/90">
-                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              <div className="px-3 py-2.5 flex items-center gap-2 text-[12px] text-amber-300/90">
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                 <span>
                   {lang === 'bn'
-                    ? 'আরও কোয়ালিটি (২৪০p–১০৮০p) তৈরি হচ্ছে, কিছুক্ষণের মধ্যেই দেখাবে...'
-                    : 'Preparing more qualities (240p–1080p)...'}
+                    ? '144p–1080p কোয়ালিটি তৈরি হচ্ছে, কিছুক্ষণের মধ্যেই দেখাবে...'
+                    : 'Preparing 144p–1080p resolutions...'}
                 </span>
               </div>
             )}
 
             {qualityStatus === 'failed' && onRetryQualities && (
-              <div className="px-3.5 py-2 flex items-center justify-between gap-2 text-[11.5px] text-white/70">
+              <div className="px-3 py-2.5 flex items-center justify-between gap-2 text-[12px] text-white/75">
                 <span>
                   {lang === 'bn' ? 'কোয়ালিটি তৈরি হতে সমস্যা হয়েছে' : 'Could not prepare qualities'}
                 </span>
                 <button
                   type="button"
                   onClick={onRetryQualities}
-                  className="px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 text-white text-[11px] font-semibold cursor-pointer shrink-0"
+                  className="px-3 py-1 rounded-full bg-white/15 hover:bg-white/25 text-white text-[11.5px] font-semibold cursor-pointer shrink-0"
                 >
                   {lang === 'bn' ? 'আবার চেষ্টা' : 'Retry'}
                 </button>
               </div>
             )}
+          </div>
 
-            {!hasMultipleRealSources && qualityStatus !== 'processing' && qualityStatus !== 'failed' && (
-              <p className="px-3.5 py-1.5 text-[11px] text-white/50 leading-relaxed">
-                {qualityStatus === 'ready' && realSources.length <= 1
-                  ? lang === 'bn'
-                    ? 'এই ভিডিওটির মূল রেজুলেশনই সবচেয়ে উপযোগী কোয়ালিটিতে চলছে।'
-                    : 'This video is already streaming at its best available resolution.'
-                  : lang === 'bn'
-                    ? 'এই ভিডিওটি মূল রেজুলেশনে স্ট্রিম হচ্ছে। অটো-কোয়ালিটি তৈরি হলে এখানে ২৪০p–১০৮০p দেখাবে।'
-                    : 'This video streams at its original resolution. Adaptive qualities (240p–1080p) appear automatically once ready.'}
-              </p>
-            )}
+          <div className="mt-1 pt-2.5 pb-1 px-3 border-t border-white/10 text-[11.5px] text-white/55 leading-relaxed">
+            {lang === 'bn'
+              ? 'এই নির্বাচন শুধু এই ভিডিওটির জন্য প্রযোজ্য।'
+              : 'This selection only applies to the current video.'}
           </div>
         </div>
       );
@@ -1024,6 +1652,37 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </span>
         </button>
 
+        {subtitleUrl && (
+          <button
+            type="button"
+            onClick={() => setCaptionsOn((prev) => !prev)}
+            className={rowCls}
+          >
+            <span className="inline-flex items-center gap-2.5 text-white/95">
+              <Captions className="w-4 h-4 text-white/75 shrink-0" />
+              <span>{lang === 'bn' ? 'ক্যাপশন (CC)' : 'Captions'}</span>
+            </span>
+            <span className="text-[12px] text-white/70">
+              {captionsOn ? (lang === 'bn' ? 'চালু' : 'On') : (lang === 'bn' ? 'বন্ধ' : 'Off')}
+            </span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => {
+            setScreenLocked(true);
+            closeSettings();
+            revealUnlockHint();
+          }}
+          className={rowCls}
+        >
+          <span className="inline-flex items-center gap-2.5 text-white/95">
+            <Lock className="w-4 h-4 text-white/75 shrink-0" />
+            <span>{lang === 'bn' ? 'লক স্ক্রিন' : 'Lock screen'}</span>
+          </span>
+        </button>
+
         <button
           type="button"
           onClick={() => setSettingsView('skip')}
@@ -1036,6 +1695,28 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           <span className="inline-flex items-center gap-1 text-white/70 text-[12px]">
             <span>{seekStep}s</span>
             <ChevronRight className="w-4 h-4 shrink-0" />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => updateAutoRotate(!autoRotate)}
+          className={rowCls}
+        >
+          <span className="inline-flex items-center gap-2.5 text-white/95">
+            <Smartphone className="w-4 h-4 text-white/75 shrink-0" />
+            <span>{lang === 'bn' ? 'অটো রোটেট' : 'Auto-rotate'}</span>
+          </span>
+          <span
+            className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+              autoRotate ? 'bg-rose-600' : 'bg-white/25'
+            }`}
+          >
+            <span
+              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                autoRotate ? 'translate-x-4.5' : 'translate-x-1'
+              }`}
+            />
           </span>
         </button>
 
@@ -1062,10 +1743,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     <div
       ref={containerRef}
       onMouseMove={bumpControls}
-      onTouchStart={bumpControls}
-      className={`relative w-full bg-black overflow-hidden group select-none ${
-        isTheater ? 'aspect-[21/9] max-h-[75vh] rounded-none' : 'aspect-video'
-      }`}
+      onTouchStart={handleContainerTouchStart}
+      onTouchMove={handleContainerTouchMove}
+      onTouchEnd={handleContainerTouchEnd}
+      className={
+        manualRotated
+          ? 'fixed top-1/2 left-1/2 z-[110] w-[100dvh] h-[100dvw] -translate-x-1/2 -translate-y-1/2 rotate-90 bg-black overflow-hidden group select-none'
+          : `relative w-full bg-black overflow-hidden group select-none ${
+              isTheater ? 'aspect-[21/9] max-h-[75vh] rounded-none' : 'aspect-video'
+            }`
+      }
     >
       <video
         ref={videoRef}
@@ -1135,6 +1822,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           if (e.currentTarget.videoHeight > 0) {
             setDetectedHeight(e.currentTarget.videoHeight);
           }
+          if (e.currentTarget.videoWidth > 0 && e.currentTarget.videoHeight > 0) {
+            setVideoDims({ w: e.currentTarget.videoWidth, h: e.currentTarget.videoHeight });
+          }
           const d = e.currentTarget.duration;
           if (Number.isFinite(d) && d > 0) {
             setDuration(d);
@@ -1158,6 +1848,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           durationRef.current = dur;
           if (v.videoHeight > 0) {
             setDetectedHeight(v.videoHeight);
+          }
+          if (v.videoWidth > 0 && v.videoHeight > 0) {
+            setVideoDims({ w: v.videoWidth, h: v.videoHeight });
           }
           setMediaError(null);
           v.playbackRate = speed;
@@ -1211,7 +1904,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           flushWatchDelta();
           onEnded?.();
         }}
-        className={`w-full h-full object-contain cursor-pointer ${getVideoFilterClass(filterPreset)}`}
+        style={
+          zoomScale > 1.01
+            ? {
+                transform: `translate3d(${zoomOffset.x}px, ${zoomOffset.y}px, 0) scale(${zoomScale})`,
+                transformOrigin: 'center center',
+              }
+            : undefined
+        }
+        className={`w-full h-full object-contain cursor-pointer will-change-transform ${
+          zoomActive ? '' : 'transition-transform duration-150 ease-out'
+        } ${getVideoFilterClass(filterPreset)}`}
         aria-label={title}
       >
         {subtitleUrl && (
@@ -1231,6 +1934,54 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {qualityToast && !mediaError && (
         <div className="pointer-events-none absolute top-3 right-3 z-20 px-2.5 py-1 rounded-full bg-black/75 backdrop-blur-sm text-white text-[11px] font-semibold shadow-lg">
           {lang === 'bn' ? `কোয়ালিটি: ${qualityToast}` : `Quality: ${qualityToast}`}
+        </div>
+      )}
+
+      {/* Pinch-to-zoom feedback & reset chip */}
+      {(zoomToast || (zoomScale > 1.08 && showControls)) && !mediaError && (
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/75 backdrop-blur-sm text-white text-[11px] font-semibold shadow-lg">
+          <span>
+            {zoomToast || (lang === 'bn' ? `জুম ${zoomScale.toFixed(1)}x` : `Zoom ${zoomScale.toFixed(1)}x`)}
+          </span>
+          {zoomScale > 1.08 && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                resetZoom(true);
+              }}
+              className="ml-1 px-1.5 py-0.5 rounded-full bg-white/20 hover:bg-white/30 text-[10px] font-bold cursor-pointer"
+            >
+              {lang === 'bn' ? 'রিসেট' : 'Reset'}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Screen lock overlay */}
+      {screenLocked && (
+        <div
+          className="absolute inset-0 z-30 flex items-end justify-center pb-8"
+          onClick={(e) => {
+            e.stopPropagation();
+            revealUnlockHint();
+          }}
+        >
+          {unlockHintVisible && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setScreenLocked(false);
+                setUnlockHintVisible(false);
+                bumpControls();
+              }}
+              className="px-4 py-2 rounded-full bg-black/80 hover:bg-black/95 border border-white/25 backdrop-blur-md text-white text-xs font-semibold inline-flex items-center gap-2 shadow-xl cursor-pointer"
+            >
+              <Unlock className="w-4 h-4" />
+              <span>{lang === 'bn' ? 'আনলক করতে ট্যাপ করুন' : 'Tap to unlock'}</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -1309,7 +2060,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
-      {!playing && !buffering && !mediaError && (
+      {!playing && !buffering && !mediaError && !screenLocked && (
         <button
           type="button"
           onClick={togglePlay}
@@ -1322,7 +2073,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       <div
         className={`absolute inset-x-0 bottom-0 pt-10 pb-2 px-3 bg-gradient-to-t from-black/85 via-black/45 to-transparent transition-opacity duration-200 ${
-          showControls || !playing || scrubbing ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          !screenLocked && (showControls || !playing || scrubbing) ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
         {/* Finger-friendly Seek / Scrub Bar (identical on mobile & desktop) */}
@@ -1331,7 +2082,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           onPointerDown={(e) => {
             e.stopPropagation();
             setScrubbing(true);
-            seekFromClientX(e.clientX);
+            seekFromPointer(e.clientX, e.clientY);
             try {
               e.currentTarget.setPointerCapture(e.pointerId);
             } catch {
@@ -1341,7 +2092,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           onPointerMove={(e) => {
             if (!scrubbing) return;
             e.stopPropagation();
-            seekFromClientX(e.clientX);
+            seekFromPointer(e.clientX, e.clientY);
           }}
           onPointerUp={(e) => {
             e.stopPropagation();
@@ -1546,12 +2297,27 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => void rotateVideo()}
+              className={`w-8 h-8 rounded-full flex items-center justify-center cursor-pointer sm:hidden ${
+                isInFullscreenView ? 'bg-white/15 hover:bg-white/25' : 'hover:bg-white/15'
+              }`}
+              title={lang === 'bn' ? 'রোটেট করুন' : 'Rotate screen'}
+              aria-label="Rotate screen"
+            >
+              <Smartphone
+                className={`w-4 h-4 transition-transform duration-200 ${
+                  manualRotated || lockedOrientation === 'landscape' ? 'rotate-90' : ''
+                }`}
+              />
+            </button>
+            <button
+              type="button"
               onClick={() => void toggleFullscreen()}
               className="w-8 h-8 rounded-full hover:bg-white/15 flex items-center justify-center cursor-pointer"
               title="Fullscreen (F)"
               aria-label="Fullscreen"
             >
-              {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              {isInFullscreenView ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
             </button>
           </div>
         </div>
@@ -1561,7 +2327,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {settingsOpen &&
         typeof document !== 'undefined' &&
         createPortal(
-          isMobileViewport ? (
+          isMobileViewport && !manualRotated ? (
             <div className="fixed inset-0 z-[90] flex flex-col justify-end">
               <div
                 className="absolute inset-0 bg-black/60 backdrop-blur-[1px]"
@@ -1576,20 +2342,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               </div>
             </div>
           ) : (
-            <div className="fixed inset-0 z-[90]" onClick={closeSettings}>
+            <div className={`${manualRotated ? 'absolute' : 'fixed'} inset-0 z-[90]`} onClick={closeSettings}>
               <div
                 onClick={(e) => e.stopPropagation()}
                 style={{
-                  right: popoverPos?.right ?? 16,
-                  bottom: popoverPos?.bottom ?? 56,
+                  right: manualRotated ? 16 : (popoverPos?.right ?? 16),
+                  bottom: manualRotated ? 56 : (popoverPos?.bottom ?? 56),
                 }}
-                className="fixed w-72 max-h-[min(420px,calc(100vh-32px))] overflow-y-auto rounded-xl bg-[#181818]/95 border border-white/15 backdrop-blur-md shadow-2xl p-1.5 text-white"
+                className={`${manualRotated ? 'absolute max-h-[calc(100%-72px)]' : 'fixed max-h-[min(420px,calc(100vh-32px))]'} w-72 overflow-y-auto rounded-xl bg-[#181818]/95 border border-white/15 backdrop-blur-md shadow-2xl p-1.5 text-white`}
               >
                 {renderSettingsContent(false)}
               </div>
             </div>
           ),
-          isFullscreen && containerRef.current && document.fullscreenElement === containerRef.current
+          (isFullscreen && containerRef.current && document.fullscreenElement === containerRef.current) ||
+          (manualRotated && containerRef.current)
             ? containerRef.current
             : document.body
         )}

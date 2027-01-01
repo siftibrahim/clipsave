@@ -162,10 +162,12 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
   const [qualitySources, setQualitySources] = useState<VideoQualitySource[]>([]);
   const [qualityStatus, setQualityStatus] = useState<VideoQualityStatus>('idle');
   const [qualityRetryNonce, setQualityRetryNonce] = useState(0);
+  const [isPlayerRotated, setIsPlayerRotated] = useState(false);
   const isLiveApiVideo = isLiveYouTubeVideoId(videoId);
 
   useEffect(() => {
     activeWatchRef.current = null;
+    setIsPlayerRotated(false);
   }, [videoId, activeWatchRef]);
 
   useEffect(() => {
@@ -1148,7 +1150,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
       )}
 
       {isTheater && (
-        <div className="sticky top-14 z-30 w-full bg-black">
+        <div className={isPlayerRotated ? 'fixed inset-0 z-[100] w-screen h-[100dvh] bg-black' : 'sticky top-14 z-30 w-full bg-black'}>
           {video.ageRestricted && ageConfirmedForId !== video.videoId ? (
             <div className="aspect-video max-h-[75vh] w-full flex flex-col items-center justify-center bg-neutral-950 text-white p-6 text-center gap-3">
               <ShieldAlert className="w-11 h-11 text-amber-400" />
@@ -1197,6 +1199,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
               sources={qualitySources}
               qualityStatus={qualityStatus}
               onRetryQualities={() => setQualityRetryNonce((n) => n + 1)}
+              onRotatedChange={setIsPlayerRotated}
               poster={video.thumbnailUrl}
               title={video.title}
               channelName={liveChannelName}
@@ -1236,7 +1239,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
       <div className="max-w-[1480px] mx-auto px-0 md:px-6 py-0 md:py-5 grid grid-cols-1 md:grid-cols-3 gap-6">
         <div className="md:col-span-2 space-y-4">
           {!isTheater && (
-            <div className="sticky top-14 z-30 md:static bg-black md:rounded-xl md:overflow-hidden">
+            <div className={isPlayerRotated ? 'fixed inset-0 z-[100] w-screen h-[100dvh] bg-black' : 'sticky top-14 z-30 md:static bg-black md:rounded-xl md:overflow-hidden'}>
               {video.ageRestricted && ageConfirmedForId !== video.videoId ? (
                 <div className="aspect-video md:rounded-2xl w-full flex flex-col items-center justify-center bg-neutral-950 text-white p-6 text-center gap-3">
                   <ShieldAlert className="w-11 h-11 text-amber-400" />
@@ -1285,6 +1288,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
                   sources={qualitySources}
                   qualityStatus={qualityStatus}
                   onRetryQualities={() => setQualityRetryNonce((n) => n + 1)}
+                  onRotatedChange={setIsPlayerRotated}
                   poster={video.thumbnailUrl}
                   title={video.title}
                   channelName={liveChannelName}

@@ -3366,7 +3366,7 @@ async function startServer() {
   app.get('/api/media/video/:fileId/q/:height', async (req, res) => {
     const fileId = String(req.params.fileId || '');
     const height = Number(req.params.height || 0);
-    if (!isSafeFileId(fileId) || ![240, 360, 480, 720, 1080].includes(height)) {
+    if (!isSafeFileId(fileId) || ![144, 240, 360, 480, 720, 1080].includes(height)) {
       res.status(400).json({ error: 'Invalid rendition identifier.' });
       return;
     }

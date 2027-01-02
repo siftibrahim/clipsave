@@ -55,6 +55,145 @@ service cloud.firestore {
         );
     }
 
+    function expectedCounter(prevVal, delta) {
+      return (prevVal + delta < 0) ? 0 : prevVal + delta;
+    }
+
+    function isVideoReactionDeltaValid(videoId, prev, next, affected) {
+      let likePath = /databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid);
+      let hadLike = exists(likePath);
+      let hasLike = existsAfter(likePath);
+      let prevReaction = hadLike ? get(likePath).data.get('reaction', 'like') : 'none';
+      let nextReaction = hasLike ? getAfter(likePath).data.get('reaction', 'like') : 'none';
+      let prevLikes = ('likesCount' in prev && prev.likesCount is number) ? prev.likesCount : 0;
+      let prevDislikes = ('dislikesCount' in prev && prev.dislikesCount is number) ? prev.dislikesCount : 0;
+      return (hadLike || hasLike)
+        && (
+          !('likesCount' in affected)
+            ? (expectedCounter(
+                prevLikes,
+                ((nextReaction != 'none' && nextReaction != 'dislike') ? 1 : 0) - ((prevReaction != 'none' && prevReaction != 'dislike') ? 1 : 0)
+              ) == prevLikes)
+            : (
+                next.likesCount is number
+                && next.likesCount >= 0
+                && next.likesCount <= 1000000000
+                && next.likesCount == expectedCounter(
+                  prevLikes,
+                  ((nextReaction != 'none' && nextReaction != 'dislike') ? 1 : 0) - ((prevReaction != 'none' && prevReaction != 'dislike') ? 1 : 0)
+                )
+              )
+        )
+        && (
+          !('dislikesCount' in affected)
+            ? (expectedCounter(
+                prevDislikes,
+                ((nextReaction == 'dislike') ? 1 : 0) - ((prevReaction == 'dislike') ? 1 : 0)
+              ) == prevDislikes)
+            : (
+                next.dislikesCount is number
+                && next.dislikesCount >= 0
+                && next.dislikesCount <= 1000000000
+                && next.dislikesCount == expectedCounter(
+                  prevDislikes,
+                  ((nextReaction == 'dislike') ? 1 : 0) - ((prevReaction == 'dislike') ? 1 : 0)
+                )
+              )
+        );
+    }
+
+    function isVideoReactionUpdate(videoId, prev, next) {
+      let affected = next.diff(prev).affectedKeys();
+      return isSignedIn()
+        && affected.hasOnly(['likesCount', 'dislikesCount', 'updatedAt'])
+        && (
+          prev.visibility == 'public'
+          || prev.visibility == 'unlisted'
+          || isOwner(prev.ownerUid)
+          || isAdmin()
+        )
+        && isVideoReactionDeltaValid(videoId, prev, next, affected);
+    }
+
+    function isVideoCommentCountUpdate(prev, next) {
+      let affected = next.diff(prev).affectedKeys();
+      let prevCount = ('commentsCount' in prev && prev.commentsCount is number) ? prev.commentsCount : 0;
+      return isVerified()
+        && affected.hasOnly(['commentsCount', 'updatedAt'])
+        && ('commentsCount' in affected)
+        && next.commentsCount is number
+        && next.commentsCount >= 0
+        && next.commentsCount <= 100000000
+        && next.commentsCount <= prevCount + 1
+        && (
+          next.commentsCount >= prevCount - 1 ||
+          ((isOwner(prev.ownerUid) || isAdmin()) && next.commentsCount >= prevCount - 50)
+        );
+    }
+
+    function isCommentLikeUpdate(videoId, commentId, prev, next) {
+      let affected = next.diff(prev).affectedKeys();
+      let likePath = /databases/$(database)/documents/videos/$(videoId)/comments/$(commentId)/likes/$(request.auth.uid);
+      let hadLike = exists(likePath);
+      let hasLike = existsAfter(likePath);
+      let prevLikes = ('likesCount' in prev && prev.likesCount is number) ? prev.likesCount : 0;
+      let delta = (hasLike ? 1 : 0) - (hadLike ? 1 : 0);
+      let expected = expectedCounter(prevLikes, delta);
+      return isSignedIn()
+        && affected.hasOnly(['likesCount', 'updatedAt'])
+        && (hadLike || hasLike)
+        && (
+          !('likesCount' in affected)
+            ? (expected == prevLikes)
+            : (next.likesCount is number && next.likesCount >= 0 && next.likesCount <= 100000000 && next.likesCount == expected)
+        );
+    }
+
+    function isPostLikeUpdate(postId, prev, next) {
+      let affected = next.diff(prev).affectedKeys();
+      let likePath = /databases/$(database)/documents/communityPosts/$(postId)/likes/$(request.auth.uid);
+      let hadLike = exists(likePath);
+      let hasLike = existsAfter(likePath);
+      let prevLikes = ('likesCount' in prev && prev.likesCount is number) ? prev.likesCount : 0;
+      let delta = (hasLike ? 1 : 0) - (hadLike ? 1 : 0);
+      let expected = expectedCounter(prevLikes, delta);
+      return isVerified()
+        && affected.hasOnly(['likesCount'])
+        && (hadLike || hasLike)
+        && (
+          !('likesCount' in affected)
+            ? (expected == prevLikes)
+            : (next.likesCount is number && next.likesCount >= 0 && next.likesCount <= 1000000000 && next.likesCount == expected)
+        );
+    }
+
+    function isLiveStreamCounterUpdate(prev, next) {
+      let affected = next.diff(prev).affectedKeys();
+      let prevViewers = ('viewersCount' in prev && prev.viewersCount is number) ? prev.viewersCount : 0;
+      let prevLikes = ('likesCount' in prev && prev.likesCount is number) ? prev.likesCount : 0;
+      return affected.hasOnly(['viewersCount', 'likesCount', 'updatedAt'])
+        && (('viewersCount' in affected) || ('likesCount' in affected))
+        && (
+          !('viewersCount' in affected) ||
+          (
+            next.viewersCount is number
+            && next.viewersCount >= 0
+            && next.viewersCount <= 100000000
+            && next.viewersCount >= prevViewers - 5
+            && next.viewersCount <= prevViewers + 5
+          )
+        )
+        && (
+          !('likesCount' in affected) ||
+          (
+            next.likesCount is number
+            && next.likesCount >= prevLikes
+            && next.likesCount <= prevLikes + 1
+            && next.likesCount <= 100000000
+          )
+        );
+    }
+
     function isValidHandleLock(data, handle) {
       return data.keys().hasAll(['handle', 'uid', 'updatedAt'])
         && data.keys().hasOnly(['handle', 'uid', 'updatedAt'])
@@ -723,6 +862,8 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isPublicViewUpdate(existing(), incoming()) ||
+          isVideoReactionUpdate(videoId, existing(), incoming()) ||
+          isVideoCommentCountUpdate(existing(), incoming()) ||
           (
             isValidVideo(incoming(), videoId)
             && incoming().videoId == existing().videoId
@@ -743,73 +884,6 @@ service cloud.firestore {
                   'filterPreset', 'location', 'madeForKids', 'overlayText',
                   'pinnedCommentId', 'updatedAt'
                 ])
-              )
-            )
-          ) ||
-          (
-            isSignedIn()
-            && (
-              existing().visibility == 'public'
-              || existing().visibility == 'unlisted'
-              || isOwner(existing().ownerUid)
-              || isAdmin()
-            )
-            && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'dislikesCount', 'updatedAt'])
-            && incoming().likesCount is number
-            && incoming().likesCount >= 0
-            && incoming().likesCount <= 1000000000
-            && incoming().likesCount >= (('likesCount' in existing() && existing().likesCount is number) ? existing().likesCount : 0) - 1
-            && incoming().likesCount <= (('likesCount' in existing() && existing().likesCount is number) ? existing().likesCount : 0) + 1
-            && (
-              !('dislikesCount' in incoming()) ||
-              (
-                incoming().dislikesCount is number
-                && incoming().dislikesCount >= 0
-                && incoming().dislikesCount <= 1000000000
-                && incoming().dislikesCount >= (('dislikesCount' in existing() && existing().dislikesCount is number) ? existing().dislikesCount : 0) - 1
-                && incoming().dislikesCount <= (('dislikesCount' in existing() && existing().dislikesCount is number) ? existing().dislikesCount : 0) + 1
-              )
-            )
-            && (
-              (
-                incoming().likesCount == (('likesCount' in existing() && existing().likesCount is number) ? existing().likesCount : 0) + 1
-                && existsAfter(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid))
-                && (!('reaction' in getAfter(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)).data) || getAfter(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)).data.reaction != 'dislike')
-                && (
-                  !exists(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)) ||
-                  ('reaction' in get(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)).data && get(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)).data.reaction == 'dislike')
-                )
-              ) ||
-              (
-                incoming().likesCount == (('likesCount' in existing() && existing().likesCount is number) ? existing().likesCount : 0) - 1
-                && exists(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid))
-                && (!('reaction' in get(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)).data) || get(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)).data.reaction != 'dislike')
-                && (
-                  !existsAfter(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)) ||
-                  ('reaction' in getAfter(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)).data && getAfter(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)).data.reaction == 'dislike')
-                )
-              ) ||
-              (
-                incoming().likesCount == (('likesCount' in existing() && existing().likesCount is number) ? existing().likesCount : 0)
-                && (
-                  exists(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)) ||
-                  existsAfter(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid))
-                )
-              )
-            )
-          ) ||
-          (
-            isVerified()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount', 'updatedAt'])
-            && incoming().commentsCount is number
-            && incoming().commentsCount >= 0
-            && incoming().commentsCount <= 100000000
-            && incoming().commentsCount <= (('commentsCount' in existing() && existing().commentsCount is number) ? existing().commentsCount : 0) + 1
-            && (
-              incoming().commentsCount >= (('commentsCount' in existing() && existing().commentsCount is number) ? existing().commentsCount : 0) - 1 ||
-              (
-                (isOwner(existing().ownerUid) || isAdmin())
-                && incoming().commentsCount >= (('commentsCount' in existing() && existing().commentsCount is number) ? existing().commentsCount : 0) - 50
               )
             )
           )
@@ -869,6 +943,7 @@ service cloud.firestore {
         allow update: if isSignedIn() && isValidId(videoId) && isValidId(commentId)
           && incoming().updatedAt == request.time
           && (
+            isCommentLikeUpdate(videoId, commentId, existing(), incoming()) ||
             (
               isVerified()
               && isValidComment(incoming(), commentId, videoId)
@@ -883,20 +958,6 @@ service cloud.firestore {
                   isOwner(get(/databases/$(database)/documents/videos/$(videoId)).data.ownerUid)
                   && incoming().diff(existing()).affectedKeys().hasOnly(['hearted', 'updatedAt'])
                 )
-              )
-            ) ||
-            (
-              incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])
-              && incoming().likesCount is number
-              && incoming().likesCount >= 0
-              && incoming().likesCount <= 100000000
-              && incoming().likesCount >= (('likesCount' in existing() && existing().likesCount is number) ? existing().likesCount : 0) - 1
-              && incoming().likesCount <= (('likesCount' in existing() && existing().likesCount is number) ? existing().likesCount : 0) + 1
-              && (
-                (incoming().likesCount == (('likesCount' in existing() && existing().likesCount is number) ? existing().likesCount : 0) + 1
-                  && existsAfter(/databases/$(database)/documents/videos/$(videoId)/comments/$(commentId)/likes/$(request.auth.uid))) ||
-                (incoming().likesCount == (('likesCount' in existing() && existing().likesCount is number) ? existing().likesCount : 0) - 1
-                  && !existsAfter(/databases/$(database)/documents/videos/$(videoId)/comments/$(commentId)/likes/$(request.auth.uid)))
               )
             )
           );
@@ -957,25 +1018,21 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(streamId)
-        && isValidLiveStream(incoming(), streamId)
-        && incoming().streamId == existing().streamId
-        && incoming().ownerUid == existing().ownerUid
-        && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
+          isLiveStreamCounterUpdate(existing(), incoming()) ||
           (
-            isVerified() && isOwner(existing().ownerUid)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'thumbnailUrl', 'status', 'scheduledFor', 'channelName', 'channelAvatar', 'updatedAt'])
-          ) ||
-          (
-            incoming().diff(existing()).affectedKeys().hasOnly(['viewersCount', 'likesCount', 'updatedAt'])
-            && incoming().viewersCount >= 0
-            && incoming().viewersCount <= 100000000
-            && incoming().viewersCount >= existing().viewersCount - 5
-            && incoming().viewersCount <= existing().viewersCount + 5
-            && incoming().likesCount >= existing().likesCount
-            && incoming().likesCount <= existing().likesCount + 1
+            isValidLiveStream(incoming(), streamId)
+            && incoming().streamId == existing().streamId
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().createdAt == existing().createdAt
+            && (
+              isAdmin() ||
+              (
+                isVerified() && isOwner(existing().ownerUid)
+                && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'thumbnailUrl', 'status', 'scheduledFor', 'channelName', 'channelAvatar', 'updatedAt'])
+              )
+            )
           )
         );
       allow delete: if isVerified() && isValidId(streamId) && (isOwner(existing().ownerUid) || isAdmin());
@@ -1011,6 +1068,7 @@ service cloud.firestore {
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && (
+          isPostLikeUpdate(postId, existing(), incoming()) ||
           (
             isValidCommunityPost(incoming(), postId)
             && (
@@ -1029,20 +1087,6 @@ service cloud.firestore {
                 && (incoming().pollCounts.size() < 5 || (incoming().pollCounts[4] is number && incoming().pollCounts[4] >= existing().pollCounts[4] && incoming().pollCounts[4] <= existing().pollCounts[4] + 1))
                 && (incoming().pollCounts.size() < 6 || (incoming().pollCounts[5] is number && incoming().pollCounts[5] >= existing().pollCounts[5] && incoming().pollCounts[5] <= existing().pollCounts[5] + 1))
               )
-            )
-          ) ||
-          (
-            incoming().diff(existing()).affectedKeys().hasOnly(['likesCount'])
-            && incoming().likesCount is number
-            && incoming().likesCount >= 0
-            && incoming().likesCount <= 1000000000
-            && (
-              (incoming().likesCount == (('likesCount' in existing() && existing().likesCount is number) ? existing().likesCount : 0) + 1
-                && existsAfter(/databases/$(database)/documents/communityPosts/$(postId)/likes/$(request.auth.uid))) ||
-              (incoming().likesCount == (('likesCount' in existing() && existing().likesCount is number) ? existing().likesCount : 0) - 1
-                && !existsAfter(/databases/$(database)/documents/communityPosts/$(postId)/likes/$(request.auth.uid))) ||
-              (incoming().likesCount == (('likesCount' in existing() && existing().likesCount is number) ? existing().likesCount : 0)
-                && existsAfter(/databases/$(database)/documents/communityPosts/$(postId)/likes/$(request.auth.uid)))
             )
           )
         );

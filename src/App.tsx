@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Wrench } from 'lucide-react';
 import { AnnouncementVideoModal } from './components/AnnouncementVideoModal';
 import { AppShell } from './components/AppShell';
@@ -6,22 +6,38 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { MiniPlayer } from './components/MiniPlayer';
 import { AppProvider, useApp } from './context/AppContext';
 import { UploadProvider } from './context/UploadContext';
-import { AdminPage } from './pages/AdminPage';
-import { ChannelPage } from './pages/ChannelPage';
 import { HomePage } from './pages/HomePage';
-import { LibraryPage } from './pages/LibraryPage';
-import { LivePage } from './pages/LivePage';
-import { PlaylistsPage } from './pages/PlaylistsPage';
-import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage';
-import { SearchPage } from './pages/SearchPage';
-import { ShortsPage } from './pages/ShortsPage';
-import { StudioPage } from './pages/StudioPage';
-import { SubscriptionsPage } from './pages/SubscriptionsPage';
-import { TermsPage } from './pages/TermsPage';
-import { UploadPage } from './pages/UploadPage';
-import { WatchPage } from './pages/WatchPage';
 import { applyPageSeo } from './lib/seo';
 import type { VideoRecord } from './types/media';
+
+const AdminPage = lazy(() => import('./pages/AdminPage').then((m) => ({ default: m.AdminPage })));
+const ChannelPage = lazy(() => import('./pages/ChannelPage').then((m) => ({ default: m.ChannelPage })));
+const LibraryPage = lazy(() => import('./pages/LibraryPage').then((m) => ({ default: m.LibraryPage })));
+const LivePage = lazy(() => import('./pages/LivePage').then((m) => ({ default: m.LivePage })));
+const PlaylistsPage = lazy(() => import('./pages/PlaylistsPage').then((m) => ({ default: m.PlaylistsPage })));
+const PrivacyPolicyPage = lazy(() => import('./pages/PrivacyPolicyPage').then((m) => ({ default: m.PrivacyPolicyPage })));
+const SearchPage = lazy(() => import('./pages/SearchPage').then((m) => ({ default: m.SearchPage })));
+const ShortsPage = lazy(() => import('./pages/ShortsPage').then((m) => ({ default: m.ShortsPage })));
+const StudioPage = lazy(() => import('./pages/StudioPage').then((m) => ({ default: m.StudioPage })));
+const SubscriptionsPage = lazy(() => import('./pages/SubscriptionsPage').then((m) => ({ default: m.SubscriptionsPage })));
+const TermsPage = lazy(() => import('./pages/TermsPage').then((m) => ({ default: m.TermsPage })));
+const UploadPage = lazy(() => import('./pages/UploadPage').then((m) => ({ default: m.UploadPage })));
+const WatchPage = lazy(() => import('./pages/WatchPage').then((m) => ({ default: m.WatchPage })));
+
+function RouteFallback({ fullScreen = false }: { fullScreen?: boolean }) {
+  return (
+    <div
+      className={
+        fullScreen
+          ? 'min-h-screen w-full flex items-center justify-center bg-white dark:bg-[#0F0F0F]'
+          : 'min-h-[50vh] w-full flex items-center justify-center bg-transparent'
+      }
+      aria-busy="true"
+    >
+      <div className="w-7 h-7 rounded-full border-2 border-neutral-300 dark:border-neutral-700 border-t-rose-600 animate-spin" />
+    </div>
+  );
+}
 
 function parseLocation() {
   return {
@@ -340,7 +356,11 @@ function TwingBoxRouter() {
       />
     );
   } else if (loc.pathname.startsWith('/admin')) {
-    return <AdminPage onNavigate={navigate} />;
+    return (
+      <Suspense fallback={<RouteFallback fullScreen />}>
+        <AdminPage onNavigate={navigate} />
+      </Suspense>
+    );
   } else {
     content = <HomePage onNavigate={navigate} />;
   }
@@ -351,7 +371,7 @@ function TwingBoxRouter() {
       onNavigate={navigate}
       onSearchSubmit={handleSearchSubmit}
     >
-      {content}
+      <Suspense fallback={<RouteFallback />}>{content}</Suspense>
       <AnnouncementVideoModal currentPath={loc.pathname} onNavigate={navigate} />
       {miniPlayer && (
         <MiniPlayer

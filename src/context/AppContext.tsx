@@ -390,12 +390,20 @@ export function mapLiveStreamDoc(id: string, data: Record<string, unknown>): Liv
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [lang, setLangState] = useState<AppLanguage>(() => {
-    const saved = localStorage.getItem('cs_lang_v2');
-    return saved === 'bn' ? 'bn' : 'en';
+    try {
+      const saved = localStorage.getItem('cs_lang_v2');
+      return saved === 'bn' ? 'bn' : 'en';
+    } catch {
+      return 'en';
+    }
   });
   const [theme, setThemeState] = useState<AppTheme>(() => {
-    const saved = localStorage.getItem('cs_theme');
-    return saved === 'dark' ? 'dark' : 'light';
+    try {
+      const saved = localStorage.getItem('cs_theme');
+      return saved === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
   });
 
   const [authReady, setAuthReady] = useState(false);
@@ -594,12 +602,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const root = document.documentElement;
     if (theme === 'dark') root.classList.add('dark');
     else root.classList.remove('dark');
-    localStorage.setItem('cs_theme', theme);
+    try { localStorage.setItem('cs_theme', theme); } catch {}
   }, [theme]);
 
   useEffect(() => {
     document.documentElement.lang = lang;
-    localStorage.setItem('cs_lang_v2', lang);
+    try { localStorage.setItem('cs_lang_v2', lang); } catch {}
   }, [lang]);
 
   const setLang = useCallback(

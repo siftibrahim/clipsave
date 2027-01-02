@@ -41,7 +41,6 @@ import {
   getDocs,
   onSnapshot,
   query,
-  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -66,6 +65,7 @@ import {
   type ChannelApplicationItem,
 } from '../lib/adminApi';
 import { EMOJI_REACTIONS, getReactionEmoji, parsePostReaction } from '../lib/reactions';
+import { togglePostReactionAtomic } from '../lib/reactionsApi';
 import type { Channel, CommunityPost, NotifyMode, PostReactionType, VideoCategory, VideoRecord } from '../types/media';
 
 interface ChannelPageProps {
@@ -731,27 +731,10 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ channelUid, onNavigate
     setPosts((prev) => prev.map((p) => (p.postId === post.postId ? { ...p, likesCount: nextLikes } : p)));
 
     try {
-      const pRef = doc(db, 'communityPosts', post.postId);
-      const lRef = doc(db, 'communityPosts', post.postId, 'likes', user.uid);
-      const txRes = await runTransaction(db, async (tx) => {
-        const [pSnap, lSnap] = await Promise.all([tx.get(pRef), tx.get(lRef)]);
-        if (!pSnap.exists()) throw new Error('Post not found');
-        const curLikes = Math.max(0, Math.round(Number(pSnap.data().likesCount || 0) || 0));
-        const srvReaction = lSnap.exists() ? parsePostReaction(lSnap.data().reaction) : null;
-
-        if (srvReaction === kind) {
-          const updatedLikes = Math.max(0, curLikes - 1);
-          tx.delete(lRef);
-          tx.update(pRef, { likesCount: updatedLikes });
-          return { reaction: null as PostReactionType | null, likesCount: updatedLikes };
-        }
-        const updatedLikes = srvReaction ? curLikes : curLikes + 1;
-        tx.set(lRef, { uid: user.uid, reaction: kind, likedAt: serverTimestamp() });
-        tx.update(pRef, { likesCount: updatedLikes });
-        return { reaction: kind, likesCount: updatedLikes };
-      });
+      const txRes = await togglePostReactionAtomic(user, post.postId, kind, prevLikes);
+      const finalLikes = txRes.likesCount ?? nextLikes;
       setPostReactions((prev) => ({ ...prev, [post.postId]: txRes.reaction }));
-      setPosts((prev) => prev.map((p) => (p.postId === post.postId ? { ...p, likesCount: txRes.likesCount } : p)));
+      setPosts((prev) => prev.map((p) => (p.postId === post.postId ? { ...p, likesCount: finalLikes } : p)));
     } catch (err) {
       console.warn('Community post reaction failed:', err);
       setPostReactions((prev) => ({ ...prev, [post.postId]: prevReaction }));

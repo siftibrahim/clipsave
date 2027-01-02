@@ -27,7 +27,6 @@ import {
   onSnapshot,
   orderBy,
   query,
-  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -46,6 +45,7 @@ import {
 import { db } from '../lib/firebase';
 import { formatBytes, formatRelativeTime, formatViews } from '../lib/format';
 import { getRelatedVideos } from '../lib/recommendations';
+import { toggleCommentLikeAtomic, toggleVideoReactionAtomic } from '../lib/reactionsApi';
 import {
   deleteServerComment,
   fetchServerChannelSubStats,
@@ -411,14 +411,33 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
         // Keep views monotonic within the active watch visit so stale snapshots never revert 4 -> 3
         const safeViews = Math.max(loaded.views || 0, confirmedMinViewsRef.current);
         confirmedMinViewsRef.current = safeViews;
-        const mergedLoaded = safeViews !== loaded.views ? { ...loaded, views: safeViews } : loaded;
-        setVideo(mergedLoaded);
-        patchVideoCounts(loaded.videoId, {
-          views: safeViews,
-          likesCount: loaded.likesCount,
-          dislikesCount: loaded.dislikesCount,
-          commentsCount: loaded.commentsCount,
-        });
+        if (reactBusyRef.current) {
+          setVideo((prev) =>
+            prev
+              ? {
+                  ...loaded,
+                  views: safeViews,
+                  likesCount: prev.likesCount,
+                  dislikesCount: prev.dislikesCount,
+                }
+              : safeViews !== loaded.views
+                ? { ...loaded, views: safeViews }
+                : loaded
+          );
+          patchVideoCounts(loaded.videoId, {
+            views: safeViews,
+            commentsCount: loaded.commentsCount,
+          });
+        } else {
+          const mergedLoaded = safeViews !== loaded.views ? { ...loaded, views: safeViews } : loaded;
+          setVideo(mergedLoaded);
+          patchVideoCounts(loaded.videoId, {
+            views: safeViews,
+            likesCount: loaded.likesCount,
+            dislikesCount: loaded.dislikesCount,
+            commentsCount: loaded.commentsCount,
+          });
+        }
         setLoading(false);
 
         if (metaFetched) return;
@@ -734,73 +753,20 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
     setVideo((prev) => (prev ? { ...prev, likesCount: nextLikes, dislikesCount: nextDislikes } : prev));
     patchVideoCounts(video.videoId, { likesCount: nextLikes, dislikesCount: nextDislikes });
 
-    const runReactionTx = async () => {
-      const rRef = doc(db, 'videos', video.videoId, 'likes', user.uid);
-      const vRef = doc(db, 'videos', video.videoId);
-      return runTransaction(db, async (tx) => {
-        const [vSnap, rSnap] = await Promise.all([tx.get(vRef), tx.get(rRef)]);
-        if (!vSnap.exists()) throw new Error('Video not found');
-        const vData = vSnap.data() as Record<string, unknown>;
-        const curLikes = Math.max(0, Math.round(Number(vData.likesCount || 0) || 0));
-        const curDislikes = Math.max(0, Math.round(Number(vData.dislikesCount || 0) || 0));
-        const prevSrv: VideoReactionType | null = rSnap.exists()
-          ? parseVideoReaction(rSnap.data().reaction)
-          : null;
-        const prevSrvPos = isPositiveReaction(prevSrv);
-
-        if (prevSrv === kind) {
-          const likesNext = prevSrvPos ? Math.max(0, curLikes - 1) : curLikes;
-          const dislikesNext = prevSrv === 'dislike' ? Math.max(0, curDislikes - 1) : curDislikes;
-          tx.delete(rRef);
-          tx.update(vRef, {
-            likesCount: likesNext,
-            dislikesCount: dislikesNext,
-            updatedAt: serverTimestamp(),
-          });
-          return { reaction: null as VideoReactionType | null, likesCount: likesNext, dislikesCount: dislikesNext, addedLike: false };
-        }
-
-        const kindPos = isPositiveReaction(kind);
-        let likesNext = curLikes;
-        let dislikesNext = curDislikes;
-        if (prevSrvPos && !kindPos) likesNext = Math.max(0, likesNext - 1);
-        else if (!prevSrvPos && kindPos) likesNext += 1;
-        if (prevSrv === 'dislike' && kind !== 'dislike') dislikesNext = Math.max(0, dislikesNext - 1);
-        else if (prevSrv !== 'dislike' && kind === 'dislike') dislikesNext += 1;
-
-        tx.set(rRef, { uid: user.uid, reaction: kind, likedAt: serverTimestamp() });
-        tx.update(vRef, {
-          likesCount: likesNext,
-          dislikesCount: dislikesNext,
-          updatedAt: serverTimestamp(),
-        });
-        return { reaction: kind, likesCount: likesNext, dislikesCount: dislikesNext, addedLike: !prevSrvPos && kindPos };
-      });
-    };
-
     try {
-      let txResult: { reaction: VideoReactionType | null; likesCount: number; dislikesCount: number; addedLike: boolean };
-      try {
-        txResult = await runReactionTx();
-      } catch (firstErr) {
-        const firstCode =
-          typeof firstErr === 'object' && firstErr && 'code' in firstErr
-            ? String((firstErr as { code?: unknown }).code || '')
-            : '';
-        if (firstCode === 'permission-denied') {
-          await user.getIdToken(true).catch(() => {});
-          txResult = await runReactionTx();
-        } else {
-          throw firstErr;
-        }
-      }
+      const txResult = await toggleVideoReactionAtomic(user, video.videoId, kind, {
+        likesCount: prevLikes,
+        dislikesCount: prevDislikes,
+      });
+      const finalLikes = txResult.likesCount ?? nextLikes;
+      const finalDislikes = txResult.dislikesCount ?? nextDislikes;
 
       setReaction(txResult.reaction);
       setLocalVideoReaction(video.videoId, txResult.reaction);
       setVideo((prev) =>
-        prev ? { ...prev, likesCount: txResult.likesCount, dislikesCount: txResult.dislikesCount } : prev
+        prev ? { ...prev, likesCount: finalLikes, dislikesCount: finalDislikes } : prev
       );
-      patchVideoCounts(video.videoId, { likesCount: txResult.likesCount, dislikesCount: txResult.dislikesCount });
+      patchVideoCounts(video.videoId, { likesCount: finalLikes, dislikesCount: finalDislikes });
 
       if (txResult.addedLike) {
         void pushNotification(video.ownerUid, {
@@ -940,24 +906,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({ videoId, onNavigate }) => 
       return;
     }
     try {
-      const cRef = doc(db, 'videos', videoId, 'comments', comment.commentId);
-      const lRef = doc(db, 'videos', videoId, 'comments', comment.commentId, 'likes', user.uid);
-      const txRes = await runTransaction(db, async (tx) => {
-        const [cSnap, lSnap] = await Promise.all([tx.get(cRef), tx.get(lRef)]);
-        if (!cSnap.exists()) throw new Error('Comment not found');
-        const curLikes = Number(cSnap.data().likesCount || 0);
-        if (lSnap.exists()) {
-          const next = Math.max(0, curLikes - 1);
-          tx.delete(lRef);
-          tx.update(cRef, { likesCount: next, updatedAt: serverTimestamp() });
-          return { likesCount: next };
-        }
-        const next = curLikes + 1;
-        tx.set(lRef, { uid: user.uid, likedAt: serverTimestamp() });
-        tx.update(cRef, { likesCount: next, updatedAt: serverTimestamp() });
-        return { likesCount: next };
-      });
-      const nextLikes = txRes.likesCount;
+      const txRes = await toggleCommentLikeAtomic(user, videoId, comment.commentId, comment.likesCount);
+      const nextLikes = txRes.likesCount ?? Math.max(0, (comment.likesCount || 0) + txRes.deltaLikes);
       fsCommentsRef.current = fsCommentsRef.current.map((c) =>
         c.commentId === comment.commentId ? { ...c, likesCount: nextLikes } : c
       );

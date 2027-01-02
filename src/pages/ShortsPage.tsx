@@ -31,7 +31,6 @@ import {
   onSnapshot,
   orderBy,
   query,
-  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -55,6 +54,7 @@ import {
   isPositiveReaction,
   parseVideoReaction,
 } from '../lib/reactions';
+import { toggleVideoReactionAtomic } from '../lib/reactionsApi';
 import { getVideoYouTubeId, getYouTubeEmbedUrl, isYouTubeEmbedVideo } from '../lib/youtube';
 import type { VideoComment, VideoReactionType, VideoRecord } from '../types/media';
 
@@ -491,63 +491,19 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({ onNavigate, initialId })
       setLikeDeltaMap((p) => ({ ...p, [video.videoId]: (p[video.videoId] || 0) + optimisticDelta }));
     }
 
-    const runShortTx = async () => {
-      const rRef = doc(db, 'videos', video.videoId, 'likes', user.uid);
-      const vRef = doc(db, 'videos', video.videoId);
-      return runTransaction(db, async (tx) => {
-        const [vSnap, rSnap] = await Promise.all([tx.get(vRef), tx.get(rRef)]);
-        if (!vSnap.exists()) throw new Error('Video not found');
-        const vData = vSnap.data() as Record<string, unknown>;
-        const curLikes = Math.max(0, Math.round(Number(vData.likesCount || 0) || 0));
-        const curDislikes = Math.max(0, Math.round(Number(vData.dislikesCount || 0) || 0));
-        const prevSrv: VideoReactionType | null = rSnap.exists()
-          ? parseVideoReaction(rSnap.data().reaction)
-          : null;
-        const prevSrvPos = isPositiveReaction(prevSrv);
-
-        if (prevSrv === kind) {
-          const likesNext = prevSrvPos ? Math.max(0, curLikes - 1) : curLikes;
-          const dislikesNext = prevSrv === 'dislike' ? Math.max(0, curDislikes - 1) : curDislikes;
-          tx.delete(rRef);
-          tx.update(vRef, { likesCount: likesNext, dislikesCount: dislikesNext, updatedAt: serverTimestamp() });
-          return { reaction: null as VideoReactionType | null, likesCount: likesNext, dislikesCount: dislikesNext };
-        }
-
-        const kindPos = isPositiveReaction(kind);
-        let likesNext = curLikes;
-        let dislikesNext = curDislikes;
-        if (prevSrvPos && !kindPos) likesNext = Math.max(0, likesNext - 1);
-        else if (!prevSrvPos && kindPos) likesNext += 1;
-        if (prevSrv === 'dislike' && kind !== 'dislike') dislikesNext = Math.max(0, dislikesNext - 1);
-        else if (prevSrv !== 'dislike' && kind === 'dislike') dislikesNext += 1;
-
-        tx.set(rRef, { uid: user.uid, reaction: kind, likedAt: serverTimestamp() });
-        tx.update(vRef, { likesCount: likesNext, dislikesCount: dislikesNext, updatedAt: serverTimestamp() });
-        return { reaction: kind, likesCount: likesNext, dislikesCount: dislikesNext };
-      });
-    };
-
     try {
-      let txRes: { reaction: VideoReactionType | null; likesCount: number; dislikesCount: number };
-      try {
-        txRes = await runShortTx();
-      } catch (firstErr) {
-        const firstCode =
-          typeof firstErr === 'object' && firstErr && 'code' in firstErr
-            ? String((firstErr as { code?: unknown }).code || '')
-            : '';
-        if (firstCode === 'permission-denied') {
-          await user.getIdToken(true).catch(() => {});
-          txRes = await runShortTx();
-        } else {
-          throw firstErr;
-        }
-      }
+      const txRes = await toggleVideoReactionAtomic(user, video.videoId, kind, {
+        likesCount: video.likesCount || 0,
+        dislikesCount: video.dislikesCount || 0,
+      });
 
       setReactionMap((p) => ({ ...p, [video.videoId]: txRes.reaction }));
       setLocalVideoReaction(video.videoId, txRes.reaction);
       setLikeDeltaMap((p) => ({ ...p, [video.videoId]: 0 }));
-      patchVideoCounts(video.videoId, { likesCount: txRes.likesCount, dislikesCount: txRes.dislikesCount });
+      patchVideoCounts(video.videoId, {
+        likesCount: txRes.likesCount ?? Math.max(0, (video.likesCount || 0) + txRes.deltaLikes),
+        dislikesCount: txRes.dislikesCount ?? Math.max(0, (video.dislikesCount || 0) + txRes.deltaDislikes),
+      });
     } catch (err) {
       const code = typeof err === 'object' && err && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
       console.warn('Shorts reaction update failed:', code || err);

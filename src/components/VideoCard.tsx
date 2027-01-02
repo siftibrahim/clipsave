@@ -12,10 +12,10 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { useApp } from '../context/AppContext';
 import { getCategoryLabel } from '../lib/categories';
-import { db } from '../lib/firebase';
+import { isPositiveReaction } from '../lib/reactions';
+import { toggleVideoReactionAtomic } from '../lib/reactionsApi';
 import {
   formatChannelDisplayLabel,
   formatDuration,
@@ -94,7 +94,8 @@ export const VideoCard: React.FC<VideoCardProps> = ({
     }
   }, [ensureVideoReactionLoaded, user, video.videoId]);
 
-  const liked = getVideoReaction(video.videoId) === 'like';
+  const currentReaction = getVideoReaction(video.videoId);
+  const liked = isPositiveReaction(currentReaction);
   const saved = isSaved(video.videoId);
   const effectiveDuration = video.durationSec > 0 ? video.durationSec : detectedDuration;
   const durationText = effectiveDuration > 0 ? formatDuration(effectiveDuration) : '';
@@ -197,64 +198,29 @@ export const VideoCard: React.FC<VideoCardProps> = ({
       return;
     }
     if (likeBusy) return;
-    const prevLiked = liked;
+    const prevReaction = getVideoReaction(video.videoId);
+    const prevLiked = isPositiveReaction(prevReaction);
+    const targetKind = prevLiked && prevReaction ? prevReaction : 'like';
     const nextLiked = !prevLiked;
     const nextCount = Math.max(0, video.likesCount + (nextLiked ? 1 : -1));
     // Instant 0ms optimistic feedback persisted across routes
     setLocalVideoReaction(video.videoId, nextLiked ? 'like' : null);
     patchVideoCounts(video.videoId, { likesCount: nextCount });
     setLikeBusy(true);
-    const runCardLikeTx = async () => {
-      const rRef = doc(db, 'videos', video.videoId, 'likes', user.uid);
-      const vRef = doc(db, 'videos', video.videoId);
-      return runTransaction(db, async (tx) => {
-        const [vSnap, rSnap] = await Promise.all([tx.get(vRef), tx.get(rRef)]);
-        if (!vSnap.exists()) throw new Error('Video not found');
-        const vData = vSnap.data() as Record<string, unknown>;
-        const curLikes = Math.max(0, Math.round(Number(vData.likesCount || 0) || 0));
-        const curDislikes = Math.max(0, Math.round(Number(vData.dislikesCount || 0) || 0));
-        const prevSrv = rSnap.exists()
-          ? (rSnap.data().reaction === 'dislike' ? 'dislike' : 'like')
-          : null;
-
-        if (prevSrv === 'like') {
-          const likesNext = Math.max(0, curLikes - 1);
-          tx.delete(rRef);
-          tx.update(vRef, { likesCount: likesNext, updatedAt: serverTimestamp() });
-          return { liked: false, likesCount: likesNext, dislikesCount: curDislikes };
-        }
-
-        const likesNext = curLikes + 1;
-        const dislikesNext = prevSrv === 'dislike' ? Math.max(0, curDislikes - 1) : curDislikes;
-        tx.set(rRef, { uid: user.uid, reaction: 'like', likedAt: serverTimestamp() });
-        const patch: Record<string, unknown> = { likesCount: likesNext, updatedAt: serverTimestamp() };
-        if (prevSrv === 'dislike') patch.dislikesCount = dislikesNext;
-        tx.update(vRef, patch);
-        return { liked: true, likesCount: likesNext, dislikesCount: dislikesNext };
-      });
-    };
 
     try {
-      let res: { liked: boolean; likesCount: number; dislikesCount: number };
-      try {
-        res = await runCardLikeTx();
-      } catch (firstErr) {
-        const firstCode =
-          typeof firstErr === 'object' && firstErr && 'code' in firstErr
-            ? String((firstErr as { code?: unknown }).code || '')
-            : '';
-        if (firstCode === 'permission-denied') {
-          await user.getIdToken(true).catch(() => {});
-          res = await runCardLikeTx();
-        } else {
-          throw firstErr;
-        }
-      }
-      setLocalVideoReaction(video.videoId, res.liked ? 'like' : null);
-      patchVideoCounts(video.videoId, { likesCount: res.likesCount, dislikesCount: res.dislikesCount });
+      const res = await toggleVideoReactionAtomic(user, video.videoId, targetKind, {
+        likesCount: video.likesCount || 0,
+        dislikesCount: video.dislikesCount || 0,
+      });
+      setLocalVideoReaction(video.videoId, res.reaction);
+      patchVideoCounts(video.videoId, {
+        likesCount: res.likesCount ?? Math.max(0, (video.likesCount || 0) + res.deltaLikes),
+        dislikesCount: res.dislikesCount ?? Math.max(0, (video.dislikesCount || 0) + res.deltaDislikes),
+      });
     } catch (err) {
       console.warn('VideoCard like update failed:', err);
-      setLocalVideoReaction(video.videoId, prevLiked ? 'like' : null);
+      setLocalVideoReaction(video.videoId, prevReaction ?? null);
       patchVideoCounts(video.videoId, { likesCount: video.likesCount });
       notify(lang === 'bn' ? 'লাইক আপডেট করা যায়নি।' : 'Could not update like.', 'error');
     } finally {

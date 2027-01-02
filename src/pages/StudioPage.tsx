@@ -6,7 +6,7 @@ import {
   ImagePlus,
   LayoutDashboard,
   Loader2,
-  Save,
+  Pencil,
   Trash2,
   TrendingUp,
   X,
@@ -34,8 +34,10 @@ import {
 import { StudioUploadsPanel } from '../components/BackgroundUploadBanner';
 import { StudioPromotionsTab } from '../components/StudioPromotionsTab';
 import { StudioAnalyticsTab } from '../components/studio/StudioAnalyticsTab';
+import { VideoEditModal } from '../components/VideoEditModal';
 import { useUploadManager } from '../context/UploadContext';
-import type { PayoutRequest, VideoRecord, VideoVisibility } from '../types/media';
+import { compressImageForUpload } from '../lib/imageCompress';
+import type { PayoutRequest, VideoRecord } from '../types/media';
 
 interface StudioPageProps {
   onNavigate: (to: string) => void;
@@ -59,11 +61,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
   const [tab, setTab] = useState<StudioTab>(getInitialStudioTab);
   const [myVideos, setMyVideos] = useState<VideoRecord[]>([]);
   const [payouts, setPayouts] = useState<PayoutRequest[]>([]);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editTitle, setEditTitle] = useState('');
-  const [editVis, setEditVis] = useState<VideoVisibility>('public');
+  const [editingVideo, setEditingVideo] = useState<VideoRecord | null>(null);
   const [uploadingThumbId, setUploadingThumbId] = useState<string | null>(null);
-  const [pendingThumbVideo, setPendingThumbVideo] = useState<VideoRecord | null>(null);
+  const pendingThumbVideoRef = useRef<VideoRecord | null>(null);
   const [confirmDeleteVideo, setConfirmDeleteVideo] = useState<VideoRecord | null>(null);
   const [deletingVideo, setDeletingVideo] = useState(false);
   const thumbFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -73,6 +73,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
   const [accountNote, setAccountNote] = useState('');
   const [submittingPayout, setSubmittingPayout] = useState(false);
   const [monoStatus, setMonoStatus] = useState<ChannelMonetizationStatus | null>(null);
+
+  const openQuickThumbPicker = (video: VideoRecord) => {
+    pendingThumbVideoRef.current = video;
+    thumbFileInputRef.current?.click();
+  };
 
   const handleReplaceThumbnail = async (video: VideoRecord, file: File) => {
     if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
@@ -84,17 +89,32 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
       return;
     }
     setUploadingThumbId(video.videoId);
+    let uploaded: { fileId: string; url: string } | null = null;
     try {
       const oldThumbId = video.thumbnailFileId;
-      const uploaded = await uploadMediaFile(file, 'thumbnail', file.name);
-      await updateVideoMetadata(video.videoId, {
-        thumbnailFileId: uploaded.fileId,
-        thumbnailUrl: uploaded.url,
-      });
+      let fileToUpload: Blob = file;
+      try {
+        fileToUpload = await compressImageForUpload(file, {
+          maxWidth: 1280,
+          maxHeight: 1280,
+          quality: 0.86,
+        });
+      } catch {
+        fileToUpload = file;
+      }
+      uploaded = await uploadMediaFile(fileToUpload, 'thumbnail', file.name || 'thumbnail.jpg');
+      await updateVideoMetadata(
+        video.videoId,
+        {
+          thumbnailFileId: uploaded.fileId,
+          thumbnailUrl: uploaded.url,
+        },
+        video
+      );
       setMyVideos((prev) =>
         prev.map((x) =>
           x.videoId === video.videoId
-            ? { ...x, thumbnailFileId: uploaded.fileId, thumbnailUrl: uploaded.url }
+            ? { ...x, thumbnailFileId: uploaded!.fileId, thumbnailUrl: uploaded!.url }
             : x
         )
       );
@@ -102,10 +122,13 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
         void deleteStoredFile('thumbnail', oldThumbId).catch(() => {});
       }
     } catch (err) {
+      if (uploaded?.fileId && uploaded.fileId !== video.thumbnailFileId) {
+        void deleteStoredFile('thumbnail', uploaded.fileId).catch(() => {});
+      }
       notify(err instanceof Error ? err.message : 'Thumbnail upload failed.', 'error');
     } finally {
       setUploadingThumbId(null);
-      setPendingThumbVideo(null);
+      pendingThumbVideoRef.current = null;
     }
   };
 
@@ -357,7 +380,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
       )}
 
       {tab === 'content' && (
-        <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 overflow-x-auto bg-white dark:bg-[#141414]">
+        <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] overflow-hidden">
           <input
             ref={thumbFileInputRef}
             type="file"
@@ -366,120 +389,213 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
             onChange={(e) => {
               const f = e.target.files?.[0];
               e.target.value = '';
-              if (f && pendingThumbVideo) {
-                void handleReplaceThumbnail(pendingThumbVideo, f);
+              const target = pendingThumbVideoRef.current;
+              if (f && target) {
+                void handleReplaceThumbnail(target, f);
               }
             }}
           />
-          <table className="w-full text-sm text-left min-w-[700px]">
-            <thead className="border-b border-neutral-200 dark:border-neutral-800 text-xs text-neutral-500 uppercase">
-              <tr>
-                <th className="p-3.5">Thumbnail</th>
-                <th className="p-3.5">Video</th>
-                <th className="p-3.5">Visibility</th>
-                <th className="p-3.5">Views</th>
-                <th className="p-3.5">Uploaded</th>
-                <th className="p-3.5 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
-              {myVideos.map((v) => {
-                const isThumbBusy = uploadingThumbId === v.videoId;
-                return (
-                <tr key={v.videoId}>
-                  <td className="p-3.5">
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={isThumbBusy}
-                        onClick={() => {
-                          setPendingThumbVideo(v);
-                          thumbFileInputRef.current?.click();
-                        }}
-                        title={lang === 'bn' ? 'থাম্বনেইল পরিবর্তন করুন' : 'Change thumbnail'}
-                        className="relative w-24 aspect-video rounded-lg overflow-hidden bg-neutral-200 dark:bg-neutral-800 shrink-0 cursor-pointer group disabled:opacity-60"
-                      >
-                        {v.thumbnailUrl ? (
-                          <img src={v.thumbnailUrl} alt={v.title} className="w-full h-full object-cover" />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center text-neutral-400">
-                            <Film className="w-5 h-5" />
-                          </div>
-                        )}
-                        <span className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
-                          {isThumbBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImagePlus className="w-4 h-4" />}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isThumbBusy}
-                        onClick={() => {
-                          setPendingThumbVideo(v);
-                          thumbFileInputRef.current?.click();
-                        }}
-                        className="inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-[11px] font-semibold whitespace-nowrap cursor-pointer disabled:opacity-60"
-                      >
-                        {isThumbBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <ImagePlus className="w-3 h-3 text-rose-600" />}
-                        <span>{v.thumbnailUrl ? 'Change' : 'Upload'}</span>
-                      </button>
+
+          {myVideos.length === 0 ? (
+            <div className="p-10 text-center space-y-3">
+              <Film className="w-10 h-10 text-neutral-400 mx-auto" />
+              <p className="text-sm text-neutral-500">
+                {lang === 'bn' ? 'এখনো কোনো ভিডিও আপলোড করা হয়নি।' : 'No videos uploaded yet.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigate('/upload')}
+                className="h-9 px-5 rounded-full bg-rose-600 text-white text-xs font-semibold cursor-pointer"
+              >
+                {tr('upload')}
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Mobile card layout so Edit / Thumbnail / Delete are always reachable */}
+              <div className="md:hidden divide-y divide-neutral-100 dark:divide-neutral-800">
+                {myVideos.map((v) => {
+                  const isThumbBusy = uploadingThumbId === v.videoId;
+                  return (
+                    <div key={v.videoId} className="p-3.5 space-y-3">
+                      <div className="flex gap-3">
+                        <button
+                          type="button"
+                          disabled={isThumbBusy}
+                          onClick={() => openQuickThumbPicker(v)}
+                          title={lang === 'bn' ? 'থাম্বনেইল পরিবর্তন করুন' : 'Change thumbnail'}
+                          className="relative w-28 aspect-video rounded-lg overflow-hidden bg-neutral-200 dark:bg-neutral-800 shrink-0 cursor-pointer disabled:opacity-60"
+                        >
+                          {v.thumbnailUrl ? (
+                            <img src={v.thumbnailUrl} alt={v.title} className="w-full h-full object-cover" />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-neutral-400">
+                              <Film className="w-5 h-5" />
+                            </div>
+                          )}
+                          {isThumbBusy && (
+                            <span className="absolute inset-0 bg-black/55 flex items-center justify-center text-white">
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            </span>
+                          )}
+                        </button>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onNavigate(
+                                v.isShort
+                                  ? `/shorts?id=${encodeURIComponent(v.videoId)}`
+                                  : `/watch/${encodeURIComponent(v.videoId)}`
+                              )
+                            }
+                            className="text-left font-semibold text-sm line-clamp-2 leading-snug hover:text-rose-600 cursor-pointer"
+                          >
+                            {v.title}
+                          </button>
+                          <p className="text-[11px] text-neutral-500 flex items-center gap-1.5 flex-wrap">
+                            <span className="capitalize font-semibold">{v.visibility}</span>
+                            <span>·</span>
+                            <span>{v.views} {lang === 'bn' ? 'ভিউ' : 'views'}</span>
+                            <span>·</span>
+                            <span>{formatRelativeTime(v.createdAtMs, lang)}</span>
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingVideo(v)}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-xl bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 text-xs font-semibold cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span>{lang === 'bn' ? 'এডিট করুন' : 'Edit'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isThumbBusy}
+                          onClick={() => openQuickThumbPicker(v)}
+                          className="inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-xl border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                        >
+                          {isThumbBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <ImagePlus className="w-3.5 h-3.5 text-rose-600" />
+                          )}
+                          <span>{lang === 'bn' ? 'থাম্বনেইল' : 'Thumb'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteVideo(v)}
+                          title={tr('delete')}
+                          className="h-9 w-9 rounded-xl bg-rose-50 dark:bg-rose-950/30 text-rose-600 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
-                  </td>
-                  <td className="p-3.5 max-w-xs">
-                    {editingId === v.videoId ? (
-                      <input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} className="w-full h-9 px-2.5 rounded-lg bg-neutral-100 dark:bg-neutral-900 text-sm" />
-                    ) : (
-                      <p className="font-medium truncate">{v.title}</p>
-                    )}
-                  </td>
-                  <td className="p-3.5">
-                    {editingId === v.videoId ? (
-                      <select value={editVis} onChange={(e) => setEditVis(e.target.value as VideoVisibility)} className="h-9 px-2 rounded-lg bg-neutral-100 dark:bg-neutral-900 text-xs">
-                        <option value="public">Public</option>
-                        <option value="unlisted">Unlisted</option>
-                        <option value="private">Private</option>
-                      </select>
-                    ) : (
-                      <span className="capitalize text-xs font-semibold">{v.visibility}</span>
-                    )}
-                  </td>
-                  <td className="p-3.5 font-mono text-xs">{v.views}</td>
-                  <td className="p-3.5 text-xs text-neutral-500">{formatRelativeTime(v.createdAtMs, lang)}</td>
-                  <td className="p-3.5 text-right space-x-2 whitespace-nowrap">
-                    {editingId === v.videoId ? (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await updateVideoMetadata(v.videoId, { title: editTitle, visibility: editVis });
-                          setMyVideos((prev) => prev.map((x) => (x.videoId === v.videoId ? { ...x, title: editTitle, visibility: editVis } : x)));
-                          setEditingId(null);
-                        }}
-                        className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-rose-600 text-white text-xs font-semibold cursor-pointer"
-                      >
-                        <Save className="w-3.5 h-3.5" /> Save
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => { setEditingId(v.videoId); setEditTitle(v.title); setEditVis(v.visibility); }}
-                        className="h-8 px-3 rounded-lg bg-neutral-100 dark:bg-neutral-800 text-xs font-semibold cursor-pointer"
-                      >
-                        {tr('edit')}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteVideo(v)}
-                      title={tr('delete')}
-                      className="h-8 px-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 text-rose-600 inline-flex items-center cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </td>
-                </tr>
-              );
-              })}
-            </tbody>
-          </table>
+                  );
+                })}
+              </div>
+
+              {/* Desktop table layout */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-sm text-left min-w-[720px]">
+                  <thead className="border-b border-neutral-200 dark:border-neutral-800 text-xs text-neutral-500 uppercase">
+                    <tr>
+                      <th className="p-3.5">{lang === 'bn' ? 'থাম্বনেইল' : 'Thumbnail'}</th>
+                      <th className="p-3.5">{lang === 'bn' ? 'ভিডিও' : 'Video'}</th>
+                      <th className="p-3.5">{lang === 'bn' ? 'দৃশ্যমানতা' : 'Visibility'}</th>
+                      <th className="p-3.5">{lang === 'bn' ? 'ভিউ' : 'Views'}</th>
+                      <th className="p-3.5">{lang === 'bn' ? 'আপলোড' : 'Uploaded'}</th>
+                      <th className="p-3.5 text-right">{lang === 'bn' ? 'অ্যাকশন' : 'Actions'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                    {myVideos.map((v) => {
+                      const isThumbBusy = uploadingThumbId === v.videoId;
+                      return (
+                        <tr key={v.videoId}>
+                          <td className="p-3.5">
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={isThumbBusy}
+                                onClick={() => openQuickThumbPicker(v)}
+                                title={lang === 'bn' ? 'থাম্বনেইল পরিবর্তন করুন' : 'Change thumbnail'}
+                                className="relative w-24 aspect-video rounded-lg overflow-hidden bg-neutral-200 dark:bg-neutral-800 shrink-0 cursor-pointer group disabled:opacity-60"
+                              >
+                                {v.thumbnailUrl ? (
+                                  <img src={v.thumbnailUrl} alt={v.title} className="w-full h-full object-cover" />
+                                ) : (
+                                  <div className="w-full h-full flex items-center justify-center text-neutral-400">
+                                    <Film className="w-5 h-5" />
+                                  </div>
+                                )}
+                                <span className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+                                  {isThumbBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImagePlus className="w-4 h-4" />}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isThumbBusy}
+                                onClick={() => openQuickThumbPicker(v)}
+                                className="inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-[11px] font-semibold whitespace-nowrap cursor-pointer disabled:opacity-60"
+                              >
+                                {isThumbBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <ImagePlus className="w-3 h-3 text-rose-600" />}
+                                <span>{v.thumbnailUrl ? (lang === 'bn' ? 'বদলান' : 'Change') : (lang === 'bn' ? 'আপলোড' : 'Upload')}</span>
+                              </button>
+                            </div>
+                          </td>
+                          <td className="p-3.5 max-w-xs">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onNavigate(
+                                  v.isShort
+                                    ? `/shorts?id=${encodeURIComponent(v.videoId)}`
+                                    : `/watch/${encodeURIComponent(v.videoId)}`
+                                )
+                              }
+                              className="text-left block max-w-full cursor-pointer group"
+                            >
+                              <p className="font-semibold truncate group-hover:text-rose-600">{v.title}</p>
+                              {v.description && (
+                                <p className="text-xs text-neutral-500 truncate mt-0.5">{v.description}</p>
+                              )}
+                            </button>
+                          </td>
+                          <td className="p-3.5">
+                            <span className="capitalize text-xs font-semibold">{v.visibility}</span>
+                          </td>
+                          <td className="p-3.5 font-mono text-xs">{v.views}</td>
+                          <td className="p-3.5 text-xs text-neutral-500 whitespace-nowrap">{formatRelativeTime(v.createdAtMs, lang)}</td>
+                          <td className="p-3.5 text-right space-x-2 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => setEditingVideo(v)}
+                              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-xs font-semibold cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>{tr('edit')}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteVideo(v)}
+                              title={tr('delete')}
+                              className="h-8 px-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 text-rose-600 inline-flex items-center cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -682,6 +798,17 @@ export const StudioPage: React.FC<StudioPageProps> = ({ onNavigate }) => {
             </div>
           </div>
         </div>
+      )}
+      {editingVideo && (
+        <VideoEditModal
+          video={editingVideo}
+          onClose={() => setEditingVideo(null)}
+          onSaved={(updated) => {
+            setMyVideos((prev) =>
+              prev.map((x) => (x.videoId === updated.videoId ? updated : x))
+            );
+          }}
+        />
       )}
     </div>
   );

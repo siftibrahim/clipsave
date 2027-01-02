@@ -158,7 +158,25 @@ interface AppContextValue {
   deleteVideoRecord: (video: VideoRecord) => Promise<void>;
   updateVideoMetadata: (
     videoId: string,
-    patch: Partial<Pick<VideoRecord, 'title' | 'description' | 'category' | 'tags' | 'visibility' | 'allowDownload' | 'isShort' | 'scheduledAt' | 'pinnedCommentId' | 'thumbnailUrl' | 'thumbnailFileId'>>
+    patch: Partial<
+      Pick<
+        VideoRecord,
+        | 'title'
+        | 'description'
+        | 'category'
+        | 'tags'
+        | 'visibility'
+        | 'allowDownload'
+        | 'isShort'
+        | 'scheduledAt'
+        | 'pinnedCommentId'
+        | 'thumbnailUrl'
+        | 'thumbnailFileId'
+        | 'location'
+        | 'madeForKids'
+      >
+    >,
+    fallbackVideo?: VideoRecord
   ) => Promise<void>;
 
   savedVideos: SavedVideoItem[];
@@ -2603,33 +2621,142 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateVideoMetadata = useCallback(
     async (
       videoId: string,
-      patch: Partial<Pick<VideoRecord, 'title' | 'description' | 'category' | 'tags' | 'visibility' | 'allowDownload' | 'isShort' | 'scheduledAt' | 'pinnedCommentId' | 'thumbnailUrl' | 'thumbnailFileId'>>
+      patch: Partial<
+        Pick<
+          VideoRecord,
+          | 'title'
+          | 'description'
+          | 'category'
+          | 'tags'
+          | 'visibility'
+          | 'allowDownload'
+          | 'isShort'
+          | 'scheduledAt'
+          | 'pinnedCommentId'
+          | 'thumbnailUrl'
+          | 'thumbnailFileId'
+          | 'location'
+          | 'madeForKids'
+        >
+      >,
+      fallbackVideo?: VideoRecord
     ) => {
-      if (!user) return;
-      const cur = videos.find((v) => v.videoId === videoId);
-      if (cur && cur.ownerUid !== user.uid && !isAdmin) {
-        notify('Only the video owner or an admin can edit this video.', 'error');
-        return;
+      if (!user) {
+        throw new Error(lang === 'bn' ? 'এডিট করার আগে সাইন ইন করুন।' : 'Please sign in to edit videos.');
       }
-      await updateDoc(doc(db, 'videos', videoId), {
-        ...patch,
-        updatedAt: serverTimestamp(),
-      });
+      if (!user.emailVerified && !isAdmin) {
+        const msg =
+          lang === 'bn'
+            ? 'ভিডিও এডিট করার আগে আপনার ইমেইল ভেরিফাই করুন।'
+            : 'Please verify your email before editing videos.';
+        notify(msg, 'info');
+        throw new Error(msg);
+      }
+      const cur = videos.find((v) => v.videoId === videoId) || fallbackVideo;
+      if (cur && cur.ownerUid !== user.uid && !isAdmin) {
+        const msg =
+          lang === 'bn'
+            ? 'শুধুমাত্র ভিডিওর মালিক বা এডমিন এটি এডিট করতে পারবেন।'
+            : 'Only the video owner or an admin can edit this video.';
+        notify(msg, 'error');
+        throw new Error(msg);
+      }
+
+      const cleanPatch: Record<string, unknown> = {};
+      if (patch.title !== undefined) {
+        const cleanTitle = String(patch.title || '').trim().slice(0, 140);
+        if (!cleanTitle) {
+          throw new Error(lang === 'bn' ? 'ভিডিওর টাইটেল খালি রাখা যাবে না।' : 'Video title cannot be empty.');
+        }
+        cleanPatch.title = cleanTitle;
+      }
+      if (patch.description !== undefined) {
+        cleanPatch.description = String(patch.description || '').slice(0, 3000);
+      }
+      if (patch.category !== undefined) {
+        cleanPatch.category = patch.category;
+      }
+      if (patch.tags !== undefined) {
+        cleanPatch.tags = (Array.isArray(patch.tags) ? patch.tags : [])
+          .map((t) => String(t || '').trim().slice(0, 30))
+          .filter(Boolean)
+          .slice(0, 10);
+      }
+      if (patch.visibility !== undefined) {
+        cleanPatch.visibility = patch.visibility;
+      }
+      if (patch.allowDownload !== undefined) {
+        cleanPatch.allowDownload = Boolean(patch.allowDownload);
+      }
+      if (patch.isShort !== undefined) {
+        cleanPatch.isShort = Boolean(patch.isShort);
+      }
+      if (patch.scheduledAt !== undefined) {
+        cleanPatch.scheduledAt = String(patch.scheduledAt || '').slice(0, 40);
+      }
+      if (patch.pinnedCommentId !== undefined) {
+        cleanPatch.pinnedCommentId = String(patch.pinnedCommentId || '').slice(0, 128);
+      }
+      if (patch.thumbnailUrl !== undefined) {
+        cleanPatch.thumbnailUrl = String(patch.thumbnailUrl || '').slice(0, 500);
+      }
+      if (patch.thumbnailFileId !== undefined) {
+        cleanPatch.thumbnailFileId = String(patch.thumbnailFileId || '').slice(0, 64);
+      }
+      if (patch.location !== undefined) {
+        cleanPatch.location = String(patch.location || '').trim().slice(0, 100);
+      }
+      if (patch.madeForKids !== undefined) {
+        cleanPatch.madeForKids = Boolean(patch.madeForKids);
+      }
+
+      const ref = doc(db, 'videos', videoId);
+      try {
+        await updateDoc(ref, {
+          ...cleanPatch,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (firstErr) {
+        const code =
+          typeof firstErr === 'object' && firstErr && 'code' in firstErr
+            ? String((firstErr as { code?: unknown }).code || '')
+            : '';
+        if (code === 'permission-denied') {
+          await user.getIdToken(true).catch(() => {});
+          await updateDoc(ref, {
+            ...cleanPatch,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          throw firstErr;
+        }
+      }
+
       setVideos((prev) =>
-        prev.map((v) => (v.videoId === videoId ? { ...v, ...patch, updatedAtMs: Date.now() } : v))
+        prev.map((v) =>
+          v.videoId === videoId
+            ? { ...v, ...(cleanPatch as Partial<VideoRecord>), updatedAtMs: Date.now() }
+            : v
+        )
       );
       if (cur) {
         void syncVideoToDirectory({
           ...cur,
-          ...patch,
+          ...(cleanPatch as Partial<VideoRecord>),
           videoId,
+          publishAction:
+            cleanPatch.visibility && cleanPatch.visibility !== cur.visibility
+              ? cleanPatch.visibility === 'public'
+                ? 'published'
+                : 'visibility_changed'
+              : 'updated',
           createdAt: undefined,
           updatedAt: undefined,
         });
       }
       notify(tr('savedSuccess'), 'success');
     },
-    [isAdmin, notify, tr, user, videos]
+    [isAdmin, lang, notify, tr, user, videos]
   );
 
   const deleteVideoRecord = useCallback(

@@ -28,6 +28,33 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isPublicViewUpdate(prev, next) {
+      let affected = next.diff(prev).affectedKeys();
+      let prevViews = ('views' in prev && prev.views is number) ? prev.views : 0;
+      let prevWatch = ('watchSeconds' in prev && prev.watchSeconds is number) ? prev.watchSeconds : 0;
+      return (prev.visibility == 'public' || prev.visibility == 'unlisted')
+        && affected.hasOnly(['views', 'watchSeconds', 'updatedAt'])
+        && (('views' in affected) || ('watchSeconds' in affected))
+        && (
+          !('views' in affected) ||
+          (
+            next.views is number
+            && next.views >= prevViews
+            && next.views <= prevViews + 1
+            && next.views <= 10000000000
+          )
+        )
+        && (
+          !('watchSeconds' in affected) ||
+          (
+            next.watchSeconds is number
+            && next.watchSeconds >= prevWatch
+            && next.watchSeconds <= prevWatch + 60
+            && next.watchSeconds <= 10000000000
+          )
+        );
+    }
+
     function isValidHandleLock(data, handle) {
       return data.keys().hasAll(['handle', 'uid', 'updatedAt'])
         && data.keys().hasOnly(['handle', 'uid', 'updatedAt'])
@@ -695,6 +722,7 @@ service cloud.firestore {
       allow update: if isValidId(videoId)
         && incoming().updatedAt == request.time
         && (
+          isPublicViewUpdate(existing(), incoming()) ||
           (
             isValidVideo(incoming(), videoId)
             && incoming().videoId == existing().videoId
@@ -716,32 +744,6 @@ service cloud.firestore {
                   'pinnedCommentId', 'updatedAt'
                 ])
               )
-            )
-          ) ||
-          (
-            (existing().visibility == 'public' || existing().visibility == 'unlisted')
-            && incoming().diff(existing()).affectedKeys().hasOnly(['views', 'watchSeconds', 'updatedAt'])
-            && (
-              !('views' in incoming().diff(existing()).affectedKeys()) ||
-              (
-                incoming().views is number
-                && incoming().views >= (('views' in existing() && existing().views is number) ? existing().views : 0)
-                && incoming().views <= (('views' in existing() && existing().views is number) ? existing().views : 0) + 1
-                && incoming().views <= 10000000000
-              )
-            )
-            && (
-              !('watchSeconds' in incoming().diff(existing()).affectedKeys()) ||
-              (
-                incoming().watchSeconds is number
-                && incoming().watchSeconds >= (('watchSeconds' in existing() && existing().watchSeconds is number) ? existing().watchSeconds : 0)
-                && incoming().watchSeconds <= (('watchSeconds' in existing() && existing().watchSeconds is number) ? existing().watchSeconds : 0) + 60
-                && incoming().watchSeconds <= 10000000000
-              )
-            )
-            && (
-              ('views' in incoming().diff(existing()).affectedKeys()) ||
-              ('watchSeconds' in incoming().diff(existing()).affectedKeys())
             )
           ) ||
           (
